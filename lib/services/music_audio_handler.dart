@@ -31,16 +31,6 @@ const Duration _upstreamHeaderTimeout = Duration(seconds: 15);
 /// 上层曲末/中途错误链路处置。
 const Duration _upstreamIdleTimeout = Duration(seconds: 20);
 
-/// 网易云域名（页 API/外链 CDN）统一在此判断：163 页面系（music.163.com）
-/// 与音频 CDN 系（*.music.126.net）都要求 Referer，缺失时部分节点 403。
-bool _isNeteaseHost(Uri uri) {
-  final host = uri.host.toLowerCase();
-  return host == '163.com' ||
-      host.endsWith('.163.com') ||
-      host == '126.net' ||
-      host.endsWith('.126.net');
-}
-
 /// 单次 load 的代理路由：远端 URL 或本地文件二选一。
 ///
 /// 按 seq（`/play/<seq>`）路由而非共享单槽：两次 loadSong 重叠（快速切歌、
@@ -499,12 +489,6 @@ class MusicAudioHandler extends BaseAudioHandler
       final targetUri = Uri.parse(target);
       final upstream = await client.openUrl(req.method, targetUri);
       upstream.headers.set(HttpHeaders.userAgentHeader, _kgUserAgent);
-      // 网易云外链（music.163.com / *.music.126.net）校验 Referer：
-      // 只带 UA 不带 Referer 时部分 CDN 节点直接 403。酷狗 CDN 不吃
-      // Referer，保持原样不动。
-      if (_isNeteaseHost(targetUri)) {
-        upstream.headers.set(HttpHeaders.refererHeader, 'https://music.163.com/');
-      }
       final range = req.headers.value(HttpHeaders.rangeHeader);
       if (range != null) {
         upstream.headers.set(HttpHeaders.rangeHeader, range);
@@ -682,8 +666,7 @@ class MusicAudioHandler extends BaseAudioHandler
 
   /// 从远端 URL 的 path 或本地文件路径里取音频后缀（小写、无点）；未知返回 null。
   ///
-  /// 远端 URL **只看 path**：网易云外链把 `.mp3` 写在查询串里
-  /// （`.../outer/url?id=123.mp3`），那不是文件后缀，不能拿来标记容器。
+  /// 远端 URL **只看 path**：查询串里的 `.mp3` 不是文件后缀，不能拿来标记容器。
   @visibleForTesting
   static String? audioExtensionOf(String location) {
     var path = location;

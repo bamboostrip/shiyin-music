@@ -335,11 +335,11 @@ void main() {
       final player = _FakePlayerController();
       final auth = _FakeAuthController();
       const nonKugouSong = Song(
-        id: 'netease-1',
-        title: '网易云歌曲',
+        id: 'local-1',
+        title: '本地歌曲',
         artist: '某歌手',
-        hash: 'netease-hash-1',
-        source: SongSource.netease,
+        hash: 'local-hash-1',
+        source: SongSource.local,
       );
 
       await tester.pumpWidget(

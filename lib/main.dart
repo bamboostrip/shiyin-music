@@ -403,8 +403,8 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
         // 源 + 喜欢歌单已就绪。冷启动 restore 窗口内（会话已恢复、歌单尚未
         // 加载）likedPlaylist 为 null，toggleLike 会静默返回——此时按钮先
         // 不出现，restore 完成后 AuthController 的通知会把它刷出来，避免
-        // 「点通知红心无任何反馈」的假死观感（本地/网易云歌曲 UI 一律不
-        // 给红心，通知侧同样不给）。
+        // 「点通知红心无任何反馈」的假死观感（本地歌曲 UI 一律不给红心，
+        // 通知侧同样不给）。
         canToggleLike: () {
           final song = _player.currentSong;
           return _auth.isLoggedIn &&

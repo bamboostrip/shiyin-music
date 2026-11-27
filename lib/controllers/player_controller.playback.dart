@@ -309,8 +309,6 @@ mixin _PlayerPlayback on _PlayerControllerBase {
           throw NoPlayableSourceException(
             song.isCloudDrive
                 ? '云盘歌曲暂时没有可播放地址'
-                : song.source == SongSource.netease
-                ? '网易云歌曲暂时没有可播放地址'
                 : '这首歌暂时没有可播放地址',
           );
         }
@@ -919,7 +917,6 @@ mixin _PlayerPlayback on _PlayerControllerBase {
   /// 解析播放地址。
   ///
   /// - 云盘歌曲走 [MusicApi.cloudSongUrl]
-  /// - 网易云歌曲使用外链地址
   /// - 其它歌曲走 [MusicApi.songUrl]，开启智能音质时在网络请求失败
   ///   或返回空地址时自动降级重试（lossless -> high -> standard）。
   @override
@@ -929,13 +926,6 @@ mixin _PlayerPlayback on _PlayerControllerBase {
     }
     if (song.isCloudDrive) {
       return _api.cloudSongUrl(song);
-    }
-    if (song.source == SongSource.netease) {
-      // 网易云歌曲使用外链播放地址
-      return PlayUrl(
-        url: 'https://music.163.com/song/media/outer/url?id=${song.id}.mp3',
-        hash: song.hash,
-      );
     }
 
     try {

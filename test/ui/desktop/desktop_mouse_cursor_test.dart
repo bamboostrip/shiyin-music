@@ -219,21 +219,6 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 平台切换（酷狗、网易云）
-      final kugouChip = find.text('酷狗');
-      expect(kugouChip, findsOneWidget);
-      final kugouMouseRegion = tester.widget<MouseRegion>(
-        find.ancestor(of: kugouChip, matching: find.byType(MouseRegion)).first,
-      );
-      expect(kugouMouseRegion.cursor, SystemMouseCursors.click);
-
-      final neteaseChip = find.text('网易云');
-      expect(neteaseChip, findsOneWidget);
-      final neteaseMouseRegion = tester.widget<MouseRegion>(
-        find.ancestor(of: neteaseChip, matching: find.byType(MouseRegion)).first,
-      );
-      expect(neteaseMouseRegion.cursor, SystemMouseCursors.click);
-
       // 类型切换（歌曲、歌手、专辑）
       final songTypeChip = find.text('歌曲');
       expect(songTypeChip, findsOneWidget);

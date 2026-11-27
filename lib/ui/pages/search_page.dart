@@ -51,9 +51,6 @@ class SearchPage extends StatefulWidget {
   State<SearchPage> createState() => _SearchPageState();
 }
 
-/// 搜索平台。
-enum _SearchPlatform { kugou, netease }
-
 /// 酷狗搜索类型。
 enum _SearchType { song, artist, album, playlist }
 
@@ -87,7 +84,6 @@ class _SearchPageState extends State<SearchPage> {
   // 输入框焦点态：外层白卡边框据此染 primary，内层强制无边框，
   // 避免主题 focusedBorder 蓝圈和外卡叠成双边框。
   bool _searchFocused = false;
-  _SearchPlatform _platform = _SearchPlatform.kugou;
   _SearchType _searchType = _SearchType.song;
 
   // 搜索历史
@@ -251,30 +247,25 @@ class _SearchPageState extends State<SearchPage> {
     });
     var searchSucceeded = false;
     try {
-      if (_platform == _SearchPlatform.netease) {
-        final songs = await widget.api.searchNetEaseSongs(keywords);
-        if (mounted && seq == _searchSeq) setState(() => _results = songs);
-      } else {
-        switch (_searchType) {
-          case _SearchType.song:
-            final songs = await widget.api.searchSongs(keywords);
-            if (mounted && seq == _searchSeq) setState(() => _results = songs);
-          case _SearchType.artist:
-            final artists = await widget.api.searchArtists(keywords);
-            if (mounted && seq == _searchSeq) {
-              setState(() => _artistResults = artists);
-            }
-          case _SearchType.album:
-            final albums = await widget.api.searchAlbums(keywords);
-            if (mounted && seq == _searchSeq) {
-              setState(() => _albumResults = albums);
-            }
-          case _SearchType.playlist:
-            final playlists = await widget.api.searchPlaylists(keywords);
-            if (mounted && seq == _searchSeq) {
-              setState(() => _playlistResults = playlists);
-            }
-        }
+      switch (_searchType) {
+        case _SearchType.song:
+          final songs = await widget.api.searchSongs(keywords);
+          if (mounted && seq == _searchSeq) setState(() => _results = songs);
+        case _SearchType.artist:
+          final artists = await widget.api.searchArtists(keywords);
+          if (mounted && seq == _searchSeq) {
+            setState(() => _artistResults = artists);
+          }
+        case _SearchType.album:
+          final albums = await widget.api.searchAlbums(keywords);
+          if (mounted && seq == _searchSeq) {
+            setState(() => _albumResults = albums);
+          }
+        case _SearchType.playlist:
+          final playlists = await widget.api.searchPlaylists(keywords);
+          if (mounted && seq == _searchSeq) {
+            setState(() => _playlistResults = playlists);
+          }
       }
       // 已被更新的搜索取代：不落结果、不记历史、不动 loading
       //（loading 由最新一次搜索的 finally 收口）。
@@ -356,16 +347,6 @@ class _SearchPageState extends State<SearchPage> {
       TextPosition(offset: keyword.length),
     );
     _search(keyword);
-  }
-
-  void _switchPlatform(_SearchPlatform platform) {
-    if (_platform == platform) return;
-    setState(() => _platform = platform);
-    // 如果已有搜索关键词，切换平台后自动重新搜索
-    final text = _controller.text.trim();
-    if (text.isNotEmpty && _searched) {
-      _search(text);
-    }
   }
 
   void _switchSearchType(_SearchType type) {
@@ -720,12 +701,8 @@ class _SearchPageState extends State<SearchPage> {
 
     return Column(
       children: [
-        // 平台切换栏（仅搜索状态下显示）
+        // 搜索类型切换
         if (text.isNotEmpty || _searched)
-          _PlatformSelector(platform: _platform, onChanged: _switchPlatform),
-        // 酷狗搜索类型切换
-        if ((text.isNotEmpty || _searched) &&
-            _platform == _SearchPlatform.kugou)
           _SearchTypeSelector(
             type: _searchType,
             onChanged: _switchSearchType,
@@ -750,22 +727,7 @@ class _SearchPageState extends State<SearchPage> {
           onRetry: () => _search(text),
         );
       }
-      // 网易云只搜歌曲
-      if (_platform == _SearchPlatform.netease) {
-        return _results.isEmpty
-            ? _EmptyResults(keyword: text)
-            : SearchSongResults(
-                songs: _results,
-                onPlay: _playSong,
-                isLiked: (song) => widget.auth.isLiked(song),
-                onLikeTap: (song) =>
-                    toggleLikeWithFeedback(widget.auth, song),
-                auth: widget.auth,
-                player: widget.player,
-                onViewArtist: _openArtist,
-              );
-      }
-      // 酷狗按类型显示
+      // 按类型显示结果
       switch (_searchType) {
         case _SearchType.song:
           return _results.isEmpty
@@ -1091,66 +1053,6 @@ class _SearchPageState extends State<SearchPage> {
       suggestions: _suggestions,
       keyword: text,
       onTap: _onKeywordTap,
-    );
-  }
-}
-
-/// 平台切换选择器。
-class _PlatformSelector extends StatelessWidget {
-  const _PlatformSelector({required this.platform, required this.onChanged});
-
-  final _SearchPlatform platform;
-  final ValueChanged<_SearchPlatform> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 8, 18, 4),
-      child: Row(
-        children: [
-          for (final p in _SearchPlatform.values) ...[
-            MouseRegion(
-              cursor: isDesktopFormFactor
-                  ? SystemMouseCursors.click
-                  : MouseCursor.defer,
-              child: GestureDetector(
-                onTap: () => onChanged(p),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 7,
-                  ),
-                  decoration: BoxDecoration(
-                    color: platform == p
-                        ? colorScheme.primary
-                        : colorScheme.surfaceContainerHighest.withValues(
-                            alpha: .5,
-                          ),
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Text(
-                    p == _SearchPlatform.kugou ? '酷狗' : '网易云',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: platform == p
-                          ? colorScheme.onPrimary
-                          : colorScheme.onSurfaceVariant,
-                      fontWeight: platform == p
-                          ? (isDesktopFormFactor
-                              ? FontWeight.w700
-                              : FontWeight.w800)
-                          : FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-          ],
-        ],
-      ),
     );
   }
 }

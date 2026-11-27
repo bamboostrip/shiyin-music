@@ -26,9 +26,6 @@ enum SongSource {
   /// 酷狗音乐（默认）
   kugou,
 
-  /// 网易云音乐
-  netease,
-
   /// 本地音乐
   local,
 }

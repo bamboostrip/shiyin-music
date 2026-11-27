@@ -9,7 +9,7 @@
 //
 // 用例锁的是三件事：
 //   1. 代理路径把目标音频后缀带进去（`/play/7.flac`），且路由序号仍可解析；
-//   2. 后缀只从 URL 的 path 取，查询串里的 `.mp3`（网易云外链）不算；
+//   2. 后缀只从 URL 的 path 取，查询串里的 `.mp3` 不算；
 //   3. Content-Type 后缀优先、其次上游、最后兜底 audio/mpeg。
 //
 // 注意：这些都是 MusicAudioHandler 上的 static 纯函数，单测不创建
@@ -41,11 +41,11 @@ void main() {
       );
     });
 
-    test('查询串里的 .mp3 不算后缀（网易云外链）', () {
+    test('查询串里的 .mp3 不算后缀', () {
       expect(
         MusicAudioHandler.proxyPathFor(
           1,
-          'https://music.163.com/song/media/outer/url?id=123.mp3',
+          'https://cdn.example.com/song?id=123.mp3',
         ),
         '/play/1',
       );
@@ -96,7 +96,7 @@ void main() {
     test('只看 URL path，不看查询串', () {
       expect(
         MusicAudioHandler.audioExtensionOf(
-          'https://music.163.com/song/media/outer/url?id=9.mp3',
+          'https://cdn.example.com/song?id=9.mp3',
         ),
         isNull,
       );

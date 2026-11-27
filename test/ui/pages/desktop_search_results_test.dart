@@ -49,14 +49,14 @@ const _kugouSong = Song(
   hash: 'hash_haiKuoTianKong',
 );
 
-const _neteaseSong = Song(
+const _externalSong = Song(
   id: '2',
   title: ' external song',
   artist: 'External Artist',
   albumName: 'External Album',
   duration: Duration(seconds: 200),
   hash: 'hash_external',
-  source: SongSource.netease,
+  source: SongSource.local,
 );
 
 void main() {
@@ -97,7 +97,7 @@ void main() {
       await tester.pumpWidget(
         wrap(
           buildResults(
-            songs: [_kugouSong, _neteaseSong],
+            songs: [_kugouSong, _externalSong],
             onPlay: (_) => played++,
           ),
         ),
@@ -162,7 +162,7 @@ void main() {
 
     testWidgets('外部平台歌曲行悬停不显示操作图标，菜单仅播放类操作', (tester) async {
       await tester.pumpWidget(
-        wrap(buildResults(songs: [_neteaseSong], onPlay: (_) {})),
+        wrap(buildResults(songs: [_externalSong], onPlay: (_) {})),
       );
       await tester.pumpAndSettle();
 

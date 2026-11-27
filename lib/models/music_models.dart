@@ -5,7 +5,7 @@ export 'comment.dart';
 export 'fm.dart';
 export 'lyric_motion_style.dart';
 export 'model_parsing.dart';
-export 'netease_external.dart';
+export 'external_playlist.dart';
 export 'playlist.dart';
 export 'recommend_card.dart';
 export 'search_rank.dart';

@@ -178,11 +178,11 @@ void main() {
       expect(
         identity.matchCandidates([
           Song(
-            id: 'ne',
+            id: 'local',
             title: 'Test Song',
             artist: 'Test Artist',
-            hash: 'ne_1',
-            source: SongSource.netease,
+            hash: 'local_1',
+            source: SongSource.local,
           ),
           kugou(title: 'Test Song', artist: 'Test Artist', hash: ''),
         ]),
