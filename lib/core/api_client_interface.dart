@@ -4,7 +4,6 @@ abstract class ApiClientInterface {
   String? sessionId;
 
   Future<dynamic> get(String path, [Map<String, Object?> query = const {}]);
-  Future<dynamic> getRaw(Uri uri);
   Future<dynamic> post(
     String path, {
     Map<String, Object?> query = const {},

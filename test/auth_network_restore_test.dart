@@ -31,10 +31,6 @@ class _FakeAuthClient implements ApiClientInterface {
       _ => throw ArgumentError('unexpected path: $path'),
     };
   }
-
-  @override
-  Future<dynamic> getRaw(Uri uri) async => throw UnimplementedError();
-
   @override
   Future<dynamic> post(
     String path, {

@@ -25,10 +25,6 @@ class _FakeApiClient implements ApiClientInterface {
     lastQuery = query;
     return response;
   }
-
-  @override
-  Future<dynamic> getRaw(Uri uri) async => throw UnimplementedError();
-
   @override
   Future<dynamic> post(
     String path, {

@@ -37,10 +37,6 @@ class _FakePersonalFmClient implements ApiClientInterface {
     lastQuery = Map<String, Object?>.of(query);
     return response;
   }
-
-  @override
-  Future<dynamic> getRaw(Uri uri) async => throw UnimplementedError();
-
   @override
   Future<dynamic> post(
     String path, {
@@ -227,10 +223,6 @@ class _RecordingSongUrlClient implements ApiClientInterface {
     onQuery(query);
     return {'url': 'https://example.com/a.mp3', 'hash': 'HASH_X'};
   }
-
-  @override
-  Future<dynamic> getRaw(Uri uri) async => throw UnimplementedError();
-
   @override
   Future<dynamic> post(
     String path, {
