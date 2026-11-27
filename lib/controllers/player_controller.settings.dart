@@ -182,7 +182,7 @@ mixin _PlayerSettings on _PlayerControllerBase {
       } else if (song.source == SongSource.local) {
         url = song.id;
       } else {
-        // 复用主路径解析：云盘/网易/智能降级语义与 playSong 一致
+        // 复用主路径解析：云盘/智能降级语义与 playSong 一致
         final playUrl = await _resolvePlayUrl(song);
         // 解析耗时数秒，期间用户可能已切歌：旧音质不得抢引擎
       if (currentSong?.hash != song.hash ||

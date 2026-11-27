@@ -361,29 +361,13 @@ fn analyze_streaming(
 }
 
 /// 构造 http(s) GET 请求（60s 超时），整曲下载（resolve_local）与流式
-/// 分析共用：酷狗 UA 全局注入（缺省 403）；网易云外链校验 Referer（与
-/// Dart 播放代理一致）——酷狗 CDN 不吃 Referer，但为防个别节点拒绝
-/// 陌生 Referer，仅对 163 域名注入。
+/// 分析共用：酷狗 UA 全局注入（缺省 403）。
 fn build_http_request(source: &str) -> anyhow::Result<reqwest::blocking::RequestBuilder> {
-    let is_netease = source
-        .split("://")
-        .nth(1)
-        .and_then(|rest| rest.split(['/', '?', '#']).next())
-        .map(|host| {
-            let host = host.to_ascii_lowercase();
-            host.ends_with(".163.com") || host.ends_with(".126.net")
-        })
-        .unwrap_or(false);
-
-    let mut request = reqwest::blocking::Client::builder()
+    Ok(reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
         .build()?
         .get(source)
-        .header("User-Agent", USER_AGENT);
-    if is_netease {
-        request = request.header("Referer", "https://music.163.com/");
-    }
-    Ok(request)
+        .header("User-Agent", USER_AGENT))
 }
 
 /// 取 URL path 最后一段的扩展名作 probe hint（小写）。先剥 query/
