@@ -739,9 +739,17 @@ class AuthController extends ChangeNotifier {
     // 同 loginWithSession：登录是身份类操作，必须与切号/登出串行。
     await _runIdentityOp(() async {
       // 「添加账号」场景（已有活动会话）不得清空客户端会话：短信登录失败 /
-      // 要求选账号时，当前账号必须原样可用。未登录时客户端本就无会话，
-      // 等价于原来的 setSession(null)。
-      if (session == null) _api.setSession(null);
+      // 要求选账号时，当前账号必须原样可用。但上一账号的 session key 必须
+      // 丢掉——loginWithPhone 用 `_client.sessionId` 构造新会话，留着会把 A 的
+      // sessionId 带进 B（B 的保存条目、活动键都会写成 A 的会话，B 之后所有
+      // 请求都会带上一个不属于它的 session）。
+      // 不能改用 setSession(null)：那会连 token/t1 一起清掉并通知 Rust 层作废
+      // 会话，当前账号直接被废——添加账号失败就等于被登出了。
+      if (session == null) {
+        _api.setSession(null);
+      } else {
+        _api.clearClientSessionId();
+      }
       result = await _api.loginWithPhone(
         mobile: mobile,
         code: code,
@@ -929,6 +937,17 @@ class AuthController extends ChangeNotifier {
       // 回滚会把对方刚写好的会话改回旧账号。让最后完成的那个操作说了算。
       if (myGen != _accountGeneration) return false;
 
+      // 2.5) 等在途的每日 VIP 领取结束，再改写会话。它打的是**旧账号**的会话：
+      //      抢在前面切号，请求会落到新账号，而去重 key 却被记在旧账号身上，
+      //      新账号当天的领取还会被当成「今天已经领过」吞掉。
+      //      超时（12s）不阻塞切号——领取可能卡在网络里，把用户锁在旧账号更糟；
+      //      超时时顺手作废它的身份快照，让那次领取的剩余结果一律丢弃。
+      await _vipBackgroundTask.idle.timeout(
+        const Duration(seconds: 12),
+        onTimeout: _vipBackgroundTask.invalidateInflightClaim,
+      );
+      if (myGen != _accountGeneration) return false;
+
       // 3) 先清空内存态，再写会话：清空这一步之前已经 notify 过一次，
       //    之后任何一次重建都不能把 A 的昵称/歌单画到 B 上。
       _resetAccountMemory();
@@ -1035,7 +1054,23 @@ class AuthController extends ChangeNotifier {
       // 8) 补全真实资料（refreshProfile 自带代次守卫），再排一次 VIP
       //    领取（切号后新账号当天可能还没领）。
       await refreshProfile(silent: true);
-      _vipBackgroundTask.schedule(session);
+      final adoptedForClaim = session;
+      // 上一次领取还卡在 12s 超时之后的在途状态时，这次 schedule 会被
+      // 「已在领取」挡掉——不补排，新账号当天的领取就漏了。等它真正结束再排
+      // 一次：此刻会话已经落地，身份快照与客户端一致，请求不会打到别的账号
+      // 上（schedule 自带当日去重，重复触发无副作用）。
+      final claimWasRunning = _vipBackgroundTask.isClaiming;
+      _vipBackgroundTask.schedule(adoptedForClaim);
+      if (claimWasRunning) {
+        unawaited(
+          _vipBackgroundTask.idle.then((_) {
+            // 期间若又切去了别的账号，这次补排就作废（身份已经不是目标账号）。
+            if (session?.userId == targetUserId) {
+              _vipBackgroundTask.schedule(adoptedForClaim);
+            }
+          }),
+        );
+      }
       notifyListeners();
       return true;
     } catch (error) {
@@ -1617,7 +1652,10 @@ class AuthController extends ChangeNotifier {
     } catch (error) {
       errorMessage = _errorText(error);
     } finally {
-      isLoading = false;
+      // 只有「本次真的置了 loading」才允许清：silent 操作（网络恢复自动刷新、
+      // VIP 领取成功回调）如果顺手把另一个正在进行的操作（切号/登录）的
+      // loading 清掉，spinner 会提前熄灭，入口的 `isLoading` 忙判定也跟着失效。
+      if (!silent) isLoading = false;
       notifyListeners();
     }
   }

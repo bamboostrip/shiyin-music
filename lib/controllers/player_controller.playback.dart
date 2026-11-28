@@ -380,6 +380,12 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       // 进度保存以这个标记为准（见 _saveCurrentPosition）；周期任务则等
       // 起播确认后才启动——只加载不出声时没必要每 5 秒唤醒一次。
       _positionOwnerHash = song.hash;
+      // 新一轮音源已就位：上一轮失败链（若还挂着断网恢复 watchdog）到此
+      // 结束。**只收手、不清次数**：隧道里的典型形态是「起播成功 → 播几秒
+      // 再断」，若在这里把次数与墙钟一起归零，两道闸永远撞不到上限，就会
+      // 变成每 5s 续播一次、每轮弹一次失败提示的死循环。次数归零放到
+      // 「稳定播放 15s」的钩子里（见 _schedulePlayCache）。
+      _cancelNetworkRecovery();
       if (initialPosition != null && initialPosition > Duration.zero) {
         await seek(initialPosition);
       }
@@ -537,6 +543,9 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       );
       duration = song.duration ?? Duration.zero;
       _pendingInitialPosition = null;
+      // 断点必须在复位之前采样：下面几行会把展示位置抹成 0，之后就再也
+      // 取不到「断在哪」了（出隧道续播要靠它，见 network_recovery 分片）。
+      final resumeAt = position;
       _setPositionBase(Duration.zero, playing: false);
       _lastSmoothPosition = Duration.zero;
       _emitPosition();
@@ -550,6 +559,12 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       isPreparing = false;
       notifyListeners();
       _nextLog('playSong 落错误态: ${song.title} → $error');
+      // 武装「出隧道自动续播」：链路在隧道里往往仍报有网，connectivity 的
+      // 「断→通」跃迁等不到，只能失败停住后自己周期探测外网。
+      // - 无音源（下架/需购买）是**确定性**失败，探测必然成功 → 重播必然
+      //   再失败，白折腾 4 次还弹 4 次 Toast，不武装；
+      // - 本地文件失败与网络无关，_armNetworkRecovery 内部自己挡。
+      if (!noSource) _armNetworkRecovery(song, resumeAt);
       // 已走完 VIP 领取与（网络类失败的）自动重试仍失败：计入失败，按失败
       // 类型决定是否立即前进（无音源一次即跳，网络类攒够阈值再跳）。
       _registerPlaybackFailure(
@@ -694,6 +709,10 @@ mixin _PlayerPlayback on _PlayerControllerBase {
     _emitPosition();
     errorMessage = '播放中断，请稍后重试';
     notifyListeners();
+    // 播放中断流（隧道里最典型：链路还在、数据不通）→ 武装出隧道续播。
+    // 断点用复位前采样好的 errorPosition（引擎位置比 UI 基准更接近真实断点）。
+    // 本地音源由 _armNetworkRecovery 内部挡掉。
+    _armNetworkRecovery(song, errorPosition);
     _registerPlaybackFailure(song);
   }
 
@@ -842,11 +861,11 @@ mixin _PlayerPlayback on _PlayerControllerBase {
           : '连续多首歌曲播放失败，已停止播放';
       lastPlaybackFailureToast = toastMessage;
       Toast.error(toastMessage);
-      if (noSource) {
-        // 确定性无音源已连跳上限：网络恢复时也没必要再自动重播这首，
-        // 否则每次连网都会重试一遍并再弹一次停止提示。
-        _tailSkipExhausted = true;
-      }
+      // 连跳预算用尽 = 这一轮「自动前进」结束。网络类失败同样要停掉断网
+      // 恢复 watchdog：否则出隧道后它会把这首又拉起来，与「已停止播放」
+      // 的提示互相矛盾（下次手动/新的起播会在 playSong 开头清掉该标记）。
+      _tailSkipExhausted = true;
+      _cancelNetworkRecovery();
       return;
     }
     if (noSource) {
@@ -1057,6 +1076,10 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       if (_disposed || currentSong?.hash != song.hash || !isPlaying) {
         return;
       }
+      // 稳定播放 15s 才算「这一轮失败链真的结束了」：断网恢复 watchdog 的
+      // 次数预算到这里才归零。放在起播成功处归零的话，「起播成功→几秒后
+      // 再断流」的隧道主路径会让次数上限形同虚设（见 playSong 里的注释）。
+      _cancelNetworkRecovery(resetAttempts: true);
       unawaited(
         downloadController?.cacheForPlayback(song, quality, networkUrl),
       );
@@ -1086,6 +1109,9 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       // 用户主动暂停：作废排队中的自动恢复与在途起播（「暂停后接电话、
       // 挂断自己开始播」就是靠这一步修掉的）。
       _cancelAutomaticResume();
+      // 用户按下暂停 = 明确不要「自己接着播」：断网恢复 watchdog 一并收手
+      // （错误态下点播放会走下面的起播分支，那条由 _handleManualPlay 收）。
+      _cancelNetworkRecovery();
       await _audioHandler.pause(userInitiated: false);
       // 暂停瞬间落盘一次进度：用户经常暂停后直接退出，周期任务可能还没轮到。
       // 这里不 await —— prefs 写盘不该挡住 UI 的播放/暂停图标切换；退出路径

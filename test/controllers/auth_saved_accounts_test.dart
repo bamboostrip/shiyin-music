@@ -39,6 +39,13 @@ class _FakeAccountsClient implements ApiClientInterface {
   /// /user/detail 的闸门：非 null 时请求挂起，测试手动放行（并发污染用例）。
   Completer<void>? detailGate;
 
+  /// /youth/month/vip/record 的闸门：非 null 时每日 VIP 领取挂起
+  /// （「领取在途时切号」用例）。
+  Completer<void>? vipGate;
+
+  /// 领取请求「已经打到」查记录接口的信号：用例据此确认领取确实在途。
+  Completer<void>? vipStarted;
+
   /// /playlist/tracks/add 的闸门：非 null 时收藏请求挂起，
   /// 用来构造「收藏在途时切号」的竞态。
   Completer<void>? addGate;
@@ -60,12 +67,16 @@ class _FakeAccountsClient implements ApiClientInterface {
 
   String _nicknameOf(String uid) => uid == '1002' ? '乙' : '甲';
 
+  /// 每次 GET 的 path（按调用顺序），用于断言「补排了一次领取」这类时序。
+  final List<String> getPaths = [];
+
   @override
   Future<dynamic> get(
     String path, [
     Map<String, Object?> query = const {},
   ]) async {
     if (offline) throw Exception('network down');
+    getPaths.add(path);
     switch (path) {
       case '/user/detail':
         // 先按「发请求时的 token」确定账号，再等闸门：闸门放开时账号不会
@@ -85,7 +96,21 @@ class _FakeAccountsClient implements ApiClientInterface {
       case '/playlist/track/all':
         return <String, dynamic>{'songs': <Map<String, dynamic>>[]};
       case '/youth/month/vip/record':
-        return <String, dynamic>{'status': 1, 'list': <Map<String, dynamic>>[]};
+        // 先标「已到达」再等闸门：闸门放开时这次响应的服务端语义仍属于
+        // 发请求的那个账号（正是切号竞态要防的）。
+        final started = vipStarted;
+        if (started != null && !started.isCompleted) started.complete();
+        final vip = vipGate;
+        if (vip != null) await vip.future;
+        // 默认回「今日已领取 tvip」：领取体走「升级」短路径，
+        // 不触发其中 1 秒的等待。
+        final today = DateTime.now().toIso8601String().split('T').first;
+        return <String, dynamic>{
+          'status': 1,
+          'list': [
+            <String, dynamic>{'day': today, 'vip_type': 'tvip'},
+          ],
+        };
       default:
         return <String, dynamic>{'status': 1};
     }
@@ -569,6 +594,141 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.containsKey('shiyin_liked_hashes_1001'), isFalse);
     expect(prefs.containsKey('shiyin_liked_hashes'), isTrue, reason: '旧键保持不动');
+  });
+
+  test('每日 VIP 领取在途时切号：切号等领取结束才改写会话', () async {
+    SharedPreferences.setMockInitialValues({
+      // 打开自动领取：restore 末尾会 schedule 一次领取。
+      'settings.auto_claim_vip_enabled': true,
+      ..._activeSession('1001'),
+      _savedAccountsKey: jsonEncode([
+        _accountJson('1001', nickname: '甲', lastUsedAt: 100),
+        _accountJson('1002', nickname: '乙', lastUsedAt: 200),
+      ]),
+    });
+    final client = _FakeAccountsClient()
+      ..vipGate = Completer<void>()
+      ..vipStarted = Completer<void>();
+    final auth = _buildAuth(client);
+
+    await auth.restore();
+    // restore 末尾的 schedule 已经把领取打到「查记录」接口并挂在那儿。
+    await client.vipStarted!.future;
+    expect(auth.vipClaim.isClaiming, isTrue);
+
+    final switching = auth.switchAccount('1002');
+    await pumpEventQueue(times: 40);
+
+    expect(auth.isLoading, isTrue, reason: '切号已经开始，正在等领取结束');
+    expect(
+      auth.session?.userId,
+      '1001',
+      reason: '领取在途时不得先改写会话（否则请求会落到新账号）',
+    );
+    expect(
+      client.token,
+      isNot(contains('1002')),
+      reason: '客户端会话同样必须等领取结束才改写',
+    );
+
+    client.vipGate!.complete();
+    client.vipGate = null;
+    expect(await switching, isTrue);
+    expect(auth.session?.userId, '1002');
+    expect(client.token, 'token-1002-refreshed');
+  });
+
+  testWidgets('VIP 领取超时未结束：切号照常落地，旧领取丢弃并补排新账号的领取', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'settings.auto_claim_vip_enabled': true,
+      ..._activeSession('1001'),
+      _savedAccountsKey: jsonEncode([
+        _accountJson('1001', nickname: '甲', lastUsedAt: 100),
+        _accountJson('1002', nickname: '乙', lastUsedAt: 200),
+      ]),
+    });
+    final client = _FakeAccountsClient()
+      ..vipGate = Completer<void>()
+      ..vipStarted = Completer<void>();
+    final auth = _buildAuth(client);
+
+    await auth.restore();
+    await client.vipStarted!.future;
+    expect(auth.vipClaim.isClaiming, isTrue);
+
+    final switching = auth.switchAccount('1002');
+    await tester.pump();
+    // 领取一直不返回：12s 超时后切号必须继续，不能被一次卡住的领取锁死。
+    await tester.pump(const Duration(seconds: 13));
+    expect(await switching, isTrue, reason: '超时也要继续切号');
+    expect(auth.session?.userId, '1002');
+
+    // 放行那次「已经不属于当前身份」的领取：结果丢弃，并在它结束后补排
+    // 一次新账号的领取（否则新账号当天就漏领了）。
+    client.vipGate!.complete();
+    client.vipGate = null;
+    for (var i = 0; i < 6; i++) {
+      await tester.pump();
+    }
+
+    expect(
+      client.getPaths.where((p) => p == '/youth/month/vip/record').length,
+      2,
+      reason: '超时后要为新账号补排一次领取',
+    );
+    final prefs = await SharedPreferences.getInstance();
+    expect(
+      prefs.getString('settings.vip_last_run_key'),
+      startsWith('1002@'),
+      reason: '去重 key 只能是新账号的（旧账号那次结果必须丢弃）',
+    );
+  });
+
+  test('已登录 A 时登录 B：A 的 sessionId 不会被带进 B 的会话', () async {
+    SharedPreferences.setMockInitialValues(_basePrefs());
+    final client = _FakeAccountsClient()
+      ..phoneLoginResponses.addAll([
+        <String, dynamic>{
+          'status': 1,
+          'userid': 1001,
+          'token': 'token-1001',
+          't1': 't1-1001',
+        },
+        <String, dynamic>{
+          'status': 1,
+          'userid': 1002,
+          'token': 'token-1002',
+          't1': 't1-1002',
+        },
+      ]);
+    final auth = _buildAuth(client);
+
+    await auth.login('13800138000', '111111');
+    expect(auth.session?.userId, '1001');
+    // 真实客户端会把登录响应 header 里的 session key 记在 client 上；
+    // 多账号下此刻它属于 A。
+    client.sessionId = 'sid-1001';
+
+    await auth.login('13800138000', '222222');
+
+    expect(auth.session?.userId, '1002');
+    expect(
+      auth.session?.sessionId,
+      isNull,
+      reason: 'B 的会话不能继承 A 的 sessionId',
+    );
+    expect(
+      client.sessionId,
+      isNull,
+      reason: '发登录请求前必须清掉客户端上属于 A 的 session key',
+    );
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(_sessionIdKey) ?? '', isNot('sid-1001'));
+    expect(
+      auth.savedAccounts.firstWhere((a) => a.userId == '1002').sessionId,
+      isNull,
+      reason: 'B 的保存条目同样不得写入 A 的 sessionId',
+    );
   });
 
   test('收藏请求在途时切号：旧账号的点赞结果不写进新账号', () async {

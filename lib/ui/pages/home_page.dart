@@ -72,6 +72,9 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
   static HomeData? _cachedData;
   static bool _hasAutoPlayed = false;
 
+  /// 开机自启消费中（await 启动恢复期间的重入闸，见 [_checkAndAutoPlay]）。
+  bool _autoPlayPending = false;
+
   final ScrollController _scrollController = ScrollController();
   // 非车机三 tab 内容列表各自的滚动控制器。顶栏（搜索栏 + 标签栏）是
   // 页面层固定组件（Stack 覆盖在 PageView 之上，见 build）：横向切页时
@@ -791,46 +794,74 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
     loadIfNeverLoaded();
   }
 
-  void _checkAndAutoPlay(HomeData data) {
+  Future<void> _checkAndAutoPlay(HomeData data) async {
     if (!widget.player.autoPlayOnStartupEnabled || _hasAutoPlayed) return;
-
-    final hasRestored = widget.player.hasRestoredPlaybackState;
-    final songs = data.daily.songs;
-    // 数据未就绪（无恢复状态且每日推荐为空，如上次会话接口失败留下的
-    // 缓存）时不消费本次机会，等后续网络数据到达再触发。
-    if (!hasRestored && songs.isEmpty) return;
-    _hasAutoPlayed = true;
-
-    // 必须推迟到首帧构建完成后执行：_checkAndAutoPlay 会在 initState
-    // 阶段被同步调用，此时直接调用 playSong 会触发 notifyListeners()，
-    // 违反 Flutter "build 阶段不能触发 setState/notifyListeners" 规则。
-    // 叠加 Windows 平台 just_audio 的 WinRT MediaPlayer COM 线程在应用
-    // 启动早期尚未完全就绪，立即 setUrl()/play() 会与 UI 渲染竞争，
-    // 导致 "Lost connection to device" 进程崩溃。
-    // Windows 上额外延迟 300ms 让 native 层完全稳定后再启动播放。
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    // 重入闸：await 期间首页数据可能再次到达（静默刷新/手动刷新）而再次
+    // 触发本方法，两路都会消费掉这次自启机会并重复起播。
+    if (_autoPlayPending) return;
+    _autoPlayPending = true;
+    try {
+      // 必须先等两路启动恢复（设置 / 播放状态）收尾再读状态、再起播：
+      // 冷启动磁盘繁忙时 prefs 首次加载可能慢于首页首帧，若每日推荐先
+      // 起播、_restorePlaybackState 晚到，恢复会用上次队列整队覆盖在播
+      // 会话，在途的地址解析/曲末切歌被「已切歌」守卫放弃——表现为开机
+      // 自启静默失败、或播完第一首停在曲尾。
+      //
+      // 3s 超时兜底：prefs 平台卡死时不能让「开机自启」永久不触发（机会
+      // 是一次性的，_hasAutoPlayed 置位后就没了）。超时后按「恢复未完成」
+      // 处理，与旧行为一致。
+      await widget.player.startupRestored.timeout(
+        const Duration(seconds: 3),
+        onTimeout: () {},
+      );
       if (!mounted) return;
-      final delay = defaultTargetPlatform == TargetPlatform.windows
-          ? const Duration(milliseconds: 300)
-          : Duration.zero;
-      Future<void>.delayed(delay, () {
+      // 等待期间用户可能已关掉开关、或上一次机会已被别的路径消费。
+      if (!widget.player.autoPlayOnStartupEnabled || _hasAutoPlayed) return;
+
+      final hasRestored = widget.player.hasRestoredPlaybackState;
+      final songs = data.daily.songs;
+      // 数据未就绪（无恢复状态且每日推荐为空，如上次会话接口失败留下的
+      // 缓存）时不消费本次机会，等后续网络数据到达再触发。
+      if (!hasRestored && songs.isEmpty) return;
+      _hasAutoPlayed = true;
+
+      // 必须推迟到首帧构建完成后执行：_checkAndAutoPlay 会在 initState
+      // 阶段被同步调用，此时直接调用 playSong 会触发 notifyListeners()，
+      // 违反 Flutter "build 阶段不能触发 setState/notifyListeners" 规则。
+      // 叠加 Windows 平台 just_audio 的 WinRT MediaPlayer COM 线程在应用
+      // 启动早期尚未完全就绪，立即 setUrl()/play() 会与 UI 渲染竞争，
+      // 导致 "Lost connection to device" 进程崩溃。
+      // Windows 上额外延迟 300ms 让 native 层完全稳定后再启动播放。
+      // 注册前显式排一帧：这里已经不在 initState 的首帧里（前面 await 过），
+      // addPostFrameCallback 本身只入队不调度帧，没有别的重建触发时自启就
+      // 永远不会执行——而 _hasAutoPlayed 已经置位，本次会话彻底不播。
+      WidgetsBinding.instance.ensureVisualUpdate();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        if (hasRestored) {
-          // 启动自播不是用户意图：不能借它解除「蓝牙断开停止播放」的保护
-          // （上游 3.3.0 `c7ba1e6`：蓝牙没连上时开机自播会直接外放）。
-          widget.player.resumePlayback(userInitiated: false);
-        } else {
-          // 防御拷贝（对齐上游 PR #156）：songs 取自 data.daily，是首页模型
-          // 持有的可复用列表；playSong 会接管并持有队列引用，拷贝一份再交给
-          // 播放器，避免后续刷新/重置首页数据时与播放队列共用同一 List。
-          widget.player.playSong(
-            songs.first,
-            queue: List<Song>.of(songs),
-            userInitiated: false,
-          );
-        }
+        final delay = defaultTargetPlatform == TargetPlatform.windows
+            ? const Duration(milliseconds: 300)
+            : Duration.zero;
+        Future<void>.delayed(delay, () {
+          if (!mounted) return;
+          if (hasRestored) {
+            // 启动自播不是用户意图：不能借它解除「蓝牙断开停止播放」的保护
+            // （上游 3.3.0 `c7ba1e6`：蓝牙没连上时开机自播会直接外放）。
+            widget.player.resumePlayback(userInitiated: false);
+          } else {
+            // 防御拷贝（对齐上游 PR #156）：songs 取自 data.daily，是首页模型
+            // 持有的可复用列表；playSong 会接管并持有队列引用，拷贝一份再交给
+            // 播放器，避免后续刷新/重置首页数据时与播放队列共用同一 List。
+            widget.player.playSong(
+              songs.first,
+              queue: List<Song>.of(songs),
+              userInitiated: false,
+            );
+          }
+        });
       });
-    });
+    } finally {
+      _autoPlayPending = false;
+    }
   }
 
   /// 新歌速递失败时返回空列表，不阻塞首页其他板块。
@@ -928,7 +959,7 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
   }
 
   @override
-  void onDataArrived(HomeData data) => _checkAndAutoPlay(data);
+  void onDataArrived(HomeData data) => unawaited(_checkAndAutoPlay(data));
 
   Future<void> _checkForUpdates() async {
     try {

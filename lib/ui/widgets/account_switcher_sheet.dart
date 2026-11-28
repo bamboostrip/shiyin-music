@@ -13,6 +13,10 @@ import 'toast.dart';
 /// 面板自身负责切换/移除；「添加账号」以 true 关闭面板，由本函数接着 push
 /// 添加账号模式的登录页（登录页在检测到活动 userId 变化后自动 pop 回来）。
 ///
+/// 刻意关掉下滑关闭与遮罩关闭：切号/移除在途时面板被划走，用户既看不到结果
+/// 也没有任何提示（切号其实已经完成），是最难排查的一类「静默成功」。面板
+/// 只允许通过标题栏的关闭按钮或系统返回键（非在途时）退出。
+///
 /// [api] 只用于构造添加账号的 [LoginPage]（登录页需要真实 API 发验证码/拉二维码）。
 Future<void> showAccountSwitcherSheet(
   BuildContext context,
@@ -21,8 +25,9 @@ Future<void> showAccountSwitcherSheet(
 ) async {
   final addAccount = await showModalBottomSheet<bool>(
     context: context,
-    showDragHandle: true,
     isScrollControlled: true,
+    isDismissible: false,
+    enableDrag: false,
     backgroundColor: Theme.of(context).colorScheme.surface,
     builder: (_) => AccountSwitcherSheet(auth: auth),
   );
@@ -107,69 +112,97 @@ class _AccountSwitcherSheetState extends State<AccountSwitcherSheet> {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
 
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-        child: AnimatedBuilder(
-          animation: widget.auth,
-          builder: (context, _) {
-            final accounts = widget.auth.savedAccounts;
-            final currentUserId = widget.auth.currentUserId;
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  '切换账号',
-                  style: textTheme.titleLarge?.copyWith(
-                    color: colorScheme.onSurface,
-                    fontWeight: FontWeight.w900,
+    // 系统返回键：在途时拦住（同「不可下滑/不可点遮罩关闭」的理由），空闲时
+    // 放行——面板此时只是一个普通的可选弹层。
+    return PopScope(
+      canPop: !_busy,
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+          child: AnimatedBuilder(
+            animation: widget.auth,
+            builder: (context, _) {
+              final accounts = widget.auth.savedAccounts;
+              final currentUserId = widget.auth.currentUserId;
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '切换账号',
+                          style: textTheme.titleLarge?.copyWith(
+                            color: colorScheme.onSurface,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                      // 面板不能下滑/点遮罩关闭，必须留一个显式出口；
+                      // 在途时禁用，避免用户把「正在切」的面板关掉后
+                      // 看不到结果（切号仍会在后台完成）。
+                      IconButton(
+                        tooltip: '关闭',
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(
+                          Icons.close_rounded,
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                        // 「在途」不能只看本地 _busy：切号也可能由别的入口发起
+                        // （auth.isLoading 为真、_busy 为假），此时关掉面板会把
+                        // 成功/失败提示一起吞掉，又回到「静默成功」。
+                        onPressed: _busy || widget.auth.isLoading
+                            ? null
+                            : () => Navigator.of(context).pop(),
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '点击账号快速切换，右侧按钮从本机移除',
-                  style: textTheme.bodyMedium?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                if (_busy) ...[
-                  const SizedBox(height: 10),
-                  LinearProgressIndicator(
-                    minHeight: 2.5,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ],
-                const SizedBox(height: 14),
-                Flexible(
-                  // 切换/移除在途时整块禁点：防连点重复入队。
-                  child: IgnorePointer(
-                    ignoring: _busy,
-                    child: ListView.separated(
-                      shrinkWrap: true,
-                      itemCount: accounts.length + 1,
-                      separatorBuilder: (_, _) => const SizedBox(height: 10),
-                      itemBuilder: (context, index) {
-                        if (index == accounts.length) {
-                          return _AddAccountTile(
-                            onTap: () => Navigator.of(context).pop(true),
-                          );
-                        }
-                        final account = accounts[index];
-                        return _SavedAccountTile(
-                          account: account,
-                          isCurrent: account.userId == currentUserId,
-                          onTap: () => _switch(account),
-                          onRemove: () => _remove(account),
-                        );
-                      },
+                  const SizedBox(height: 8),
+                  Text(
+                    '点击账号快速切换，右侧按钮从本机移除',
+                    style: textTheme.bodyMedium?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                ),
-              ],
-            );
-          },
+                  if (_busy) ...[
+                    const SizedBox(height: 10),
+                    LinearProgressIndicator(
+                      minHeight: 2.5,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  Flexible(
+                    // 切换/移除在途时整块禁点：防连点重复入队。
+                    child: IgnorePointer(
+                      ignoring: _busy,
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: accounts.length + 1,
+                        separatorBuilder: (_, _) => const SizedBox(height: 10),
+                        itemBuilder: (context, index) {
+                          if (index == accounts.length) {
+                            return _AddAccountTile(
+                              onTap: () => Navigator.of(context).pop(true),
+                            );
+                          }
+                          final account = accounts[index];
+                          return _SavedAccountTile(
+                            account: account,
+                            isCurrent: account.userId == currentUserId,
+                            onTap: () => _switch(account),
+                            onRemove: () => _remove(account),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
         ),
       ),
     );

@@ -659,6 +659,36 @@ mixin _PlayerSettings on _PlayerControllerBase {
           .map(Song.fromCache)
           .toList();
       if (queueList.isEmpty) return;
+      // dispose 之后不要再写任何状态：本方法是构造期 unawaited 发起的，
+      // 冷启动 prefs 慢时可能晚于 dispose。后面的写队列/位置会碰已经
+      // dispose 的 ValueNotifier（debug 下直接抛 used after dispose）。
+      if (_disposed) return;
+
+      // 与启动播放路径的竞态防护：prefs 首次加载（冷启动磁盘繁忙）可能慢于
+      // 首页首帧，开机自启的每日推荐在本方法落地前就已起播（currentSong
+      // 非空）。此时不得用上次队列整队覆盖在播会话——轻则曲末切回旧队列、
+      // 洗牌起点错位，重则在途的起播/曲末切歌落地时被 playSong 的「已切歌」
+      // 守卫放弃，表现为自启静默失败或播完第一首停在曲尾。
+      // 这里只恢复播放模式偏好，洗牌按**在播**队列原位重建，并立刻落盘，
+      // 防止这份偏好被下一次保存（起播时设置尚未恢复、仍是默认模式）冲掉。
+      // profile/歌词/高潮等后续逻辑属于正常恢复路径，这一支一概不碰。
+      if (currentSong != null) {
+        if (_disposed) return;
+        final modeName = state['playbackMode'] as String?;
+        if (modeName != null) {
+          playbackMode = PlaybackMode.values.firstWhere(
+            (m) => m.name == modeName,
+            orElse: () => PlaybackMode.playlistLoop,
+          );
+        }
+        if (playbackMode == PlaybackMode.shuffle) {
+          _shuffleQueue.reset(queue.length, currentIndex: currentIndex);
+        }
+        hasRestoredPlaybackState = true;
+        _scheduleSavePlaybackState();
+        notifyListeners();
+        return;
+      }
 
       queue = queueList;
       final savedIndex = state['currentIndex'] as int? ?? 0;

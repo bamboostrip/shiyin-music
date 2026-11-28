@@ -26,6 +26,19 @@ mixin _MusicApiAuth on _MusicApiBase {
     }
   }
 
+  /// 只清客户端上属于「上一个账号」的 session key。
+  ///
+  /// 「添加账号」时用：多账号下 `_client.sessionId` 仍是当前账号的，紧接着的
+  /// [loginWithPhone] 会拿它当新会话的 sessionId 返回，于是 B 的会话、保存
+  /// 条目、活动键都写着 A 的会话 key。
+  ///
+  /// 刻意不等价于 `setSession(null)`：那会把 token/t1 一起清掉、还通知 Rust
+  /// 层作废会话，正在用的当前账号会被直接废掉（短信登录失败/要求选账号时
+  /// 用户就退回未登录了）。这里只动 sessionId 这一个字段。
+  void clearClientSessionId() {
+    _client.sessionId = null;
+  }
+
   Future<void> sendLoginCode(String mobile) async {
     final json = asMap(
       await _client.post('/captcha/sent', query: {'mobile': mobile}),
