@@ -119,6 +119,14 @@ class _RecordingAudioHandler extends Fake implements MusicAudioHandler {
   void detachTransportControls() {}
 
   @override
+  void attachVoiceSearch({
+    required Future<void> Function(String query) onVoiceSearch,
+  }) {}
+
+  @override
+  void detachVoiceSearch() {}
+
+  @override
   void setBluetoothLyricsTitleSync(bool enabled) {
     titleSyncStates.add(enabled);
   }

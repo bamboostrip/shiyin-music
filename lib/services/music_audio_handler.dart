@@ -294,6 +294,44 @@ class MusicAudioHandler extends BaseAudioHandler
     _onPause = null;
   }
 
+  /// 语音点歌回调（见 [attachVoiceSearch]）。
+  Future<void> Function(String query)? _onVoiceSearch;
+
+  /// 注入语音点歌回调（与 [attachTransportControls] 同构：handler 先于控制器
+  /// 创建，回调只能在控制器就绪后晚绑定）。
+  ///
+  /// 覆盖的是**媒体会话热路径**：系统语音助手对回放用的 MediaSession 直接发
+  /// onPlayFromSearch 时，audio_service 转成 [playFromSearch]，不再走 Activity
+  /// 的 intent（那条路径见 VoiceSearchService）。
+  void attachVoiceSearch({
+    required Future<void> Function(String query) onVoiceSearch,
+  }) {
+    _onVoiceSearch = onVoiceSearch;
+  }
+
+  void detachVoiceSearch() {
+    _onVoiceSearch = null;
+  }
+
+  /// 系统语音助手/车机语音的「说歌名就播」。
+  ///
+  /// 未接线时必须安全返回：媒体会话可能在控制器销毁之后仍收到系统派发，
+  /// 在这里抛错会顺着 audio_service 的 method channel 回执变成一个没人处理的
+  /// 平台异常。
+  @override
+  Future<void> playFromSearch(
+    String query, [
+    Map<String, dynamic>? extras,
+  ]) async {
+    debugPrint('[AudioHandler][语音点歌] playFromSearch: "$query" extras=$extras');
+    final handler = _onVoiceSearch;
+    if (handler == null) {
+      debugPrint('[AudioHandler][语音点歌] 未接线，忽略');
+      return;
+    }
+    await handler(query);
+  }
+
   /// 注入通知卡片自定义按钮的回调（见 [NotificationActionBridge]）。
   void attachNotificationActions(NotificationActionBridge bridge) {
     _notificationActions = bridge;

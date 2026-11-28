@@ -108,6 +108,14 @@ class _RecordingAudioHandler extends Fake implements MusicAudioHandler {
   void detachTransportControls() {}
 
   @override
+  void attachVoiceSearch({
+    required Future<void> Function(String query) onVoiceSearch,
+  }) {}
+
+  @override
+  void detachVoiceSearch() {}
+
+  @override
   Future<void> loadSong({
     required Song song,
     required String url,

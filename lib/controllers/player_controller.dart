@@ -49,6 +49,7 @@ import '../ui/widgets/toast.dart';
 import 'download_controller.dart';
 import 'local_music_controller.dart';
 import 'player_logic.dart';
+import 'player_voice_search_logic.dart';
 import 'shuffle_queue.dart';
 
 export '../models/audio_effect_presets.dart'
@@ -62,6 +63,7 @@ part 'player_controller.effects.dart';
 part 'player_controller.desktop.dart';
 part 'player_controller.settings.dart';
 part 'player_controller.carmc.dart';
+part 'player_controller.voice_search.dart';
 
 enum PlaybackMode { playlistLoop, shuffle, singleLoop }
 
@@ -183,6 +185,10 @@ const _desktopLyricsAlignmentMigratedKey =
 const _smartQualitySettingKey = 'settings.smart_quality_enabled';
 const _allowCellularPrecacheSettingKey = 'settings.allow_cellular_precache';
 const _autoPlayOnStartupSettingKey = 'settings.auto_play_on_startup';
+// 语音点歌的播放策略（系统助手/车机语音说「播放稻香」）：
+// all = 搜索结果整体替换播放队列（默认，连着试听更顺）；
+// first = 只播搜到的第一首，插到当前曲目之后、不动正在听的歌单。
+const _voiceSearchModeSettingKey = 'settings.voice_search_mode';
 const _autoPlayOnDeviceConnectedSettingKey =
     'settings.auto_play_on_device_connected';
 const _bluetoothLyricsEnabledSettingKey = 'settings.bluetooth_lyrics_enabled';
@@ -295,7 +301,8 @@ class PlayerController extends _PlayerControllerBase
         _PlayerEffects,
         _PlayerDesktop,
         _PlayerSettings,
-        _PlayerCarMediaCenter {
+        _PlayerCarMediaCenter,
+        _PlayerVoiceSearch {
   /// EQ 预设表（16 项）与音效档案表（6 项）已拆到 models 层集中维护
   /// （曲线与调法注释见 audio_effect_presets.dart），此处保留原静态入口
   /// 签名，既有消费方零改动。
@@ -338,6 +345,11 @@ class PlayerController extends _PlayerControllerBase
       onPlay: _handleManualPlay,
       onPause: _cancelAutomaticResume,
     );
+    // 语音点歌（系统助手/车机语音）的**媒体会话热路径**：系统对 MediaSession
+    // 发 onPlayFromSearch 时 audio_service 调 handler.playFromSearch，这里把
+    // 它接到与 UI 同一条 voiceSearchPlay 上。Activity 冷/热启动的 intent 走
+    // VoiceSearchService（main.dart 接线），两条入口最终同源。
+    _audioHandler.attachVoiceSearch(onVoiceSearch: voiceSearchPlay);
     // 车机方控前台兜底：原生只发标准媒体键，这里映射到与通知栏/媒体键
     // 同一套播控。控制器没有独立 play/pause/stop，按当前 isPlaying 走
     // togglePlay，避免「暂停键在已暂停时反而起播」这类双触发。
@@ -634,6 +646,7 @@ class PlayerController extends _PlayerControllerBase
     unawaited(_loudness.releaseNative());
     unawaited(_superLyric.unregisterPublisher());
     _audioHandler.detachTransportControls();
+    _audioHandler.detachVoiceSearch();
     _mediaKeyService.detach();
     disposeCarMediaCenter();
     unawaited(_audioHandler.close());
@@ -990,6 +1003,14 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   /// 歌单）；true = 旧行为，把整页搜索结果当作新播放队列。
   /// 只影响搜索页单曲点击；听歌识曲恒为插入语义，不受此开关影响。
   bool searchPlayReplaceQueue = false;
+
+  /// 语音点歌（系统助手/车机语音）的播放策略，见
+  /// [_voiceSearchModeSettingKey] 与 _PlayerVoiceSearch.voiceSearchPlay。
+  ///
+  /// `'all'`（默认）= 搜索结果整体替换播放队列；
+  /// `'first'` = 只播首曲，插到当前曲目之后、不动正在听的歌单。
+  /// 归一化只认 `'first'`，其余一律回落 `'all'`（见 setVoiceSearchMode）。
+  String voiceSearchMode = 'all';
 
   /// 是否在歌单/专辑歌曲列表中显示已下架/无版权（hash 为空）的歌曲。
   ///

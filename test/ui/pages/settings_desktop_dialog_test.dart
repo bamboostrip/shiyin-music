@@ -269,6 +269,16 @@ class _FakePlayer extends ChangeNotifier implements PlayerController {
     notifyListeners();
   }
 
+  // 语音点歌策略：播放设置分节在 Android 形态下会读它显示副标题。
+  @override
+  String voiceSearchMode = 'all';
+
+  @override
+  Future<void> setVoiceSearchMode(String mode) async {
+    voiceSearchMode = mode == 'first' ? 'first' : 'all';
+    notifyListeners();
+  }
+
   // 「显示已下架/无版权歌曲」：设置页只读该值，测试保持默认关闭。
   @override
   bool get showUnavailableSongs => false;

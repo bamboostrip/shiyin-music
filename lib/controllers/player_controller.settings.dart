@@ -61,6 +61,20 @@ mixin _PlayerSettings on _PlayerControllerBase {
     notifyListeners();
   }
 
+  /// 设置语音点歌的播放策略（`all` = 整队替换 / `first` = 只插播首曲）。
+  ///
+  /// 只接受 `first`，其余（历史脏值、大小写变体、空串）一律归一为 `all`：
+  /// 语音点歌是「说完就播」的场景，兜底成完整搜索结果比只插一首更符合预期，
+  /// 也不会因为一个畸形字符串就让语音点歌彻底失效。
+  Future<void> setVoiceSearchMode(String mode) async {
+    final normalized = mode == 'first' ? 'first' : 'all';
+    if (voiceSearchMode == normalized) return;
+    voiceSearchMode = normalized;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_voiceSearchModeSettingKey, normalized);
+    notifyListeners();
+  }
+
   /// 开关「显示已下架/无版权歌曲」。
   ///
   /// 默认 false = 歌单/专辑里隐藏这些歌（当前行为）；true = 置灰显示、
@@ -483,6 +497,9 @@ mixin _PlayerSettings on _PlayerControllerBase {
     searchPlayReplaceQueue =
         prefs.getBool(_searchPlayReplaceQueueSettingKey) ??
         searchPlayReplaceQueue;
+    // 语音点歌策略：非法值（历史脏数据/手改偏好文件）兜底 all。
+    voiceSearchMode =
+        prefs.getString(_voiceSearchModeSettingKey) == 'first' ? 'first' : 'all';
     showUnavailableSongs =
         prefs.getBool(_showUnavailableSongsSettingKey) ?? showUnavailableSongs;
     audioQuality = AudioQuality.fromApiValue(

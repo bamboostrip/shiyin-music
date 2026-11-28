@@ -2,6 +2,7 @@ package shiyin.famlife.top
 
 import android.Manifest
 import android.app.DownloadManager
+import android.app.SearchManager
 import android.content.BroadcastReceiver
 import android.content.ContentUris
 import android.content.Context
@@ -71,6 +72,10 @@ class MainActivity : AudioServiceActivity() {
     // 这里，等 Dart 主动 getInitialLink 时取走。
     private var deepLinkChannel: MethodChannel? = null
     private var initialDeepLink: String? = null
+    // 语音点歌（系统助手/车机语音）通道：原生只做 intent → query 的提取，
+    // 搜索与播控全在 Dart 侧。握手是拉取式的（Dart 调 takePending），
+    // 原生不再等一次性 ready，见 handleVoiceSearchIntent 的注释。
+    private var voiceSearchChannel: MethodChannel? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     companion object {
@@ -81,7 +86,15 @@ class MainActivity : AudioServiceActivity() {
         private const val TAG_BLUETOOTH_LYRICS = "BluetoothLyrics"
         private const val TAG_LYRICS_OVERLAY = "LyricsOverlay"
         private const val TAG_DEEP_LINK = "DeepLink"
+        private const val TAG_VOICE_SEARCH = "VoiceSearch"
         private const val DEEP_LINK_SCHEME = "shiyin://"
+
+        // 语音点歌待处理的 query：**必须进程级**（companion 静态字段）。
+        // Activity 被回收重建时实例字段全部清零，而 Dart 引擎可能还活着、
+        // 只是还没取走——放实例字段会让冷启动那句「播放稻香」静默丢失。
+        // Dart 取走后置空（一次消费一次）。
+        @Volatile
+        private var pendingVoiceSearchQuery: String? = null
     }
 
     // 桌面歌词 intent 的 fire-and-forget 拉起。用户点关闭后服务已 stopSelf，
@@ -130,6 +143,10 @@ class MainActivity : AudioServiceActivity() {
     // 冷启动入口：仅"全新启动"（savedInstanceState == null）时把 VIEW intent
     // 视为初始 DeepLink。Activity 被系统回收后重建会复用原始 intent，若也
     // 暂存，Dart 侧前台补拉会把同一条链接再执行一次。
+    //
+    // 语音点歌同理：语音助手直接拉起本 Activity 时 query 就在 intent 里，
+    // 只在新启动时读；重建复用同一 intent 时 action 已被消费（见
+    // handleVoiceSearchIntent），不会重放。
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
@@ -138,6 +155,7 @@ class MainActivity : AudioServiceActivity() {
                     initialDeepLink = data
                 }
             }
+            handleVoiceSearchIntent(intent)
         }
     }
 
@@ -167,6 +185,26 @@ class MainActivity : AudioServiceActivity() {
                     "getInitialLink" -> {
                         result.success(initialDeepLink)
                         initialDeepLink = null
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+
+        // 语音点歌（系统助手/车机语音）：原生只做 intent → query 的提取，搜索与
+        // 播控全在 Dart 侧（与 deep_link 同构）。这里是**拉取式**握手：Dart 调
+        // takePending 取走并清空，取一次消费一次。原生不再等 Dart 发一次性
+        // ready——Activity 重建后 ready 不会重发，暂存的 query 就永久滞留。
+        voiceSearchChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "shiyin_music/voice_search"
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "takePending" -> {
+                        val pending = pendingVoiceSearchQuery
+                        pendingVoiceSearchQuery = null
+                        result.success(pending)
                     }
                     else -> result.notImplemented()
                 }
@@ -1615,14 +1653,58 @@ class MainActivity : AudioServiceActivity() {
     // extractMetadata(26) 取的是 METADATA_KEY_HAS_IMAGE，不是歌词，
     // 移动端以前"内嵌歌词"实际从未生效。
 
+    /**
+     * 语音点歌 intent → query（系统语音助手/车机语音说「播放稻香」）。
+     *
+     * 只认 [MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH]，冷启动
+     * （onCreate）与热启动（onNewIntent）共用。
+     *
+     * 取到 query 后**立刻把 action 置空**：Activity 重建（配置变更、系统回收
+     * 后恢复）会重放原始 intent，不消费就会把同一句「播放稻香」再执行一遍。
+     */
+    private fun handleVoiceSearchIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action != MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) return
+        // query 取法：SearchManager.QUERY（即 "query"，语音助手标准 extra）→
+        // 车机常见的分字段 title/artist（标题优先，两者都有时拼成「标题 艺术家」）。
+        var query: String? = intent.getStringExtra(SearchManager.QUERY)
+        if (query.isNullOrBlank()) {
+            val title = intent.getStringExtra(MediaStore.EXTRA_MEDIA_TITLE)?.trim()
+            val artist = intent.getStringExtra(MediaStore.EXTRA_MEDIA_ARTIST)?.trim()
+            query = listOfNotNull(
+                title?.takeIf { it.isNotEmpty() },
+                artist?.takeIf { it.isNotEmpty() }
+            ).joinToString(" ").ifBlank { null }
+        }
+        // 没取到 query 也消费：重放一句空话同样没有意义。
+        intent.action = null
+        val trimmed = query?.trim().orEmpty()
+        if (trimmed.isEmpty()) {
+            Log.i(TAG_VOICE_SEARCH, "语音 intent 无可用的 query，已消费")
+            return
+        }
+        // **先存后推**：冷启动时引擎虽已创建，但 Dart 侧的 setMethodCallHandler
+        // 通常还没执行（main 尚未回到消息循环），此刻 invokeMethod 会被引擎
+        // 丢弃。存进进程级 pending 保证任何时序都不丢，通道就绪时再立即推一次
+        // 省掉一次轮询延迟；Dart 收到推送后会顺手 takePending 把 pending 清掉，
+        // 所以不会重复执行同一句。
+        pendingVoiceSearchQuery = trimmed
+        voiceSearchChannel?.invokeMethod("onVoiceSearch", mapOf("query" to trimmed))
+        Log.i(TAG_VOICE_SEARCH, "语音点歌 query=\"$trimmed\"")
+    }
+
     // singleTop 热启动：Activity 复用，新的 VIEW intent 不再触发
     // configureFlutterEngine，这里把链接转发给 Dart 侧处理。转发失败（引擎
     // 已销毁/通道未注册）只记日志，不影响 Activity 生命周期。
+    //
+    // 语音点歌的 MEDIA_PLAY_FROM_SEARCH 同样走 onNewIntent：先消费它，再处理
+    // DeepLink（action 被置空不影响 data，两条分支互不干扰）。
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val data = intent.dataString ?: return
-        if (!data.startsWith(DEEP_LINK_SCHEME)) return
+        handleVoiceSearchIntent(intent)
+        val data = intent.dataString
+        if (data == null || !data.startsWith(DEEP_LINK_SCHEME)) return
         runCatching { deepLinkChannel?.invokeMethod("onDeepLink", data) }
             .onFailure {
                 Log.w(TAG_DEEP_LINK, "DeepLink 转发失败，本次忽略: ${it.message}")

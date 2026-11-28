@@ -32,6 +32,7 @@ import 'services/music_audio_handler.dart';
 import 'services/music_api.dart';
 import 'services/network_monitor.dart';
 import 'services/notification_button_slots.dart';
+import 'services/voice_search_service.dart';
 import 'models/music_models.dart';
 import 'ui/adaptive_layout.dart';
 import 'ui/car_display_viewport.dart';
@@ -386,6 +387,13 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
       ..cacheService = _cacheService
       ..localMusic = _localMusic
       ..vipClaim = _auth.vipClaim;
+    // 语音点歌（系统助手/车机语音）的 **Activity 路径**：原生把
+    // MEDIA_PLAY_FROM_SEARCH 的 query 推过来或暂存，这里接到与媒体会话热路径
+    // 同一个 voiceSearchPlay 上。init 内部会挂回调并立刻拉取一次，
+    // 之后每次回前台还会在 didChangeAppLifecycleState 里补拉。
+    VoiceSearchService.instance.init(
+      onQuery: (query) => unawaited(_player.voiceSearchPlay(query)),
+    );
     // 在播保护：清理/裁剪播放缓存时跳过当前歌曲本地文件（删了播一半 404）。
     // 闭包惰性求值，_player 已赋值后才会被调用，无 late 空窗。
     _downloads.playingPathProvider = () {
@@ -586,6 +594,8 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
     _windowTitleBinder?.detach();
     // 摘除通知卡片自定义按钮的桥接与监听，避免悬空调用已销毁控制器。
     widget.audioHandler.detachNotificationActions();
+    // 摘除语音点歌的原生回调：销毁后到达的 query 直接丢弃。
+    VoiceSearchService.instance.dispose();
     // 摘除 DeepLink 原生回调：销毁后到达的链接直接丢弃。
     _deepLink?.dispose();
     _auth.removeListener(_refreshNotificationButtons);
@@ -654,6 +664,10 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
         if (deepLink != null) {
           unawaited(deepLink.requestInitialLink());
         }
+        // 语音点歌补拉：Activity 被回收重建（后台播放时 Dart 引擎仍存活）后
+        // 新的 MainActivity 收到的点歌 intent 只能暂存在原生侧，回前台补取
+        // 一次；原生取走后置空，重复调用幂等。
+        unawaited(VoiceSearchService.instance.takePending());
         // 车机检测补判：从后台回前台时 Activity 一定已经 attach、自定义通道
         // 就绪，是最可靠的补判时机；已在补判中/已完成时为空操作。
         unawaited(_theme.recheckAutomotiveIfPending());

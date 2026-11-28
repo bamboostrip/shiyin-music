@@ -135,6 +135,14 @@ class _EngineAudioHandler extends Fake implements MusicAudioHandler {
   void detachTransportControls() {}
 
   @override
+  void attachVoiceSearch({
+    required Future<void> Function(String query) onVoiceSearch,
+  }) {}
+
+  @override
+  void detachVoiceSearch() {}
+
+  @override
   Future<void> seek(Duration position, [dynamic options]) async {
     // seek 离开 completed（与 just_audio / ExoPlayer 一致）。
     if (engine.state != ProcessingState.ready) {
