@@ -28,22 +28,32 @@ mixin _PlayerVoiceSearch on _PlayerControllerBase {
     }
     final command = resolveVoiceSearchCommand(query);
     final control = command.control;
+    var keyword = command.query;
     if (control != null) {
       // 播控同样要推进序号：用户先说「播放稻香」（搜索在途）、紧接着说
       // 「下一首」时，那一句搜索返回后不得把刚切到的歌连同队列一起顶掉。
       // 序号只防「过期搜索落地」，这里是它的另一半——最后一句永远赢。
       _voiceSearchSeq++;
-      await _runVoiceSearchControl(control);
-      return;
+      // 空闲态（没歌也没队列）说「播放」「暂停」更像在报歌名（《Play》《Stop》
+      // 都是常见歌名）：这两个动作在没有执行对象时本来什么都不会发生，转搜索
+      // 至少能给出「没有找到」的反馈。切歌类指令没有这种歧义，保持原语义。
+      final idle = currentSong == null && queue.isEmpty;
+      final isToggle = control == VoiceSearchControl.play ||
+          control == VoiceSearchControl.pause;
+      if (idle && isToggle) {
+        keyword = query.trim();
+      } else {
+        await _runVoiceSearchControl(control);
+        return;
+      }
     }
 
-    final keyword = command.query;
     if (keyword == null || keyword.isEmpty) {
       // 没解析出关键词：说了话就提示一句（否则「来一首」变成完全无反馈的死键），
       // 纯空串（原生偶发空参数）静默返回。
       if (query.trim().isNotEmpty) {
         debugPrint('[shiyin][voice] 未解析出关键词: "$query"');
-        Toast.info('没听清要听什么歌');
+        _voiceNotify('没听清要听什么歌');
       }
       return;
     }
@@ -51,14 +61,22 @@ mixin _PlayerVoiceSearch on _PlayerControllerBase {
     // 序号在**发请求之前**登记：await 期间新到的语音会推进它，从而让这次
     // 响应自行作废。
     final seq = ++_voiceSearchSeq;
+    // 播放企图代次同样记一份：搜索期间用户可能自己点了别的歌或按了暂停，
+    // 那一句话的意图优先级高于晚到的语音结果（playSong 只认它自己取到的
+    // 当前代次，这里不判就等于没判）。
+    final intentSerial = _playbackIntentSerial;
     try {
       final songs = await _api.searchSongs(keyword, page: 1, pageSize: 100);
       if (seq != _voiceSearchSeq || _disposed) {
         debugPrint('[shiyin][voice] 丢弃过期搜索结果: "$keyword"');
         return;
       }
+      if (intentSerial != _playbackIntentSerial) {
+        debugPrint('[shiyin][voice] 用户已接管播放，丢弃搜索结果: "$keyword"');
+        return;
+      }
       if (songs.isEmpty) {
-        Toast.info('没有找到「$keyword」');
+        _voiceNotify('没有找到「$keyword」');
         return;
       }
       final song = songs.first;
@@ -102,8 +120,19 @@ mixin _PlayerVoiceSearch on _PlayerControllerBase {
       // 异常必须让用户看见：语音点歌是「说完就等结果」的场景，静默失败会
       // 让人以为助手根本没识别到。
       debugPrint('[shiyin][voice] 搜索失败: $error');
-      Toast.error('语音点歌失败');
+      _voiceNotify('语音点歌失败');
     }
+  }
+
+  /// 语音点歌的用户反馈。
+  ///
+  /// 不走 `Toast.info` 直接弹：语音点歌的主场景是车机/锁屏，此时 Flutter 的
+  /// 应用内 Toast 要么没有 overlay、要么插进去不渲染（见 toast.dart 的
+  /// navigatorKey 判空），用户等于没收到任何反馈。Android 优先走原生 Toast，
+  /// 其余平台/通道不可用时由服务回落到应用内 Toast。
+  void _voiceNotify(String message) {
+    debugPrint('[shiyin][voice] 反馈: $message');
+    unawaited(VoiceSearchService.instance.notifyUser(message));
   }
 
   /// 执行播控指令。

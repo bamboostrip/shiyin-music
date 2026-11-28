@@ -44,6 +44,7 @@ import '../services/playback_history_service.dart';
 import '../services/playback_stats_service.dart';
 import '../services/super_lyric_service.dart';
 import '../services/vip_background_task.dart';
+import '../services/voice_search_service.dart';
 import '../ui/form_factor.dart';
 import '../ui/widgets/toast.dart';
 import 'download_controller.dart';

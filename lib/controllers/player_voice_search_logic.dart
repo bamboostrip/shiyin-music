@@ -39,12 +39,21 @@ class VoiceSearchCommand {
 
 /// 首尾要剪掉的标点：语音助手常把「播放稻香。」「暂停？」整句连标点送进来，
 /// 不剪的话整句相等判定永远不命中。只剪首尾——歌名中间的标点属于内容
-/// （「晴天 - Live」）。
-const String _edgeChars = '。！？，、,.!?~～';
+/// （「晴天 - Live」）。括号/引号/书名号也在内：念歌名时助手常把它包起来
+/// （「《稻香》」），不剪就搜不到。
+const String _edgeChars = '。！？，、,.!?~～：:；;…—《》「」『』【】（）()“”"‘’\'';
 
 /// 礼貌前缀表。语义是「把话说完整」而不是「要搜这个词」，所以剥掉后剩下的
 /// 才是关键词；整句只有一个前缀时（例如就说「播放」）当成 play。
 const List<String> _politePrefixes = <String>[
+  '请帮我播放',
+  '帮我点一首',
+  '给我来一首',
+  '给我点一首',
+  '麻烦播放',
+  '麻烦放',
+  '请播放',
+  '请放',
   '帮我播放',
   '帮我放',
   '帮我搜',
@@ -101,58 +110,85 @@ const Set<String> _nextPhrases = <String>{
   '下一首',
   '下一曲',
   '下首',
+  '下首歌',
   '下一首歌',
   '下一首歌曲',
+  '下一支',
   '切歌',
+  '切下一首',
   '换一首',
+  '换下一首',
   '换歌',
+  '跳一首',
+  '跳下一首',
   '跳过',
   '再来一首',
   '再来一曲',
-  '跳一首',
   '往后切',
   'next',
   'next song',
   'next track',
+  'next one',
   'skip',
+  'skip track',
 };
 
 const Set<String> _previousPhrases = <String>{
   '上一首',
   '上一曲',
   '上首',
+  '上首歌',
   '上一首歌',
+  '上一支',
+  '上一曲目',
   '回上一首',
   '回上一曲',
+  '回退一首',
+  '切上一首',
   '前一首',
+  '前一首歌',
   '退一首',
+  '退一曲',
+  '倒一首',
   '往前切',
   'previous',
   'prev track',
   'prev',
   'previous track',
+  'previous one',
 };
 
 const Set<String> _pausePhrases = <String>{
   '暂停',
   '暂停播放',
   '暂停一下',
+  '暂停这首歌',
   '停止',
   '停止播放',
+  '停止这首歌',
+  '停下来',
+  '停下',
   '停了',
   '别放了',
+  '别唱了',
   'pause',
+  'pause music',
   'stop',
+  'stop music',
 };
 
 const Set<String> _playPhrases = <String>{
   '继续',
   '继续播放',
+  '接着放',
+  '接着播',
   '开始播放',
   '开始',
   '播放',
   'play',
+  'play music',
   'resume',
+  'resume music',
 };
 
 /// 解析一句语音输入。
@@ -170,7 +206,10 @@ VoiceSearchCommand resolveVoiceSearchCommand(String raw) {
     // 整句只有标点（「。」「？！」）：语音助手有时把空识别结果连标点送来。
     return const VoiceSearchCommand.search(null);
   }
-  final stripped = _stripPolitePrefix(normalized);
+  // 前缀后面的标点必须再剪一次：_normalize 只处理整句两端，剥掉「播放」后
+  // 「播放，稻香」会剩下「，稻香」（搜索词带前导逗号必然打偏），
+  // 「播放，下一首」更是整句播控判不中。
+  final stripped = _normalize(_stripPolitePrefix(normalized));
   if (stripped.isEmpty) {
     // 整句就是一个礼貌前缀（「播放」「来一首」）：用户要的是「接着放」，
     // 不是搜索一个叫「播放」的歌名。

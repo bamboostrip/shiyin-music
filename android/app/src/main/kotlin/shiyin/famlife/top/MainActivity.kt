@@ -95,6 +95,13 @@ class MainActivity : AudioServiceActivity() {
         // Dart 取走后置空（一次消费一次）。
         @Volatile
         private var pendingVoiceSearchQuery: String? = null
+
+        // 暂存时间戳：陈旧的语音点歌不能在新会话里突然开播（比如一小时前
+        // 说了句「播放稻香」、进程还在、用户下次回前台才被 takePending 取走）。
+        // 超过 PENDING_VOICE_SEARCH_TTL_MS 直接丢弃。
+        @Volatile
+        private var pendingVoiceSearchAt: Long = 0L
+        private const val PENDING_VOICE_SEARCH_TTL_MS = 30_000L
     }
 
     // 桌面歌词 intent 的 fire-and-forget 拉起。用户点关闭后服务已 stopSelf，
@@ -204,7 +211,29 @@ class MainActivity : AudioServiceActivity() {
                     "takePending" -> {
                         val pending = pendingVoiceSearchQuery
                         pendingVoiceSearchQuery = null
-                        result.success(pending)
+                        val fresh = pending != null &&
+                            System.currentTimeMillis() - pendingVoiceSearchAt <=
+                            PENDING_VOICE_SEARCH_TTL_MS
+                        if (pending != null && !fresh) {
+                            Log.i(TAG_VOICE_SEARCH, "丢弃过期的语音点歌: $pending")
+                        }
+                        result.success(if (fresh) pending else null)
+                    }
+                    // 车机/锁屏场景 Flutter 的应用内 Toast 不可见（与通知卡片
+                    // 自定义按钮同一个理由），语音点歌的「没找到 / 失败」反馈
+                    // 统一走原生 Toast。
+                    "showToast" -> {
+                        val message = call.argument<String>("message") ?: ""
+                        if (message.isNotEmpty()) {
+                            runCatching {
+                                Toast.makeText(
+                                    applicationContext,
+                                    message,
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                        result.success(null)
                     }
                     else -> result.notImplemented()
                 }
@@ -1659,8 +1688,11 @@ class MainActivity : AudioServiceActivity() {
      * 只认 [MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH]，冷启动
      * （onCreate）与热启动（onNewIntent）共用。
      *
-     * 取到 query 后**立刻把 action 置空**：Activity 重建（配置变更、系统回收
-     * 后恢复）会重放原始 intent，不消费就会把同一句「播放稻香」再执行一遍。
+     * 防重复执行的真正闸门是 onCreate 里的 `savedInstanceState == null`：Activity
+     * 重建时系统会用原始 intent 再来一次，但重建必然带 savedInstanceState，
+     * 那条分支不会执行。这里把 action 置空只是防「同一实例被第二次读取」
+     * （例如 onNewIntent 之后又走一遍配置变更路径），对系统侧 ActivityRecord
+     * 里保留的 intent 副本没有影响——不要把它当成重放防护。
      */
     private fun handleVoiceSearchIntent(intent: Intent?) {
         if (intent == null) return
@@ -1689,6 +1721,7 @@ class MainActivity : AudioServiceActivity() {
         // 省掉一次轮询延迟；Dart 收到推送后会顺手 takePending 把 pending 清掉，
         // 所以不会重复执行同一句。
         pendingVoiceSearchQuery = trimmed
+        pendingVoiceSearchAt = System.currentTimeMillis()
         voiceSearchChannel?.invokeMethod("onVoiceSearch", mapOf("query" to trimmed))
         Log.i(TAG_VOICE_SEARCH, "语音点歌 query=\"$trimmed\"")
     }

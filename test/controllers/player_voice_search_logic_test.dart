@@ -223,4 +223,31 @@ void main() {
       expectSearch('。', null);
     });
   });
+
+  group('前缀与标点/礼貌语的组合', () {
+    test('剥前缀后剩下的前导标点必须再剪一次', () {
+      // 语音助手常把停顿识别成逗号/冒号：不剪的话搜索词带前导标点必然打偏。
+      expectSearch('播放，稻香', '稻香');
+      expectSearch('播放: 稻香', '稻香');
+      expectControl('播放，下一首', VoiceSearchControl.next);
+    });
+
+    test('多一层礼貌语仍能剥到关键词', () {
+      expectSearch('请播放稻香', '稻香');
+      expectSearch('麻烦播放晴天', '晴天');
+      expectSearch('帮我点一首稻香', '稻香');
+      expectSearch('给我来一首晴天', '晴天');
+    });
+
+    test('播控句式变体', () {
+      expectControl('切下一首', VoiceSearchControl.next);
+      expectControl('换下一首', VoiceSearchControl.next);
+      expectControl('下一支', VoiceSearchControl.next);
+      expectControl('回退一首', VoiceSearchControl.previous);
+      expectControl('前一首歌', VoiceSearchControl.previous);
+      expectControl('暂停这首歌', VoiceSearchControl.pause);
+      expectControl('停下来', VoiceSearchControl.pause);
+      expectControl('接着放', VoiceSearchControl.play);
+    });
+  });
 }

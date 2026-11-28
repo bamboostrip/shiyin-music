@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../ui/widgets/toast.dart';
+
 /// 语音点歌（系统语音助手/车机语音）的原生通道客户端。
 ///
 /// 只负责 Activity 那条路：助手以 `MEDIA_PLAY_FROM_SEARCH` 拉起/复用
@@ -70,6 +72,22 @@ class VoiceSearchService {
     _lastQuery = null;
     _lastHandledAt = null;
     _channel.setMethodCallHandler(null);
+  }
+
+  /// 语音点歌的用户反馈：Android 走原生 Toast，其余回落应用内 Toast。
+  ///
+  /// 车机/锁屏是语音点歌的主场景，那时 Flutter 的应用内 Toast 不可见（见
+  /// toast.dart 的 navigatorKey 判空），只有原生 Toast 能被看到。
+  Future<void> notifyUser(String message) async {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        await _channel.invokeMethod<void>('showToast', {'message': message});
+        return;
+      } catch (error) {
+        debugPrint('[shiyin][voice] 原生 Toast 失败，回落应用内: $error');
+      }
+    }
+    Toast.info(message);
   }
 
   Future<dynamic> _handlePlatformCall(MethodCall call) async {

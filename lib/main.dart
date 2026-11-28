@@ -391,9 +391,13 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
     // MEDIA_PLAY_FROM_SEARCH 的 query 推过来或暂存，这里接到与媒体会话热路径
     // 同一个 voiceSearchPlay 上。init 内部会挂回调并立刻拉取一次，
     // 之后每次回前台还会在 didChangeAppLifecycleState 里补拉。
-    VoiceSearchService.instance.init(
-      onQuery: (query) => unawaited(_player.voiceSearchPlay(query)),
-    );
+    // 只有 Android 注册了这条通道（见 MainActivity），其它平台调用只会在每次
+    // 回前台产出一条 MissingPluginException 日志，故按平台门控。
+    if (!kIsWeb && Platform.isAndroid) {
+      VoiceSearchService.instance.init(
+        onQuery: (query) => unawaited(_player.voiceSearchPlay(query)),
+      );
+    }
     // 在播保护：清理/裁剪播放缓存时跳过当前歌曲本地文件（删了播一半 404）。
     // 闭包惰性求值，_player 已赋值后才会被调用，无 late 空窗。
     _downloads.playingPathProvider = () {
@@ -666,8 +670,10 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
         }
         // 语音点歌补拉：Activity 被回收重建（后台播放时 Dart 引擎仍存活）后
         // 新的 MainActivity 收到的点歌 intent 只能暂存在原生侧，回前台补取
-        // 一次；原生取走后置空，重复调用幂等。
-        unawaited(VoiceSearchService.instance.takePending());
+        // 一次；原生取走后置空，重复调用幂等。非 Android 无此通道。
+        if (!kIsWeb && Platform.isAndroid) {
+          unawaited(VoiceSearchService.instance.takePending());
+        }
         // 车机检测补判：从后台回前台时 Activity 一定已经 attach、自定义通道
         // 就绪，是最可靠的补判时机；已在补判中/已完成时为空操作。
         unawaited(_theme.recheckAutomotiveIfPending());
