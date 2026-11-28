@@ -11,6 +11,7 @@ import '../../controllers/theme_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
 import '../widgets/app_dialog.dart';
+import '../widgets/account_switcher_sheet.dart';
 import '../widgets/artwork.dart';
 import '../widgets/toast.dart';
 import 'cloud_drive_page.dart';
@@ -371,10 +372,36 @@ class LibraryPageState extends State<LibraryPage> {
                   ),
 
                   // 2. 用户资料头部（同款用户区域）
+                  // 整块可点：打开「切换账号」面板（多账号免验证码切换入口）。
+                  // 包装放在调用点而不是 _UserProfileHeader 内部，避免为了多一层
+                  // GestureDetector 把整个 Header 函数做纯空白重排。
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
-                      child: _UserProfileHeader(auth: widget.auth),
+                      padding: const EdgeInsets.fromLTRB(18, 12, 12, 0),
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => showAccountSwitcherSheet(
+                          context,
+                          widget.auth,
+                          widget.api,
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: _UserProfileHeader(auth: widget.auth),
+                            ),
+                            // 可点提示（整块可点，这里只给一个视觉线索）
+                            Icon(
+                              Icons.unfold_more_rounded,
+                              size: 20,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant
+                                  .withValues(alpha: .7),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
 

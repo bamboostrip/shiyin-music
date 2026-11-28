@@ -101,6 +101,7 @@ class SettingsPage extends StatelessWidget {
               children: [
                 // 账号
                 AccountSettingsSection(
+                  api: api,
                   auth: auth,
                   onClaimVip: () => _claimVipNow(context),
                   onLogout: () => _confirmLogout(context),

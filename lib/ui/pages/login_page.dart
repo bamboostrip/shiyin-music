@@ -15,10 +15,21 @@ import '../widgets/app_dialog.dart';
 import '../widgets/toast.dart';
 
 class LoginPage extends StatefulWidget {
-  const LoginPage({super.key, required this.auth, required this.api});
+  const LoginPage({
+    super.key,
+    required this.auth,
+    required this.api,
+    this.isAddAccount = false,
+  });
 
   final AuthController auth;
   final MusicApi api;
+
+  /// 「添加账号」模式：本页由账号切换面板 push 出来（当前账号仍在线）。
+  ///
+  /// 该模式下：右上角给关闭入口；登录成功后（活动 userId 变化）自动 pop 回
+  /// 上一页，由上一页继续后续交互（切换面板已关闭，用户直接看到新账号）。
+  final bool isAddAccount;
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -51,10 +62,50 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   Timer? _qrRotateTimer;
   static const _qrRotateInterval = Duration(seconds: 30);
 
+  /// 进入本页时的活动账号 id（仅添加账号模式使用）。
+  String? _userIdAtEntry;
+
+  /// 自动 pop 只做一次：登录成功后控制器可能连发多次 notify。
+  bool _popAfterAddDone = false;
+
+  /// 同账号重登的成功反馈只给一次（控制器会连发 notify）。
+  bool _sameAccountToastShown = false;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (widget.isAddAccount) {
+      // 记录进入时的活动 userId：之后它发生变化即代表新账号登录被采纳。
+      // 用 userId 而不是 session 对象身份——refreshSession 等也会替换对象。
+      _userIdAtEntry = widget.auth.session?.userId;
+      widget.auth.addListener(_onAuthChangedForPop);
+    }
+  }
+
+  /// 添加账号模式：新账号登录被采纳后自动返回。
+  void _onAuthChangedForPop() {
+    if (!widget.isAddAccount || !mounted || _popAfterAddDone) return;
+    final current = widget.auth.session;
+    if (current == null || !current.isValid) return;
+    final currentId = current.userId;
+    if (currentId == null || currentId.isEmpty) return;
+    // 同账号重登不自动退：用户可能只是想刷新凭据，可手动关闭本页。
+    // 但要给一次成功反馈，否则点了登录像是没反应。
+    if (currentId == _userIdAtEntry) {
+      if (!_sameAccountToastShown) {
+        _sameAccountToastShown = true;
+        Toast.success('账号信息已更新');
+      }
+      return;
+    }
+    _popAfterAddDone = true;
+    Toast.success('已添加账号');
+    // 只在栈顶是自己时才 pop：否则会关掉压在上面的错误弹窗/账号选择弹层，
+    // 而本页再也不会自动返回（_popAfterAddDone 已置位）。
+    if (ModalRoute.of(context)?.isCurrent ?? true) {
+      Navigator.of(context).pop(true);
+    }
   }
 
   @override
@@ -73,6 +124,9 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (widget.isAddAccount) {
+      widget.auth.removeListener(_onAuthChangedForPop);
+    }
     _codeTimer?.cancel();
     _qrPollTimer?.cancel();
     _qrRotateTimer?.cancel();
@@ -447,6 +501,20 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             mainAxisSize: MainAxisSize.min,
                             children: [
+                              // 添加账号模式：本页是 push 出来的，需要显式关闭
+                              // 入口（主形态下登录页是 home，没有系统返回键）。
+                              if (widget.isAddAccount)
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: IconButton(
+                                    tooltip: '关闭',
+                                    onPressed: () =>
+                                        Navigator.of(context).maybePop(),
+                                    icon: const Icon(Icons.close_rounded),
+                                    color: colorScheme.onSurfaceVariant,
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                ),
                               _LoginHeader(colorScheme: colorScheme),
                               const SizedBox(height: 28),
                               _LoginTabBar(

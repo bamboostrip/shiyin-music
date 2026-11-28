@@ -237,6 +237,9 @@ class _FakeAuth extends ChangeNotifier implements AuthController {
   final VipBackgroundTask vipClaim;
   @override
   bool get isLoading => false;
+  // 账号分节的「切换账号」副标题会读本机账号数（多账号迁移新增）。
+  @override
+  List<SavedAccount> get savedAccounts => const [];
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

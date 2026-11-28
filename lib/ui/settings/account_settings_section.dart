@@ -1,19 +1,24 @@
 import 'package:flutter/material.dart';
 
 import '../../controllers/auth_controller.dart';
+import '../../services/music_api.dart';
+import '../widgets/account_switcher_sheet.dart';
 import 'settings_widgets.dart';
 
 /// 设置页「账号」分节。
 ///
 /// [onClaimVip]/[onLogout] 由页面注入（导航/弹窗逻辑保留在 settings_page）。
+/// [api] 只透传给账号切换面板（其中的「添加账号」需要真实 API 打开登录页）。
 class AccountSettingsSection extends StatelessWidget {
   const AccountSettingsSection({
     super.key,
+    required this.api,
     required this.auth,
     required this.onClaimVip,
     required this.onLogout,
   });
 
+  final MusicApi api;
   final AuthController auth;
   final VoidCallback? onClaimVip;
   final VoidCallback? onLogout;
@@ -36,6 +41,18 @@ class AccountSettingsSection extends StatelessWidget {
               subtitle: '刷新头像、昵称和歌单数据',
               loading: auth.isLoading,
               onTap: auth.isLoading ? null : () => auth.refreshProfile(),
+            ),
+            SettingsDivider(),
+            // 多账号：本机已保存账号的一键切换（免验证码）。
+            SettingsTile(
+              icon: Icons.switch_account_rounded,
+              iconColor: const Color(0xFF26A69A),
+              title: '切换账号',
+              subtitle: '已保存 ${auth.savedAccounts.length} 个账号',
+              loading: auth.isLoading,
+              onTap: auth.isLoading
+                  ? null
+                  : () => showAccountSwitcherSheet(context, auth, api),
             ),
             SettingsDivider(),
             SettingsSwitchTile(
