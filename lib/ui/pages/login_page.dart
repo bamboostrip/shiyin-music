@@ -12,6 +12,7 @@ import '../../services/music_api.dart';
 import '../desktop/desktop_window_controls.dart';
 import '../form_factor.dart';
 import '../widgets/app_dialog.dart';
+import '../widgets/saved_accounts_quick_login.dart';
 import '../widgets/toast.dart';
 
 class LoginPage extends StatefulWidget {
@@ -516,6 +517,14 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
                                   ),
                                 ),
                               _LoginHeader(colorScheme: colorScheme),
+                              // 「已保存账号」快速登录区（免验证码切回老账号）。
+                              // 区块自带上下间距与空态：无账号时它返回
+                              // SizedBox.shrink，所以这里**不再**补 SizedBox，
+                              // 否则空列表会留下一段空白。
+                              // 「添加账号」模式由切换面板 push 出来，本页的
+                              // 目的就是加新账号，不给旧账号入口。
+                              if (!widget.isAddAccount)
+                                SavedAccountsQuickLogin(auth: widget.auth),
                               const SizedBox(height: 28),
                               _LoginTabBar(
                                 selectedIndex: _tabIndex,

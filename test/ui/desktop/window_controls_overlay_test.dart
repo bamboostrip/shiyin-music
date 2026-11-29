@@ -65,6 +65,11 @@ class _FakeAuthController extends ChangeNotifier implements AuthController {
   String? errorMessage;
   @override
   bool isLoading = false;
+  // 登录页的「已保存账号」快速登录区会读这两个成员（空列表 → 整块不渲染）。
+  @override
+  List<SavedAccount> get savedAccounts => const [];
+  @override
+  String? get currentUserId => null;
   @override
   bool isLiked(Song song) => false;
   @override
