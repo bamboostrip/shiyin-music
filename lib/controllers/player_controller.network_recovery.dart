@@ -58,6 +58,13 @@ mixin _PlayerNetworkRecovery on _PlayerControllerBase {
   /// 不挡的话两个探测会重叠，后返回的那个会多烧一次重播次数。
   bool _networkRecoveryProbeInFlight = false;
 
+  /// 「稳定播放 15s 后把次数预算归零」的独立计时器。
+  ///
+  /// 不能挂在 `_schedulePlayCache` 上：那条路径只在「允许预缓存且是网络音源」
+  /// 时才走（蜂窝默认不预缓存、本地/已下载文件根本没有 networkUrl），
+  /// 否则同一首歌一次烧完 4 次额度后，本次会话里永远不再自愈，且没有任何日志。
+  Timer? _networkRecoveryStableTimer;
+
   /// 本轮待续播的断点（毫秒级，取自失败发生时的播放位置）。
   ///
   /// 与 [position] 分开保存是必须的：失败收尾会把展示位置复位到 0（
@@ -169,12 +176,7 @@ mixin _PlayerNetworkRecovery on _PlayerControllerBase {
       // 代次（用户若已暂停/断连，代次已前进，起播会被状态机拒绝——正确）。
       // userInitiated:false 必须：自动续播不是用户意图，不能解除断连保护，
       // 否则断网重连后声音会自己切到扬声器外放。
-      await playSong(
-        song,
-        isRetry: true,
-        initialPosition: resumeAt,
-        userInitiated: false,
-      );
+      await _playAutomaticRecovery(song, initialPosition: resumeAt);
       if (_disposed) return;
       // 起播被状态机**静默**拦下的补手：playSong 开头会清 errorMessage，
       // 而断连保护/打断闩锁会让它直接返回——既没恢复播放、也没留下错误态。
@@ -211,12 +213,33 @@ mixin _PlayerNetworkRecovery on _PlayerControllerBase {
   /// 再失败应是全新的 4 次。用户收手/换歌/链路恢复等路径保持默认不清，
   /// 否则「续播→失败→再武装→续播」的次数永远撞不到上限。
   @override
-  void _cancelNetworkRecovery({bool resetAttempts = false}) {
+  void _cancelNetworkRecovery() {
     _networkRecoveryTimer?.cancel();
     _networkRecoveryTimer = null;
+    _networkRecoveryStableTimer?.cancel();
+    _networkRecoveryStableTimer = null;
     // 清起点即结束本轮墙钟窗口（下一次武装重新起算）。
     _networkRecoverySince = null;
-    if (resetAttempts) _networkRecoveryAttempts = 0;
+    // 断点与歌曲身份一并清掉：否则 connectivity 钩子（它读这两个字段）会把
+    // 上一轮「网络中断」的断点套到另一原因产生的同名歌错误态上，把歌拉回
+    // 几分钟处。钩子在调用本方法前已经采样过所需值，清空不影响它。
+    _networkRecoverySong = null;
+    _networkRecoveryHash = null;
+    _networkRecoveryPosition = Duration.zero;
+  }
+
+  /// 起播成功后挂一个 15s 的「稳定播放」计时：到点仍在放同一首，才把上一轮
+  /// 失败链的次数预算归零。归零不能放在「起播成功」那一刻——隧道里的典型
+  /// 形态是「起播成功 → 播几秒再断」，那样 4 次上限永远撞不到。
+  @override
+  void _noteStablePlaybackStarted(Song song) {
+    _networkRecoveryStableTimer?.cancel();
+    _networkRecoveryStableTimer = Timer(const Duration(seconds: 15), () {
+      if (_disposed || !isPlaying) return;
+      if (!_isSameSongIdentity(currentSong, song)) return;
+      _cancelNetworkRecovery();
+      _networkRecoveryAttempts = 0;
+    });
   }
 
   /// 收手判定（条件清单与理由见 [PlayerNetworkRecoveryLogic.shouldGiveUp]）。

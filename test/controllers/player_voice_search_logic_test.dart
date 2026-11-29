@@ -249,5 +249,21 @@ void main() {
       expectControl('停下来', VoiceSearchControl.pause);
       expectControl('接着放', VoiceSearchControl.play);
     });
+
+    test('口语组合前缀：剥完只剩语气词时回落到 play', () {
+      // 「帮我播放一下」若按旧规则会剥成「一下」拿去搜索，搜到一堆垃圾。
+      expectControl('帮我播放一下', VoiceSearchControl.play);
+      expectControl('给我放一下', VoiceSearchControl.play);
+      expectControl('麻烦播放一下', VoiceSearchControl.play);
+      expectControl('帮我搜一下', VoiceSearchControl.play);
+    });
+
+    test('整句「停」算暂停；歌名里的「停」不受影响', () {
+      expectControl('停', VoiceSearchControl.pause);
+      expectControl('停一下', VoiceSearchControl.pause);
+      // 整句相等才命中：这三个都是歌名，必须走搜索。
+      expectSearch('停格', '停格');
+      expectSearch('雨停了', '雨停了');
+    });
   });
 }

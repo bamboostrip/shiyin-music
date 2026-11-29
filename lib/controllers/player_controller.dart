@@ -325,16 +325,26 @@ class PlayerController extends _PlayerControllerBase
     // 两路启动恢复都挂 whenComplete：恢复内部的提前 return（无持久化
     // 状态）与异常路径都不能漏放行等待方（见 [startupRestored]）。
     unawaited(
-      _restoreSettings().whenComplete(() {
-        if (!_settingsRestored.isCompleted) _settingsRestored.complete();
-      }),
+      _restoreSettings()
+          .whenComplete(() {
+            if (!_settingsRestored.isCompleted) _settingsRestored.complete();
+          })
+          // 恢复内部若把异常抛出来（prefs 平台异常），不能让它变成未处理的
+          // 异步错误：startupRestored 的等待方只看「完成」信号。
+          .catchError((Object error) {
+            debugPrint('[时音][player] 设置恢复失败（忽略）: $error');
+          }),
     );
     unawaited(
-      _restorePlaybackState().whenComplete(() {
-        if (!_playbackStateRestored.isCompleted) {
-          _playbackStateRestored.complete();
-        }
-      }),
+      _restorePlaybackState()
+          .whenComplete(() {
+            if (!_playbackStateRestored.isCompleted) {
+              _playbackStateRestored.complete();
+            }
+          })
+          .catchError((Object error) {
+            debugPrint('[时音][player] 播放状态恢复失败（忽略）: $error');
+          }),
     );
     // 车机切网（WiFi ↔ 蜂窝 ↔ 离线）后恢复网络时，若上一首因断网停在
     // 错误态，自动重播一次；isRetry 防止失败后再次触发形成循环。
@@ -360,13 +370,13 @@ class PlayerController extends _PlayerControllerBase
         debugPrint('[时音][player] 网络已恢复，自动重播: ${song.title}');
         // 自动重播是流程续跑，不是新的用户意图：不能借它解除
         // 「蓝牙断开停止播放」的保护，否则断网重连后会自己播到扬声器。
+        // 走 _playAutomaticRecovery 而不是裸 playSong：这条路径的失败同样
+        // 不能计入用户可见的失败 streak（否则会连锁触发自动跳过）。
         unawaited(
-          playSong(
+          _playAutomaticRecovery(
             song,
-            isRetry: true,
             // 从 0 秒重播（旧行为）改为断点续播。
             initialPosition: resumeAt > Duration.zero ? resumeAt : null,
-            userInitiated: false,
           ),
         );
       },
@@ -1298,6 +1308,38 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   bool _tailSkipExhausted = false;
   int? _androidAudioSessionId;
 
+  /// 当前这次起播是不是「自动恢复」发起的（watchdog / 网络恢复钩子）。
+  ///
+  /// 播放中断发生在起播之后，`_handleMidPlaybackError` 无法从参数知道这次
+  /// 播放的来源，只能靠起播时记下的标记：自动恢复的失败不能计进用户可见的
+  /// 失败 streak（否则每 5s 一次重试会在 10s 内打满阈值，把队列静默推走）。
+  bool _currentPlaybackIsAutomatic = false;
+
+  /// 「下一次 playSong 是自动恢复发起」的登记位（由 [_playAutomaticRecovery]
+  /// 置位、playSong 进门即消费）。见上面两个字段的注释。
+  bool _nextPlaybackIsAutomatic = false;
+
+  /// 自动恢复专用起播入口：mark 一下来源再走正常 playSong。
+  ///
+  /// 不给 playSong 加参数，是因为仓库里有十几份 `implements PlayerController`
+  /// 的测试替身写了显式签名，加可选参数会让它们全部编译失败。
+  Future<void> _playAutomaticRecovery(
+    Song song, {
+    Duration? initialPosition,
+  }) async {
+    _nextPlaybackIsAutomatic = true;
+    try {
+      await playSong(
+        song,
+        isRetry: true,
+        initialPosition: initialPosition,
+        userInitiated: false,
+      );
+    } finally {
+      _nextPlaybackIsAutomatic = false;
+    }
+  }
+
   /// 诊断日志去重：上一次已记录的「引擎 playing/processingState」组合。
   String? _lastStateTrace;
 
@@ -1827,10 +1869,14 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
 
   /// 停掉断网恢复 watchdog（network_recovery 分片实现）。
   ///
-  /// [resetAttempts]：起播成功时传 true 把次数预算归零（那一轮失败链已
-  /// 结束）；用户收手/换歌等路径保持默认，让「续播→失败」的循环次数
-  /// 始终能撞到上限。
-  void _cancelNetworkRecovery({bool resetAttempts = false});
+  /// 只收手，不动次数预算：次数由该分片自己的「稳定播放 15s」计时归零。
+  void _cancelNetworkRecovery();
+
+  /// 起播成功后开始「稳定播放 15s」计时（network_recovery 分片实现）。
+  ///
+  /// 只有到点仍在放同一首，才把断网自动恢复的次数预算归零：归零放在起播
+  /// 成功那一刻的话，「起播成功→几秒后再断流」这条隧道主路径永远撞不到上限。
+  void _noteStablePlaybackStarted(Song song);
 
   Future<void> _loadClimax(Song song);
 

@@ -19,6 +19,15 @@ mixin _PlayerVoiceSearch on _PlayerControllerBase {
   /// 切到的歌顶掉（参考实现的乱序者胜）。
   int _voiceSearchSeq = 0;
 
+  /// 上一次处理的原话与时刻。
+  ///
+  /// 两条入口（媒体会话 `playFromSearch` / Activity intent）没有共享去重：
+  /// 部分车机会两条都发，同一句会搜两次、起播两次（第二次打断第一次的
+  /// 加载）。这里在业务入口按「原话 + 800ms 窗口」合并——真实连说两句
+  /// （「下一首」「下一首」）通常间隔也大于这个窗口。
+  String? _lastVoiceQueryText;
+  DateTime? _lastVoiceQueryAt;
+
   /// 语音点歌主入口：播控指令直接执行，其余按关键词搜索并起播。
   ///
   /// [query] 是原话（未归一化），解析与判定见 [resolveVoiceSearchCommand]。
@@ -26,6 +35,18 @@ mixin _PlayerVoiceSearch on _PlayerControllerBase {
     if (_disposed) {
       return;
     }
+    final normalizedQuery = query.trim();
+    final now = DateTime.now();
+    final lastAt = _lastVoiceQueryAt;
+    if (normalizedQuery.isNotEmpty &&
+        normalizedQuery == _lastVoiceQueryText &&
+        lastAt != null &&
+        now.difference(lastAt) < const Duration(milliseconds: 800)) {
+      debugPrint('[shiyin][voice] 丢弃重复投递的语音: $normalizedQuery');
+      return;
+    }
+    _lastVoiceQueryText = normalizedQuery;
+    _lastVoiceQueryAt = now;
     final command = resolveVoiceSearchCommand(query);
     final control = command.control;
     var keyword = command.query;
@@ -105,13 +126,19 @@ mixin _PlayerVoiceSearch on _PlayerControllerBase {
       // playSong 失败不抛异常、只写 errorMessage（见 playback 的失败收尾），
       // 所以这里必须据此区分「已起播」与「起播失败」：否则日志永远说成功，
       // 排查时和用户看到的失败 Toast 互相矛盾。
-      if (errorMessage == null) {
+      if (errorMessage != null) {
+        debugPrint('[shiyin][voice] 起播失败「${song.title}」: $errorMessage');
+      } else if (!isPlaying && !isPreparing) {
+        // playSong 的 blocked / timeoutSilent 两条分支既不播放也不写
+        // errorMessage（断连保护、打断闩锁、引擎静默）。语音是「说完就等
+        // 结果」的场景，不补一句反馈等于助手没听懂，而且没有任何日志。
+        debugPrint('[shiyin][voice] 起播被状态机拦下「${song.title}」');
+        _voiceNotify('暂时无法播放，请稍后重试');
+      } else {
         debugPrint(
           '[shiyin][voice] 已起播「${song.title}」'
           '（mode=$voiceSearchMode, results=${songs.length}）',
         );
-      } else {
-        debugPrint('[shiyin][voice] 起播失败「${song.title}」: $errorMessage');
       }
     } catch (error) {
       if (seq != _voiceSearchSeq || _disposed) {

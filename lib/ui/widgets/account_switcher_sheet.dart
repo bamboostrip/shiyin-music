@@ -115,7 +115,9 @@ class _AccountSwitcherSheetState extends State<AccountSwitcherSheet> {
     // 系统返回键：在途时拦住（同「不可下滑/不可点遮罩关闭」的理由），空闲时
     // 放行——面板此时只是一个普通的可选弹层。
     return PopScope(
-      canPop: !_busy,
+      // 与关闭按钮同口径：「在途」不只看本地 _busy，也要看控制器（切号可能
+      // 由别的入口发起，例如登录页快速登录）。
+      canPop: !_busy && !widget.auth.isLoading,
       child: SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),

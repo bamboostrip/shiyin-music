@@ -1708,13 +1708,17 @@ class MainActivity : AudioServiceActivity() {
                 artist?.takeIf { it.isNotEmpty() }
             ).joinToString(" ").ifBlank { null }
         }
-        // 没取到 query 也消费：重放一句空话同样没有意义。
-        intent.action = null
         val trimmed = query?.trim().orEmpty()
         if (trimmed.isEmpty()) {
-            Log.i(TAG_VOICE_SEARCH, "语音 intent 无可用的 query，已消费")
+            // 空 query 的 MEDIA_PLAY_FROM_SEARCH 是系统「播放/继续播放」的
+            // 惯用写法（只带 EXTRA_MEDIA_FOCUS），不是点歌。这时**不消费**
+            // action：界面被拉到前台却什么都不播是「点了没反应」，把 action
+            // 留着让后续（Activity 重建/再来一次 intent）还有机会处理。
+            Log.i(TAG_VOICE_SEARCH, "语音 intent 没有 query（播放/继续播放），不按点歌处理")
             return
         }
+        // 取到真 query 才消费：重建时不重放同一句。
+        intent.action = null
         // **先存后推**：冷启动时引擎虽已创建，但 Dart 侧的 setMethodCallHandler
         // 通常还没执行（main 尚未回到消息循环），此刻 invokeMethod 会被引擎
         // 丢弃。存进进程级 pending 保证任何时序都不丢，通道就绪时再立即推一次
@@ -1765,6 +1769,12 @@ class MainActivity : AudioServiceActivity() {
             unregisterReceiver(lyricsStateReceiver)
             lyricsStateReceiverRegistered = false
         }
+        // 语音点歌通道：Activity 销毁后必须摘掉 handler。音频前台服务常驻，
+        // 播放中引擎走 FlutterEngineCache 活过 Activity，DartMessenger 会
+        // 通过这个 handler 闭包一直持有已销毁的 Activity；不摘就等于泄漏，
+        // 且新 Activity 重建前到达的 takePending 会打到旧实例上。
+        voiceSearchChannel?.setMethodCallHandler(null)
+        voiceSearchChannel = null
         super.onDestroy()
     }
 }

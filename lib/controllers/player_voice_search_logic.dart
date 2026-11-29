@@ -46,10 +46,14 @@ const String _edgeChars = '。！？，、,.!?~～：:；;…—《》「」『�
 /// 礼貌前缀表。语义是「把话说完整」而不是「要搜这个词」，所以剥掉后剩下的
 /// 才是关键词；整句只有一个前缀时（例如就说「播放」）当成 play。
 const List<String> _politePrefixes = <String>[
+  '请帮我播放一下',
   '请帮我播放',
-  '帮我点一首',
-  '给我来一首',
-  '给我点一首',
+  '帮我播放一下',
+  '给我播放一下',
+  '帮我放一下',
+  '给我放一下',
+  '帮我搜一下',
+  '麻烦播放一下',
   '麻烦播放',
   '麻烦放',
   '请播放',
@@ -60,6 +64,9 @@ const List<String> _politePrefixes = <String>[
   '帮我找',
   '给我播放',
   '给我放',
+  '帮我点一首',
+  '给我来一首',
+  '给我点一首',
   '播放一下',
   '播放',
   '放一首',
@@ -80,6 +87,24 @@ const List<String> _politePrefixes = <String>[
   '唱一首',
   '唱首',
 ];
+
+/// 「剥完前缀只剩语气词」的整句集合。
+///
+/// 「帮我播放一下」这类口语剥掉前缀后只剩「一下」：不回落的话会拿
+/// 「一下」当关键词去搜（搜到一堆垃圾），用户的本意显然是「接着放」。
+const Set<String> _fillerOnlyPhrases = <String>{
+  '一下',
+  '吧',
+  '啊',
+  '呀',
+  '嘛',
+  '呢',
+  '歌曲',
+  '歌',
+  '一首',
+  '首歌',
+  '一首歌',
+};
 
 /// 按长度降序的前缀表：长前缀优先，否则「播放一下」会被「播放」先吃掉两字，
 /// 剩下「一下」既不是歌名也不是指令。
@@ -168,9 +193,15 @@ const Set<String> _pausePhrases = <String>{
   '停止这首歌',
   '停下来',
   '停下',
+  '停一下',
+  '停一停',
+  '停',
   '停了',
   '别放了',
   '别唱了',
+  '别唱',
+  '不要放了',
+  '不要唱了',
   'pause',
   'pause music',
   'stop',
@@ -210,9 +241,10 @@ VoiceSearchCommand resolveVoiceSearchCommand(String raw) {
   // 「播放，稻香」会剩下「，稻香」（搜索词带前导逗号必然打偏），
   // 「播放，下一首」更是整句播控判不中。
   final stripped = _normalize(_stripPolitePrefix(normalized));
-  if (stripped.isEmpty) {
+  if (stripped.isEmpty || _fillerOnlyPhrases.contains(stripped.toLowerCase())) {
     // 整句就是一个礼貌前缀（「播放」「来一首」）：用户要的是「接着放」，
-    // 不是搜索一个叫「播放」的歌名。
+    // 不是搜索一个叫「播放」的歌名。剥完只剩语气词（「帮我播放一下」→
+    // 「一下」）同理——拿「一下」去搜只会搜到垃圾。
     if (_searchOnlyPrefixes.contains(normalized.toLowerCase())) {
       // 「搜索」「帮我找」只表达了动作、没给对象：交给调用方提示没听清。
       return const VoiceSearchCommand.search(null);

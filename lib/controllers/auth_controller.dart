@@ -192,7 +192,9 @@ class AuthController extends ChangeNotifier {
           // 3. 同步失败才回退试 song.id（歌单页的 Song 其 id 即 fileid）。
           var fileId = prevFileId;
           if (fileId == null) {
-            final synced = await _syncLikedSongsLocked();
+            // 必须带上代次快照：不带的话切号期间它会先 clear() 掉**新账号**
+            // 的内存集合、再用**旧账号**的服务端列表填满并按旧 uid 落盘。
+            final synced = await _syncLikedSongsLocked(gen: gen, uid: uid);
             // 同步是 await 点：期间切号会把内存集合换成新账号的，之后任何
             // 内存写/落盘都等于污染，直接收手（服务端请求也还没发）。
             if (!_sameAccount(gen, uid)) return;
@@ -230,7 +232,8 @@ class AuthController extends ChangeNotifier {
             // 快照 fileId 可能是旧值（另一设备删后重加，fileid 已变）：
             // 同步一次拿新 fileId 重试，仍失败才走外层回滚。
             if (prevFileId != null && fileId == prevFileId) {
-              final synced = await _syncLikedSongsLocked();
+              // 同 A1：重同步必须带代次快照，否则会把新账号的集合清掉。
+              final synced = await _syncLikedSongsLocked(gen: gen, uid: uid);
               if (!_sameAccount(gen, uid)) return;
               final freshId = _hashToFileId[song.hash];
               if (synced && freshId == null) {
@@ -436,7 +439,11 @@ class AuthController extends ChangeNotifier {
       // await 回来先验身份：切号后这份响应属于旧账号，写进 playlists 或
       // 收藏集合都是串号。
       if (!_sameAccount(gen, uid)) return;
-      playlists = await _loadUserPlaylistsWithCache(uid);
+      // 拉歌单本身是 await 点：回来时可能已经切号，赋值前要再验一次，
+      // 否则旧账号的歌单会被画到新会话上（直到下次刷新）。
+      final refreshedPlaylists = await _loadUserPlaylistsWithCache(uid);
+      if (!_sameAccount(gen, uid)) return;
+      playlists = refreshedPlaylists;
       if (playlist.isLikedPlaylist) {
         // 收藏集合写改入互斥链，避免与并发的全量同步互相覆盖。
         await _enqueueLikedMutation(() async {
@@ -506,7 +513,10 @@ class AuthController extends ChangeNotifier {
         fileIds: fileIds,
       );
       if (!_sameAccount(gen, uid)) return;
-      playlists = await _loadUserPlaylistsWithCache(uid);
+      // 同 addSongs：拉歌单是 await 点，赋值前再验身份。
+      final refreshedPlaylists = await _loadUserPlaylistsWithCache(uid);
+      if (!_sameAccount(gen, uid)) return;
+      playlists = refreshedPlaylists;
       if (target.isLikedPlaylist) {
         // 收藏集合写改入互斥链，避免与并发的全量同步互相覆盖。
         await _enqueueLikedMutation(() async {
@@ -560,7 +570,14 @@ class AuthController extends ChangeNotifier {
         if (storedUserId != null &&
             refreshed.userId != null &&
             storedUserId != refreshed.userId) {
+          // 该条目的凭证已被服务端判给另一个账号：本地活动键作废，同时把
+          // 这条脏数据从保存列表里摘掉——否则它留在快速登录/切换面板里，
+          // 用户点一次失败一次。
           await _clearSession();
+          savedAccounts = savedAccounts
+              .where((account) => account.userId != storedUserId)
+              .toList();
+          await _persistSavedAccounts();
           return;
         }
         session = refreshed;
@@ -796,6 +813,11 @@ class AuthController extends ChangeNotifier {
   Future<void> refreshProfile({bool silent = false}) {
     final gen = _accountGeneration;
     final uid = session?.userId;
+    if (uid == null || uid.isEmpty) {
+      // 未登录/匿名会话没有「用户资料」可刷：发请求既会失败，落盘还会写进
+      // 共享的 `_default` 桶（登出后在途的 VIP 回调就踩过这条）。
+      return Future<void>.value();
+    }
     final task = _run(() async {
       if (!_sameAccount(gen, uid)) return;
 
@@ -1035,7 +1057,9 @@ class AuthController extends ChangeNotifier {
       if (myGen != _accountGeneration) return false;
 
       // 离线且条目里连 token 都没有：这个会话发不出任何请求，等于没切。
-      if (!adopted.isValid) {
+      // 不能用 LoginSession.isValid 判——它只要求 token 或 sessionId 之一
+      // 非空，token 为空的条目会被当成有效会话，之后每个请求都失败。
+      if (adopted.token == null || adopted.token!.isEmpty) {
         await rollback();
         errorMessage = '该账号登录态已失效，请重新登录';
         return false;
@@ -1135,10 +1159,21 @@ class AuthController extends ChangeNotifier {
         ..addAll(fileIds);
     }
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringIfChanged(_tokenKey, token ?? '');
-    await prefs.setStringIfChanged(_t1Key, t1 ?? '');
-    await prefs.setStringIfChanged(_sessionIdKey, sessionId ?? '');
-    await prefs.setStringIfChanged(_userIdKey, userId ?? '');
+    // 空值一律「删除键」而不是写空串：登出后四键不存在是本仓库的既有不变式
+    // （`restore()` 与用例都依赖它），写 '' 会让「四键仍在但都为空」成为
+    // 第三种状态，之后任何读取都要额外判空。
+    Future<void> writeOrRemove(String key, String? value) async {
+      if (value == null || value.isEmpty) {
+        await prefs.removeIfExists(key);
+      } else {
+        await prefs.setStringIfChanged(key, value);
+      }
+    }
+
+    await writeOrRemove(_tokenKey, token);
+    await writeOrRemove(_t1Key, t1);
+    await writeOrRemove(_sessionIdKey, sessionId);
+    await writeOrRemove(_userIdKey, userId);
   }
 
   /// 从本机移除已保存账号（串行）。
@@ -1288,7 +1323,13 @@ class AuthController extends ChangeNotifier {
     // 键与集合快照必须在**任何 await 之前**取：await 期间可能切号并
     // _resetAccountMemory()，那时再取 suffix 会把新账号的集合写进旧账号键
     // （或反之）——串号就是这么进盘子的。
-    final suffix = _uidSuffix(userId ?? session?.userId);
+    final owner = userId ?? session?.userId;
+    if (owner == null || owner.isEmpty) {
+      // 身份不明（未登录 / 空 userId 的匿名会话）：不落盘。否则会写进
+      // `_default` 这个所有无主数据共享的桶，登出后还能被 restore 迁移走。
+      return;
+    }
+    final suffix = _uidSuffix(owner);
     final hashes = jsonEncode(_likedHashes.toList());
     final fileIds = jsonEncode(_hashToFileId.map((k, v) => MapEntry(k, v)));
     final prefs = await SharedPreferences.getInstance();
@@ -1591,6 +1632,11 @@ class AuthController extends ChangeNotifier {
   /// 与歌单列表缓存。共享内容缓存（cache_playlist_{id} 等）与**其他账号**
   /// 的离线数据都不动——否则「移除 A」会顺手把 B 的离线歌单清空。
   Future<void> _clearUserData(String? userId) async {
+    if (userId == null || userId.trim().isEmpty) {
+      // 空 uid 不能落到 `_default` 桶上：那会替「所有无主数据」做清理，
+      // 把别人的缓存一起删掉（登出时 uid 已捕获，正常路径不会为空）。
+      return;
+    }
     final suffix = _uidSuffix(userId);
     final prefs = await SharedPreferences.getInstance();
     await prefs.removeIfExists('${_playlistCachePrefix}_$suffix');
@@ -1606,6 +1652,11 @@ class AuthController extends ChangeNotifier {
     // 先捕获 uid 与按用户键：session 置空后 getter 全部退到 'default'，
     // 之前那样写会清错键，把真正账号的缓存留在盘上（多账号下就是脏缓存）。
     final uid = session?.userId;
+    // 登出/移除后，在途的每日领取仍可能完成并回调 onClaimSuccess →
+    // refreshProfile。把身份快照置空让它丢弃结果，并停掉自动领取：
+    // 否则资料/领取状态会写进未登录态（'default' 桶）。
+    _vipBackgroundTask.schedule(null);
+    _vipBackgroundTask.invalidateInflightClaim();
     final playlistCacheKey = _playlistCacheKey;
     final playlistEmptyCountKey = _playlistEmptyCountKey;
     final likedHashesKey = _likedHashesKey;
@@ -1648,9 +1699,16 @@ class AuthController extends ChangeNotifier {
 
     try {
       await action();
-      errorMessage = null;
+      // silent 操作不碰 errorMessage：后台静默刷新（网络恢复/VIP 回调）失败
+      // 会把网络错误写进登录表单的 errorText 并被当成登录失败；成功又会
+      // 清掉别的操作刚设下的错误文案。
+      if (!silent) errorMessage = null;
     } catch (error) {
-      errorMessage = _errorText(error);
+      if (!silent) {
+        errorMessage = _errorText(error);
+      } else {
+        debugPrint('[时音][auth] 静默操作失败（不写入 UI 错误）: $error');
+      }
     } finally {
       // 只有「本次真的置了 loading」才允许清：silent 操作（网络恢复自动刷新、
       // VIP 领取成功回调）如果顺手把另一个正在进行的操作（切号/登录）的

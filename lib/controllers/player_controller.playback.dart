@@ -125,6 +125,12 @@ mixin _PlayerPlayback on _PlayerControllerBase {
     // 后的当前代次」，等待期间用户的暂停/断连就会被吞掉。不传时行为与旧实现
     // 完全一致。
     if (userInitiated) _handleManualPlay();
+    // 记下本次起播的来源：播放中断路径（_handleMidPlaybackError）拿不到参数，
+    // 只能靠它判断失败该不该计入用户可见的 streak（见字段注释）。
+    // 用「进门前登记」而不是给 playSong 加参数：`implements PlayerController`
+    // 的测试替身有十几份显式签名，加可选参数会全部编译失败。
+    _currentPlaybackIsAutomatic = _nextPlaybackIsAutomatic;
+    _nextPlaybackIsAutomatic = false;
     final intentSerial = expectedIntent ?? _playbackIntentSerial;
     _pendingPlaybackIntent = intentSerial;
     // 任何实际起播都会消费掉「待恢复进度」：它只属于恢复出来的那一首，
@@ -384,8 +390,9 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       // 结束。**只收手、不清次数**：隧道里的典型形态是「起播成功 → 播几秒
       // 再断」，若在这里把次数与墙钟一起归零，两道闸永远撞不到上限，就会
       // 变成每 5s 续播一次、每轮弹一次失败提示的死循环。次数归零放到
-      // 「稳定播放 15s」的钩子里（见 _schedulePlayCache）。
+      // 「稳定播放 15s」的独立计时里（见 _noteStablePlaybackStarted）。
       _cancelNetworkRecovery();
+      _noteStablePlaybackStarted(song);
       if (initialPosition != null && initialPosition > Duration.zero) {
         await seek(initialPosition);
       }
@@ -567,10 +574,13 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       if (!noSource) _armNetworkRecovery(song, resumeAt);
       // 已走完 VIP 领取与（网络类失败的）自动重试仍失败：计入失败，按失败
       // 类型决定是否立即前进（无音源一次即跳，网络类攒够阈值再跳）。
+      // [automaticRecovery] 的失败**不计入**：watchdog/网络恢复钩子每 5s 就会
+      // 重试一次，计入的话 10s 内就打满 3 次阈值，把队列静默推走 3~5 首。
       _registerPlaybackFailure(
         song,
         noSource: noSource,
         localIssue: localIssue,
+        automatic: _currentPlaybackIsAutomatic,
       );
     } finally {
       // 兜底：任何提前 return/异常路径都不得让引擎停在本次静音态（否则整首
@@ -713,7 +723,10 @@ mixin _PlayerPlayback on _PlayerControllerBase {
     // 断点用复位前采样好的 errorPosition（引擎位置比 UI 基准更接近真实断点）。
     // 本地音源由 _armNetworkRecovery 内部挡掉。
     _armNetworkRecovery(song, errorPosition);
-    _registerPlaybackFailure(song);
+    _registerPlaybackFailure(
+      song,
+      automatic: _currentPlaybackIsAutomatic,
+    );
   }
 
   /// 曲末自动切歌预算：用独立计数 [_consecutiveNearEndSkips]，避免
@@ -814,8 +827,17 @@ mixin _PlayerPlayback on _PlayerControllerBase {
     Song song, {
     bool noSource = false,
     LocalPlaybackIssue? localIssue,
+    bool automatic = false,
   }) {
     if (_disposed) return;
+    if (automatic) {
+      // 自动恢复（watchdog 周期续播 / 网络恢复钩子）的失败不计入用户可见的
+      // 失败 streak：那些路径每 5s 就重试一次，10s 内就会打满 3 次阈值，
+      // 触发自动跳过并连环跳（隧道/坏 CDN 下把队列静默推走 3~5 首）。
+      // 只留日志：错误态由起播失败路径自己写，watchdog 的次数上限负责收敛。
+      debugPrint('[时音][player] 自动续播失败（不计入失败阈值）: ${song.title}');
+      return;
+    }
     if (localIssue == LocalPlaybackIssue.missing) {
       // 文件不在了通常意味着整个目录被挪走：先让本地库重扫收敛列表，
       // 用户不会在一条条死条目里继续点。
@@ -1076,10 +1098,6 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       if (_disposed || currentSong?.hash != song.hash || !isPlaying) {
         return;
       }
-      // 稳定播放 15s 才算「这一轮失败链真的结束了」：断网恢复 watchdog 的
-      // 次数预算到这里才归零。放在起播成功处归零的话，「起播成功→几秒后
-      // 再断流」的隧道主路径会让次数上限形同虚设（见 playSong 里的注释）。
-      _cancelNetworkRecovery(resetAttempts: true);
       unawaited(
         downloadController?.cacheForPlayback(song, quality, networkUrl),
       );
