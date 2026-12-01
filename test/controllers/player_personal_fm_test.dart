@@ -108,6 +108,14 @@ class _RecordingAudioHandler extends Fake implements MusicAudioHandler {
   void detachTransportControls() {}
 
   @override
+  void attachVoiceSearch({
+    required Future<void> Function(String query) onVoiceSearch,
+  }) {}
+
+  @override
+  void detachVoiceSearch() {}
+
+  @override
   Future<void> seek(Duration position, [dynamic options]) async {}
 
   @override
@@ -395,6 +403,67 @@ void main() {
       expect(controller.currentSong?.hash, 'hash_1');
       expect(controller.errorMessage, '私人 FM 暂时没有新的推荐歌曲');
       expect(controller.isPersonalFmActive, isTrue);
+    });
+
+    test('切号退出会话：保留队列与当前歌，队列末尾不再续拉', () async {
+      api.batches
+        ..add([_song(1), _song(2)])
+        ..add([_song(2)]);
+      await controller.startPersonalFm();
+      await settle();
+      expect(controller.isPersonalFmActive, isTrue);
+      final fmCallsBefore = api.fmCalls.length;
+
+      // 切号（main.dart 在账号身份变化时调用）：只退化会话，不打断正在播的歌。
+      controller.resetPersonalFmForAccountSwitch();
+      await settle();
+
+      expect(controller.isPersonalFmActive, isFalse);
+      expect(controller.isLoadingPersonalFm, isFalse);
+      expect(
+        controller.currentSong?.hash,
+        'hash_1',
+        reason: '切号不该把正在听的歌掐掉',
+      );
+      expect(
+        controller.queue.map((song) => song.hash),
+        ['hash_1', 'hash_2'],
+        reason: '队列原样保留，只是不再是 FM 会话',
+      );
+
+      // 队列里还有下一首：继续播它，但不再用（此时已切换的）新账号续拉推荐。
+      await controller.next();
+      await settle();
+      expect(controller.currentSong?.hash, 'hash_2');
+      expect(
+        api.fmCalls.length,
+        fmCallsBefore,
+        reason: '会话已退出，不得再为新账号续批并追加进旧账号的队列',
+      );
+      expect(
+        api.songUrlHashOnly.every((hashOnly) => hashOnly),
+        isTrue,
+        reason: '保留下来的仍是 FM 歌（只有 hash），音源解析必须继续 hash-only，'
+            '否则换音质/重试会解析失败',
+      );
+    });
+
+    test('切号后播别的队列：不再沿用 FM 的 hash-only 解析', () async {
+      api.batches.add([_song(1)]);
+      await controller.startPersonalFm();
+      await settle();
+      controller.resetPersonalFmForAccountSwitch();
+      await settle();
+
+      // 从搜索/歌单点一首普通歌（队列被整体替换）：来源标记必须清掉。
+      await controller.playSong(_song(99), queue: [_song(99)]);
+      await settle();
+
+      expect(
+        api.songUrlHashOnly.last,
+        isFalse,
+        reason: '普通队列不得沿用 FM 的 hash-only 解析（会丢掉 album id，音质/VIP 判定走偏）',
+      );
     });
   });
 

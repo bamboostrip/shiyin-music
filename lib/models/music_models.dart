@@ -8,6 +8,7 @@ export 'model_parsing.dart';
 export 'netease_external.dart';
 export 'playlist.dart';
 export 'recommend_card.dart';
+export 'saved_account.dart';
 export 'search_rank.dart';
 export 'song.dart';
 export 'user_vip.dart';

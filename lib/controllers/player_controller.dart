@@ -44,17 +44,20 @@ import '../services/playback_history_service.dart';
 import '../services/playback_stats_service.dart';
 import '../services/super_lyric_service.dart';
 import '../services/vip_background_task.dart';
+import '../services/voice_search_service.dart';
 import '../ui/form_factor.dart';
 import '../ui/widgets/toast.dart';
 import 'download_controller.dart';
 import 'local_music_controller.dart';
 import 'player_logic.dart';
+import 'player_voice_search_logic.dart';
 import 'shuffle_queue.dart';
 
 export '../models/audio_effect_presets.dart'
     show AudioEffectPreset, AudioEffectProfile;
 
 part 'player_controller.playback.dart';
+part 'player_controller.network_recovery.dart';
 part 'player_controller.queue.dart';
 part 'player_controller.personalfm.dart';
 part 'player_controller.lyrics.dart';
@@ -62,6 +65,7 @@ part 'player_controller.effects.dart';
 part 'player_controller.desktop.dart';
 part 'player_controller.settings.dart';
 part 'player_controller.carmc.dart';
+part 'player_controller.voice_search.dart';
 
 enum PlaybackMode { playlistLoop, shuffle, singleLoop }
 
@@ -183,6 +187,10 @@ const _desktopLyricsAlignmentMigratedKey =
 const _smartQualitySettingKey = 'settings.smart_quality_enabled';
 const _allowCellularPrecacheSettingKey = 'settings.allow_cellular_precache';
 const _autoPlayOnStartupSettingKey = 'settings.auto_play_on_startup';
+// 语音点歌的播放策略（系统助手/车机语音说「播放稻香」）：
+// all = 搜索结果整体替换播放队列（默认，连着试听更顺）；
+// first = 只播搜到的第一首，插到当前曲目之后、不动正在听的歌单。
+const _voiceSearchModeSettingKey = 'settings.voice_search_mode';
 const _autoPlayOnDeviceConnectedSettingKey =
     'settings.auto_play_on_device_connected';
 const _bluetoothLyricsEnabledSettingKey = 'settings.bluetooth_lyrics_enabled';
@@ -289,13 +297,15 @@ Duration? parseSavedPosition(Object? raw, String? songHash) {
 class PlayerController extends _PlayerControllerBase
     with
         _PlayerPlayback,
+        _PlayerNetworkRecovery,
         _PlayerQueue,
         _PlayerPersonalFm,
         _PlayerLyrics,
         _PlayerEffects,
         _PlayerDesktop,
         _PlayerSettings,
-        _PlayerCarMediaCenter {
+        _PlayerCarMediaCenter,
+        _PlayerVoiceSearch {
   /// EQ 预设表（16 项）与音效档案表（6 项）已拆到 models 层集中维护
   /// （曲线与调法注释见 audio_effect_presets.dart），此处保留原静态入口
   /// 签名，既有消费方零改动。
@@ -312,19 +322,63 @@ class PlayerController extends _PlayerControllerBase
     super.audioHandler, {
     super.audioSessionProvider,
   }) {
-    unawaited(_restoreSettings());
-    unawaited(_restorePlaybackState());
+    // 两路启动恢复都挂 whenComplete：恢复内部的提前 return（无持久化
+    // 状态）与异常路径都不能漏放行等待方（见 [startupRestored]）。
+    unawaited(
+      _restoreSettings()
+          .whenComplete(() {
+            if (!_settingsRestored.isCompleted) _settingsRestored.complete();
+          })
+          // 恢复内部若把异常抛出来（prefs 平台异常），不能让它变成未处理的
+          // 异步错误：startupRestored 的等待方只看「完成」信号。
+          .catchError((Object error) {
+            debugPrint('[时音][player] 设置恢复失败（忽略）: $error');
+          }),
+    );
+    unawaited(
+      _restorePlaybackState()
+          .whenComplete(() {
+            if (!_playbackStateRestored.isCompleted) {
+              _playbackStateRestored.complete();
+            }
+          })
+          .catchError((Object error) {
+            debugPrint('[时音][player] 播放状态恢复失败（忽略）: $error');
+          }),
+    );
     // 车机切网（WiFi ↔ 蜂窝 ↔ 离线）后恢复网络时，若上一首因断网停在
     // 错误态，自动重播一次；isRetry 防止失败后再次触发形成循环。
+    //
+    // 断点优先取 watchdog 记录的中断位置：旧实现这里不带定位，等于「断在
+    // 3:20 也从头再听一遍」。注意隧道场景大多**没有**这条 connectivity
+    // 跃迁（链路全程报有网），那条路靠 _armNetworkRecovery 的周期探测兜底，
+    // 两路共用同一个断点字段。
     _networkRestoredSub = NetworkMonitor.instance.onConnectivityRestored.listen(
       (_) {
         if (isPreparing || errorMessage == null || _tailSkipExhausted) return;
         final song = currentSong;
         if (song == null) return;
+        // 断点只对同一首歌有效：用户已切歌时套用旧位置会把新歌拉到几分钟处。
+        // 用身份比较而不是 hash 相等：云盘/边缘来源的 hash 可能是空串，
+        // 不同歌会互相当成同一首。
+        final resumeAt = _isSameSongIdentity(currentSong, _networkRecoverySong)
+            ? _networkRecoveryPosition
+            : Duration.zero;
+        // 链路真断这条路由本钩子负责，watchdog 该收手——两路同时续播会
+        // 互相打断（后发起的那次会顶掉前一次的加载）。
+        _cancelNetworkRecovery();
         debugPrint('[时音][player] 网络已恢复，自动重播: ${song.title}');
         // 自动重播是流程续跑，不是新的用户意图：不能借它解除
         // 「蓝牙断开停止播放」的保护，否则断网重连后会自己播到扬声器。
-        unawaited(playSong(song, isRetry: true, userInitiated: false));
+        // 走 _playAutomaticRecovery 而不是裸 playSong：这条路径的失败同样
+        // 不能计入用户可见的失败 streak（否则会连锁触发自动跳过）。
+        unawaited(
+          _playAutomaticRecovery(
+            song,
+            // 从 0 秒重播（旧行为）改为断点续播。
+            initialPosition: resumeAt > Duration.zero ? resumeAt : null,
+          ),
+        );
       },
     );
     // 通知栏/锁屏/耳机线控：**不走去重闸门**——每个按键都是用户显式意图，
@@ -338,6 +392,11 @@ class PlayerController extends _PlayerControllerBase
       onPlay: _handleManualPlay,
       onPause: _cancelAutomaticResume,
     );
+    // 语音点歌（系统助手/车机语音）的**媒体会话热路径**：系统对 MediaSession
+    // 发 onPlayFromSearch 时 audio_service 调 handler.playFromSearch，这里把
+    // 它接到与 UI 同一条 voiceSearchPlay 上。Activity 冷/热启动的 intent 走
+    // VoiceSearchService（main.dart 接线），两条入口最终同源。
+    _audioHandler.attachVoiceSearch(onVoiceSearch: voiceSearchPlay);
     // 车机方控前台兜底：原生只发标准媒体键，这里映射到与通知栏/媒体键
     // 同一套播控。控制器没有独立 play/pause/stop，按当前 isPlaying 走
     // togglePlay，避免「暂停键在已暂停时反而起播」这类双触发。
@@ -562,9 +621,47 @@ class PlayerController extends _PlayerControllerBase
   /// 私人 FM 推荐拉取中（首播/续批都算）。
   bool get isLoadingPersonalFm => _isLoadingPersonalFm;
 
+  /// 账号切换后退出私人 FM 会话（**只退化会话，不打断正在播的歌**）。
+  ///
+  /// 私人 FM 是「按某个人口味」生成的：会话若在切号后继续活着，
+  /// 1. 队列播到末尾时 [_loadNextPersonalFmBatch] 会拿**新账号的 token** 续拉
+  ///    一批推荐并追加进**旧账号的队列**——前几首是 A 的口味、后面突然变成 B，
+  ///    而 `previous()` 还能退回 A 的歌；
+  /// 2. 首页「猜你喜欢」卡片优先展示 `isPersonalFmActive ? currentSong : 预览`，
+  ///    于是切到 B 之后卡片上仍是 A 正在播的那首、并显示「私人 FM 播放中」，
+  ///    点按还会 `togglePlay()` 继续 A 的会话。
+  ///
+  /// 队列 / currentIndex / 播放状态一律不动：切号不该把正在听的歌掐掉，
+  /// 只是把它降级成普通队列（与 `playSong` 换队列时退出会话的语义一致，
+  /// 见 player_controller.playback.dart 的 preservePersonalFmSession 分支）。
+  void resetPersonalFmForAccountSwitch() {
+    // 作废在途批次：响应回来时 serial 对不上，不会把新账号的推荐追加进旧队列。
+    _personalFmRequestSerial++;
+    final wasActive = _isPersonalFmActive;
+    final wasLoading = _isLoadingPersonalFm;
+    _isPersonalFmActive = false;
+    _isLoadingPersonalFm = false;
+    // 旧账号登记的「起播意图」必须作废：`_pendingPlaybackIntent` 若残留且等于
+    // 当前意图代次，打断结束/断连恢复会把「本来就要播」判成真，切号后凭空
+    // 自动恢复播放。completed 标记同理（属于旧会话的自然播完事件）。
+    _playbackIntentSerial++;
+    _pendingPlaybackIntent = null;
+    _completedSongHash = null;
+    // 注意：**不清** _isPersonalFmQueue —— 队列还是那批 FM 歌，音源解析仍要
+    // hash-only，否则保留下来的队列换音质/重试会解析失败。
+    if (wasActive || wasLoading) {
+      notifyListeners();
+    }
+  }
+
   @override
   void dispose() {
     _disposed = true;
+    // 启动恢复的等待方（首页自启播放的 await）不能因控制器销毁而永久挂起：
+    // 恢复内部越过 dispose 后会提前 return，whenComplete 仍会放行；这里兜底
+    // 「dispose 之后才有人开始 await」的情形。
+    if (!_settingsRestored.isCompleted) _settingsRestored.complete();
+    if (!_playbackStateRestored.isCompleted) _playbackStateRestored.complete();
     // 使在途的响度分析结果失效：cancelAnalysis 只能阻断后续进度，
     // 拦不住已在回调队列里的中途/最终值，不递增 serial 的话它们会在
     // dispose 完成后 notifyListeners 并对已释放的 AudioPlayer 应用增益。
@@ -573,6 +670,9 @@ class PlayerController extends _PlayerControllerBase
     _flushPendingVolumePersist();
     _flushPendingLyricOffsetPersist();
     _networkRestoredSub?.cancel();
+    // 断网自动恢复 watchdog：不取消的话周期 timer 会继续在已释放的控制器上
+    // 探测/起播（测试里直接表现为 "A Timer is still pending"）。
+    _cancelNetworkRecovery();
     // 代次一并推进：排队的自动恢复回调可能已越过 cancel（await 之后），
     // 只有代次比对能拦住它在 dispose 后起播。
     _cancelAutomaticResume();
@@ -634,6 +734,7 @@ class PlayerController extends _PlayerControllerBase
     unawaited(_loudness.releaseNative());
     unawaited(_superLyric.unregisterPublisher());
     _audioHandler.detachTransportControls();
+    _audioHandler.detachVoiceSearch();
     _mediaKeyService.detach();
     disposeCarMediaCenter();
     unawaited(_audioHandler.close());
@@ -776,6 +877,15 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   bool _isPersonalFmActive = false;
   bool _isLoadingPersonalFm = false;
   int _personalFmRequestSerial = 0;
+  /// 当前队列是否是「私人 FM 推荐批次」（与 [_isPersonalFmActive] 解耦）。
+  ///
+  /// FM 歌只带 hash，`Song.fromPersonalFm` 填的 album_id/album_audio_id 在
+  /// 服务端查不到音源，所以解析播放地址必须走 `hashOnly`。切号时
+  /// [resetPersonalFmForAccountSwitch] 会退出会话但**保留队列**（不打断正在
+  /// 播的歌）——此时会话标记已是 false，若仍用 [_isPersonalFmActive] 决定
+  /// hashOnly，这批歌换音质/重试/下一首就会解析失败。队列来源标记因此独立：
+  /// 换队列时清、新 FM 会话开始时置。
+  bool _isPersonalFmQueue = false;
   // 完成处理锁绑定的歌曲 hash：不同歌的完成互不吞（旧歌处理中，新歌
   // 又播完时放行新歌，旧流程靠 playSong 的 hash 自弃收敛）
   String? _handlingCompletedHash;
@@ -990,6 +1100,14 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   /// 歌单）；true = 旧行为，把整页搜索结果当作新播放队列。
   /// 只影响搜索页单曲点击；听歌识曲恒为插入语义，不受此开关影响。
   bool searchPlayReplaceQueue = false;
+
+  /// 语音点歌（系统助手/车机语音）的播放策略，见
+  /// [_voiceSearchModeSettingKey] 与 _PlayerVoiceSearch.voiceSearchPlay。
+  ///
+  /// `'all'`（默认）= 搜索结果整体替换播放队列；
+  /// `'first'` = 只播首曲，插到当前曲目之后、不动正在听的歌单。
+  /// 归一化只认 `'first'`，其余一律回落 `'all'`（见 setVoiceSearchMode）。
+  String voiceSearchMode = 'all';
 
   /// 是否在歌单/专辑歌曲列表中显示已下架/无版权（hash 为空）的歌曲。
   ///
@@ -1232,6 +1350,38 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   bool _tailSkipExhausted = false;
   int? _androidAudioSessionId;
 
+  /// 当前这次起播是不是「自动恢复」发起的（watchdog / 网络恢复钩子）。
+  ///
+  /// 播放中断发生在起播之后，`_handleMidPlaybackError` 无法从参数知道这次
+  /// 播放的来源，只能靠起播时记下的标记：自动恢复的失败不能计进用户可见的
+  /// 失败 streak（否则每 5s 一次重试会在 10s 内打满阈值，把队列静默推走）。
+  bool _currentPlaybackIsAutomatic = false;
+
+  /// 「下一次 playSong 是自动恢复发起」的登记位（由 [_playAutomaticRecovery]
+  /// 置位、playSong 进门即消费）。见上面两个字段的注释。
+  bool _nextPlaybackIsAutomatic = false;
+
+  /// 自动恢复专用起播入口：mark 一下来源再走正常 playSong。
+  ///
+  /// 不给 playSong 加参数，是因为仓库里有十几份 `implements PlayerController`
+  /// 的测试替身写了显式签名，加可选参数会让它们全部编译失败。
+  Future<void> _playAutomaticRecovery(
+    Song song, {
+    Duration? initialPosition,
+  }) async {
+    _nextPlaybackIsAutomatic = true;
+    try {
+      await playSong(
+        song,
+        isRetry: true,
+        initialPosition: initialPosition,
+        userInitiated: false,
+      );
+    } finally {
+      _nextPlaybackIsAutomatic = false;
+    }
+  }
+
   /// 诊断日志去重：上一次已记录的「引擎 playing/processingState」组合。
   String? _lastStateTrace;
 
@@ -1239,6 +1389,26 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   String? _endOfSongLoggedForHash;
 
   bool get _isChangingSource => _changingSourceDepth > 0;
+
+  /// 构造函数两路 unawaited 启动恢复（设置 / 播放状态）的完成信号。
+  ///
+  /// 启动消费方（首页开机自启播放，见 HomePageState._checkAndAutoPlay）在
+  /// 触发播放前必须 `await startupRestored`：冷启动磁盘繁忙时
+  /// SharedPreferences 首次加载可能慢于首页首帧，若每日推荐先起播、
+  /// [_PlayerSettings._restorePlaybackState] 晚到，恢复会用上次队列整队
+  /// 覆盖在播会话，在途的地址解析/曲末切歌落地时又被 playSong 的「已切歌」
+  /// 守卫放弃 —— 表现为开机自启静默失败、或播完第一首就停在曲尾。
+  final Completer<void> _settingsRestored = Completer<void>();
+  final Completer<void> _playbackStateRestored = Completer<void>();
+
+  /// 两路启动恢复是否都已收尾（含「无持久化状态」的空恢复与读取失败）。
+  ///
+  /// 只用 `whenComplete` 放行、不在恢复内部自己 complete：恢复方法里有多处
+  /// 提前 return，逐个补 complete 迟早漏一个，等待方会永久挂起。
+  Future<void> get startupRestored => Future.wait([
+        _settingsRestored.future,
+        _playbackStateRestored.future,
+      ]);
 
   /// 曲末自动切歌诊断日志。实机排查「播完不跳下一首」时唯一需要过滤的通道：
   ///
@@ -1372,6 +1542,10 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   /// 时，音频焦点由系统裁决，不会被这里放行。
   void _handleManualPlay() {
     _cancelAutomaticResume();
+    // 用户显式播放/切歌即「我不需要你替我续播了」：收掉断网恢复 watchdog。
+    // 放在这里而不是逐个入口挂，是因为播放/队列/媒体键/语音各分片最终都会
+    // 汇到这一个方法（next/previous/togglePlay 的起播分支、通知栏 onPlay）。
+    _cancelNetworkRecovery();
     _resumeBlockedByDisconnect = false;
     _interruptionRequiresPause = false;
   }
@@ -1728,6 +1902,23 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   void _scheduleSavePlaybackState();
 
   Future<PlayUrl> _resolvePlayUrl(Song song);
+
+  /// 武装「出隧道自动续播」watchdog（network_recovery 分片实现）。
+  ///
+  /// 只在即将落错误态、且音源是远端时调用：本地文件的失败与网络无关，
+  /// 探测成功也救不回来。断点 [at] 必须是**位置被复位之前**的播放位置。
+  void _armNetworkRecovery(Song song, Duration at);
+
+  /// 停掉断网恢复 watchdog（network_recovery 分片实现）。
+  ///
+  /// 只收手，不动次数预算：次数由该分片自己的「稳定播放 15s」计时归零。
+  void _cancelNetworkRecovery();
+
+  /// 起播成功后开始「稳定播放 15s」计时（network_recovery 分片实现）。
+  ///
+  /// 只有到点仍在放同一首，才把断网自动恢复的次数预算归零：归零放在起播
+  /// 成功那一刻的话，「起播成功→几秒后再断流」这条隧道主路径永远撞不到上限。
+  void _noteStablePlaybackStarted(Song song);
 
   Future<void> _loadClimax(Song song);
 

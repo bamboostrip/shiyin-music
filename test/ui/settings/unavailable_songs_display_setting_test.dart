@@ -53,6 +53,13 @@ class _FakePlayerController extends Fake implements PlayerController {
   @override
   bool get searchPlayReplaceQueue => false;
 
+  // 语音点歌策略：Android 手机形态下分节会读它渲染副标题。
+  @override
+  String get voiceSearchMode => 'all';
+
+  @override
+  Future<void> setVoiceSearchMode(String mode) async {}
+
   @override
   bool get bluetoothLyricsEnabled => false;
 

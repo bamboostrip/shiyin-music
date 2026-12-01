@@ -69,8 +69,37 @@ class HomePage extends StatefulWidget {
 
 class HomePageState extends SwrSectionState<HomePage, HomeData>
     with TickerProviderStateMixin {
+  /// 首页数据的内存缓存 + **它属于哪个账号**。
+  ///
+  /// 归属必须一起存：`_cachedData` 是 static（跨 HomePage 实例保活——登出会
+  /// 把整棵 AppShell 换成登录页、再登录又是新实例），只看「有没有值」判命中，
+  /// 切号后就会把上一个账号的每日推荐/推荐歌单/推荐卡片直接画给新账号。
   static HomeData? _cachedData;
+  static String? _cachedOwnerUid;
+
+  /// 当前屏幕上这份数据属于哪个账号（内存写入时的账号，或磁盘 payload 的
+  /// ownerUid）。用来区分「冷启动恢复同一账号」与「真的换了个人」。
+  String? _loadedDataOwnerUid;
+
   static bool _hasAutoPlayed = false;
+
+  /// 上一次看到的账号身份（null = 未登录/匿名）。
+  ///
+  /// 用来把 auth 通知分成两类：「身份变了」（切号/登出/新登录 → 整块重载）与
+  /// 「同一账号的其它通知」（点赞翻转、资料刷新、VIP 领取回调 → 绝不能重拉
+  /// 首页，否则每点一次红心就刷一次首页）。
+  String? _accountUid;
+
+  /// 上一次看到的身份修订号（见 [AuthController.identityRevision]）。
+  ///
+  /// 只比 [_accountUid] 会漏掉**切号失败回滚**：A→B 的中间窗口里客户端已经
+  /// 在用 B 的凭证，期间落地过以 B 身份请求来的首页数据；回滚后 userId 又变回
+  /// A，只比 uid 的 UI 永远察觉不到这次「脏窗口」，会把 B 的个性化推荐继续挂
+  /// 在 A 的界面上。修订号在回滚时也会 +1，于是这里能重新同步回原账号。
+  int _identityRevision = 0;
+
+  /// 开机自启消费中（await 启动恢复期间的重入闸，见 [_checkAndAutoPlay]）。
+  bool _autoPlayPending = false;
 
   final ScrollController _scrollController = ScrollController();
   // 非车机三 tab 内容列表各自的滚动控制器。顶栏（搜索栏 + 标签栏）是
@@ -150,12 +179,18 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
   var _isStartingPersonalFm = false;
   var _isLoadingPersonalFmPreview = false;
   var _hasRequestedPersonalFmPreview = false;
+  // 预览批次序号：切号时自增以作废在途批次（见 _loadPersonalFmPreview）。
+  var _previewRequestSerial = 0;
   List<Song> _personalFmPreviewSongs = const [];
 
   @override
   void initState() {
     super.initState();
     _sectionIndex = widget.sectionIndex;
+    // 身份快照必须早于任何 await：基类 initState 会立刻按 [cacheKey] 读缓存，
+    // 而 cacheKey 依赖当前账号，快照只用于「之后的变化检测」。
+    _accountUid = widget.auth.currentUserId;
+    _identityRevision = widget.auth.identityRevision;
     _pageController = PageController(initialPage: _sectionIndex);
     _pageController.addListener(_updateHeaderShrink);
     for (final controller in _tabControllers) {
@@ -772,65 +807,208 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
   }
 
   void _handleAuthChanged() {
+    // 先把「身份变了」与「同一账号的其它通知」分开。auth 的 notify 来源很杂：
+    // 点赞翻转、refreshProfile 完成、VIP 领取回调、loading 翻转……这些都必须
+    // 保持原样（尤其不能顺手重拉首页），只有「身份被改写」才走重载。
+    //
+    // 判据是 userId + identityRevision 两者之一变化：
+    // - userId 变 → 真的换了个人（含 restore 窗口 null→A、登出 A→null）；
+    // - 修订号变而 userId 没变 → 切号失败回滚。中间那段窗口里客户端已用新
+    //   账号凭证跑过请求，落地的数据属于新账号，必须重新同步回原账号。
+    final uid = widget.auth.currentUserId;
+    final revision = widget.auth.identityRevision;
+    final uidChanged = uid != _accountUid;
+    final revisionChanged = revision != _identityRevision;
+    final identityChanged = uidChanged || revisionChanged;
+    // 两个快照都必须无条件更新：只改触发分支里的那个，会让下一次普通通知
+    // 被误判成「身份变化」而多刷一次首页。
+    _accountUid = uid;
+    _identityRevision = revision;
+    if (identityChanged) {
+      _onAccountIdentityChanged(uidChanged: uidChanged);
+    }
     // 登录/登出即时同步「猜你喜欢」预览：登录后拉一批，登出清空并允许
     // 下次登录重新请求。
     if (!widget.auth.isRestoring) {
       if (widget.auth.isLoggedIn) {
         _loadPersonalFmPreview();
-      } else {
+      } else if (_personalFmPreviewSongs.isNotEmpty ||
+          _hasRequestedPersonalFmPreview) {
         _hasRequestedPersonalFmPreview = false;
-        if (_personalFmPreviewSongs.isNotEmpty && mounted) {
+        if (mounted) {
           setState(() => _personalFmPreviewSongs = const []);
+        } else {
+          _personalFmPreviewSongs = const [];
         }
       }
     }
     if (widget.auth.isRestoring || !widget.auth.isLoggedIn) {
       return;
     }
+    // 身份刚变过：整块重载已由 [_onAccountIdentityChanged] 发起（它已同步把
+    // `_future` 置空并会重新装载）。这里再调 [loadIfNeverLoaded] 会看到
+    // 「没有 future」而立刻多发一轮请求，与重载撞在一起。
+    if (identityChanged) return;
     // 首次加载（无缓存）或 auth 恢复完成后触发加载（已有数据则基类忽略）。
+    // 注意它**不是**重载入口：`_future` 有值时它是 no-op。切号/换人一律走
+    // [_onAccountIdentityChanged] → reloadForIdentityChange()（见那边的注释）。
     loadIfNeverLoaded();
   }
 
-  void _checkAndAutoPlay(HomeData data) {
+  /// 账号身份变化（切号 / 登出 / 新登录 / 切号回滚）后的首页清理与重载。
+  ///
+  /// 三件事必须一起做，缺一个都会留下「上一个账号的痕迹」：
+  /// 1. **私人 FM 预览批次**（首页「猜你喜欢」卡片）是上一个账号的口味，
+  ///    清空歌曲并把「已请求」闸门打开——只清歌曲不重置闸门的话，新账号永远
+  ///    不会重新预取，卡片会一直停在旧账号那批（或退回空态）；
+  /// 2. **磁盘首页缓存**（单槽）要先删：不删的话重载时的磁盘读取会把上一个
+  ///    账号的个性化推荐当成新账号的数据读出来；
+  /// 3. **首页四个板块**整块重载。注意这里不能用 `loadIfNeverLoaded()`——切号时
+  ///    `_future` 有值，它是 no-op，那正是「切号后首页不刷新」的根因。
+  ///
+  /// [uidChanged] 区分「真的换了个人」与「切号失败回滚（userId 没变）」：
+  /// 回滚时用户还是原账号，私人 FM 会话不该被无端结束，但数据仍要重新同步
+  /// （窗口内可能已用新账号凭证拉过数据）。
+  void _onAccountIdentityChanged({required bool uidChanged}) {
+    final uid = widget.auth.currentUserId;
+
+    // 冷启动 restore 窗口（null → 上次的活动账号）：内存/磁盘里那份数据本来
+    // 就是这个账号写的（磁盘 payload 带 ownerUid，见 [decodeCache]），属于
+    // 「同一个人的数据」，不能作废重载——否则每次冷启动都要先闪一次骨架。
+    // initState 采纳缓存时已经发起过静默刷新，会自行校验新鲜度。
+    if (uidChanged &&
+        uid != null &&
+        uid.isNotEmpty &&
+        _loadedDataOwnerUid == uid) {
+      _resetPreviewForIdentity();
+      widget.player.resetPersonalFmForAccountSwitch();
+      // 冷启动期间发起的那次静默刷新，落地时会因 dataOwnerToken 变化被丢弃
+      // （当时 uid 还是 null）。这里补一次带新身份的静默校验：不闪骨架、
+      // 不动横轨，只是把缓存换成网络真值。
+      unawaited(revalidateSilently());
+      return;
+    }
+
+    // ① 先**同步**作废在途响应（自增代数、清标记、丢内存缓存、回骨架屏）。
+    //    必须早于下面任何 await：删磁盘缓存是异步的，那段时间里上一账号的
+    //    响应仍在路上，代数没动它就能通过校验把旧数据写回内存缓存（setter
+    //    会按写入时的身份打标签，于是旧数据被标成新账号的）并重新落盘。
+    invalidateForIdentityChange();
+    // ② 作废在途的预览批次（详见 [_resetPreviewForIdentity]）。
+    _resetPreviewForIdentity();
+    // ③ 私人 FM 会话只在**真的换了人**时退（幂等——main.dart 的身份监听也调过；
+    //    不能只依赖 main 的注册顺序，否则「预览重取」会被 isPersonalFmActive
+    //    的早退挡住，卡片停在旧账号那首歌上）。
+    if (uidChanged) {
+      widget.player.resetPersonalFmForAccountSwitch();
+    }
+
+    // 登出（uid → null）：根路由马上换成登录页，这里再拉一轮匿名首页纯属浪费，
+    // 而且那份响应的 ownerUid 是空串，会被下一个账号当成自己的缓存读走。
+    if (uid == null || uid.isEmpty) return;
+
+    unawaited(_wipeHomeCacheAndReload());
+  }
+
+  /// 清空「猜你喜欢」的预览批次并把「已请求」闸门打开（换人时调用）。
+  void _resetPreviewForIdentity() {
+    // 序号自增：旧账号的响应回来时对不上，不会把它的歌写进卡片，也不会踩掉
+    // 新账号那批的 loading 闸门。
+    _previewRequestSerial++;
+    _hasRequestedPersonalFmPreview = false;
+    _personalFmPreviewSongs = const [];
+    _isLoadingPersonalFmPreview = false;
+  }
+
+  /// 换人后：先删掉磁盘上的首页缓存，再整块重载。
+  ///
+  /// 顺序不能反——缓存是单槽（见 [cacheKey]），不先删的话
+  /// [SwrSectionState.reloadForIdentityChange] 里的磁盘读取会把**上一个账号**
+  /// 的每日推荐/推荐歌单当成新账号的数据读出来上屏；同理，删晚一步则冷启动
+  /// （进程重启后）还会再读到它。
+  ///
+  /// 删除失败时不能退化成「照常读盘」：盘上那份仍是旧账号的，读出来就是串号。
+  /// 这种情况直接走网络（[SwrSectionState.reloadForIdentityChange] 的 skipDisk）。
+  Future<void> _wipeHomeCacheAndReload() async {
+    var wiped = true;
+    try {
+      await widget.cache.remove(cacheKey);
+    } catch (error) {
+      // 删缓存失败（平台异常）不影响重载：内存态已清、网络会覆盖写。
+      debugPrint('[时音][home] 清理首页缓存失败: $error');
+      wiped = false;
+    }
+    await reloadForIdentityChange(skipDisk: !wiped);
+  }
+
+  Future<void> _checkAndAutoPlay(HomeData data) async {
     if (!widget.player.autoPlayOnStartupEnabled || _hasAutoPlayed) return;
-
-    final hasRestored = widget.player.hasRestoredPlaybackState;
-    final songs = data.daily.songs;
-    // 数据未就绪（无恢复状态且每日推荐为空，如上次会话接口失败留下的
-    // 缓存）时不消费本次机会，等后续网络数据到达再触发。
-    if (!hasRestored && songs.isEmpty) return;
-    _hasAutoPlayed = true;
-
-    // 必须推迟到首帧构建完成后执行：_checkAndAutoPlay 会在 initState
-    // 阶段被同步调用，此时直接调用 playSong 会触发 notifyListeners()，
-    // 违反 Flutter "build 阶段不能触发 setState/notifyListeners" 规则。
-    // 叠加 Windows 平台 just_audio 的 WinRT MediaPlayer COM 线程在应用
-    // 启动早期尚未完全就绪，立即 setUrl()/play() 会与 UI 渲染竞争，
-    // 导致 "Lost connection to device" 进程崩溃。
-    // Windows 上额外延迟 300ms 让 native 层完全稳定后再启动播放。
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    // 重入闸：await 期间首页数据可能再次到达（静默刷新/手动刷新）而再次
+    // 触发本方法，两路都会消费掉这次自启机会并重复起播。
+    if (_autoPlayPending) return;
+    _autoPlayPending = true;
+    try {
+      // 必须先等两路启动恢复（设置 / 播放状态）收尾再读状态、再起播：
+      // 冷启动磁盘繁忙时 prefs 首次加载可能慢于首页首帧，若每日推荐先
+      // 起播、_restorePlaybackState 晚到，恢复会用上次队列整队覆盖在播
+      // 会话，在途的地址解析/曲末切歌被「已切歌」守卫放弃——表现为开机
+      // 自启静默失败、或播完第一首停在曲尾。
+      //
+      // 3s 超时兜底：prefs 平台卡死时不能让「开机自启」永久不触发（机会
+      // 是一次性的，_hasAutoPlayed 置位后就没了）。超时后按「恢复未完成」
+      // 处理，与旧行为一致。
+      await widget.player.startupRestored.timeout(
+        const Duration(seconds: 3),
+        onTimeout: () {},
+      );
       if (!mounted) return;
-      final delay = defaultTargetPlatform == TargetPlatform.windows
-          ? const Duration(milliseconds: 300)
-          : Duration.zero;
-      Future<void>.delayed(delay, () {
+      // 等待期间用户可能已关掉开关、或上一次机会已被别的路径消费。
+      if (!widget.player.autoPlayOnStartupEnabled || _hasAutoPlayed) return;
+
+      final hasRestored = widget.player.hasRestoredPlaybackState;
+      final songs = data.daily.songs;
+      // 数据未就绪（无恢复状态且每日推荐为空，如上次会话接口失败留下的
+      // 缓存）时不消费本次机会，等后续网络数据到达再触发。
+      if (!hasRestored && songs.isEmpty) return;
+      _hasAutoPlayed = true;
+
+      // 必须推迟到首帧构建完成后执行：_checkAndAutoPlay 会在 initState
+      // 阶段被同步调用，此时直接调用 playSong 会触发 notifyListeners()，
+      // 违反 Flutter "build 阶段不能触发 setState/notifyListeners" 规则。
+      // 叠加 Windows 平台 just_audio 的 WinRT MediaPlayer COM 线程在应用
+      // 启动早期尚未完全就绪，立即 setUrl()/play() 会与 UI 渲染竞争，
+      // 导致 "Lost connection to device" 进程崩溃。
+      // Windows 上额外延迟 300ms 让 native 层完全稳定后再启动播放。
+      // 注册前显式排一帧：这里已经不在 initState 的首帧里（前面 await 过），
+      // addPostFrameCallback 本身只入队不调度帧，没有别的重建触发时自启就
+      // 永远不会执行——而 _hasAutoPlayed 已经置位，本次会话彻底不播。
+      WidgetsBinding.instance.ensureVisualUpdate();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        if (hasRestored) {
-          // 启动自播不是用户意图：不能借它解除「蓝牙断开停止播放」的保护
-          // （上游 3.3.0 `c7ba1e6`：蓝牙没连上时开机自播会直接外放）。
-          widget.player.resumePlayback(userInitiated: false);
-        } else {
-          // 防御拷贝（对齐上游 PR #156）：songs 取自 data.daily，是首页模型
-          // 持有的可复用列表；playSong 会接管并持有队列引用，拷贝一份再交给
-          // 播放器，避免后续刷新/重置首页数据时与播放队列共用同一 List。
-          widget.player.playSong(
-            songs.first,
-            queue: List<Song>.of(songs),
-            userInitiated: false,
-          );
-        }
+        final delay = defaultTargetPlatform == TargetPlatform.windows
+            ? const Duration(milliseconds: 300)
+            : Duration.zero;
+        Future<void>.delayed(delay, () {
+          if (!mounted) return;
+          if (hasRestored) {
+            // 启动自播不是用户意图：不能借它解除「蓝牙断开停止播放」的保护
+            // （上游 3.3.0 `c7ba1e6`：蓝牙没连上时开机自播会直接外放）。
+            widget.player.resumePlayback(userInitiated: false);
+          } else {
+            // 防御拷贝（对齐上游 PR #156）：songs 取自 data.daily，是首页模型
+            // 持有的可复用列表；playSong 会接管并持有队列引用，拷贝一份再交给
+            // 播放器，避免后续刷新/重置首页数据时与播放队列共用同一 List。
+            widget.player.playSong(
+              songs.first,
+              queue: List<Song>.of(songs),
+              userInitiated: false,
+            );
+          }
+        });
       });
-    });
+    } finally {
+      _autoPlayPending = false;
+    }
   }
 
   /// 新歌速递失败时返回空列表，不阻塞首页其他板块。
@@ -859,20 +1037,63 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
   @override
   CacheService get cache => widget.cache;
 
+  /// 命中条件里带上归属账号：别的账号留下的内存数据一律视同「没有缓存」，
+  /// 让基类照常走磁盘（单槽，换人时已被删）→ 网络，而不是把旧账号的数据上屏。
   @override
-  HomeData? get cachedData => _cachedData;
+  HomeData? get cachedData =>
+      _cachedOwnerUid == widget.auth.currentUserId ? _cachedData : null;
 
   @override
-  set cachedData(HomeData? value) => _cachedData = value;
+  set cachedData(HomeData? value) {
+    _cachedOwnerUid = value == null ? null : widget.auth.currentUserId;
+    if (value != null) {
+      final uid = widget.auth.currentUserId;
+      if (uid != null && uid.isNotEmpty) _loadedDataOwnerUid = uid;
+    }
+    _cachedData = value;
+  }
 
+  /// 首页缓存的 key（单槽，见 [CacheService.homeCacheKey] 的取舍说明）。
+  ///
+  /// 个性化内容与账号绑定，但 key 不按 uid 分——身份要等 `restore()` 走完
+  /// 网络才落定，分键会让冷启动首帧读不到自己的槽（先闪错误页或空等）。
+  /// 取而代之：**身份一变就删掉这份缓存再重载**（[_onAccountIdentityChanged]），
+  /// 槽里永远只有当前账号写的数据。
   @override
-  String get cacheKey => 'cache_home';
+  String get cacheKey => CacheService.homeCacheKey;
+
+  /// 数据归属令牌 = 当前账号：装载期间换了人（或登出），响应一律不落地。
+  ///
+  /// 覆盖「首页已被桌面骨架淘汰、旧响应在切号后才回来」这条路径——那条路径
+  /// 上 widget 树已经属于新账号，写进静态缓存/磁盘就会把 A 的数据标成 B 的。
+  @override
+  Object? get dataOwnerToken => widget.auth.currentUserId;
 
   @override
   Duration get cacheTtl => AppConfig.homeCacheTtl;
 
   @override
   HomeData decodeCache(Map<String, dynamic> json) {
+    // 归属校验（最后一道防线）：单槽缓存理论上在换人时就被删掉了，但
+    // 「提交点删除失败」「进程被杀在写会话与删缓存之间」仍可能留下上一个
+    // 账号的数据。盘上那份的 ownerUid 与当前账号不符时按「无缓存」处理
+    // ——抛出的异常由 CacheService.read 兜住并返回 null。
+    final owner = (json['ownerUid'] as String?)?.trim() ?? '';
+    final current = widget.auth.currentUserId?.trim() ?? '';
+    if (owner.isEmpty) {
+      // 老版本写的 payload 没有归属戳：身份已确定时一律按未命中处理（宁可多拉
+      // 一次，也不去猜它属于谁）；身份未定（restore 窗口）时放行，保住冷启动
+      // 秒显。
+      if (current.isNotEmpty) {
+        throw StateError('首页缓存缺少归属信息，按未命中处理');
+      }
+    } else if (current.isNotEmpty && owner != current) {
+      throw StateError('首页缓存属于另一个账号（$owner ≠ $current）');
+    }
+    // 记录「屏幕上这份数据属于谁」：restore 窗口里 uid 还是 null，只有 payload
+    // 里的 ownerUid 能说明它是即将恢复的那个账号写的（见
+    // _onAccountIdentityChanged 的冷启动分支）。
+    if (owner.isNotEmpty) _loadedDataOwnerUid = owner;
     return HomeData(
       daily: DailyRecommend.fromCache(json['daily'] as Map<String, dynamic>),
       playlists: (json['playlists'] as List? ?? const [])
@@ -895,6 +1116,8 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
 
   @override
   Map<String, dynamic> encodeCache(HomeData data) => {
+        // 写入时的账号身份（见 decodeCache 的归属校验）。
+        'ownerUid': widget.auth.currentUserId ?? '',
         'daily': data.daily.toCache(),
         'playlists': data.playlists.map((p) => p.toCache()).toList(),
         'topSongs': data.topSongs.map((song) => song.toCache()).toList(),
@@ -928,7 +1151,7 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
   }
 
   @override
-  void onDataArrived(HomeData data) => _checkAndAutoPlay(data);
+  void onDataArrived(HomeData data) => unawaited(_checkAndAutoPlay(data));
 
   Future<void> _checkForUpdates() async {
     try {
@@ -1039,29 +1262,48 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
     // FM 会话进行中不需要预览批次（卡片展示的是当前 FM 歌曲）；后台预取
     // 只该服务「点按即播」，不能反过来拖住正在播放的卡片交互。
     if (widget.player.isPersonalFmActive) return;
+    // 身份在**发请求前**快照：响应回来时若账号已经变了，这批歌属于上一个
+    // 账号，绝不能写进卡片（否则切号后「猜你喜欢」还是上一个人的口味）。
+    final uid = widget.auth.currentUserId;
     if (!mounted ||
         widget.auth.isRestoring ||
-        !widget.auth.isLoggedIn ||
+        uid == null ||
+        uid.isEmpty ||
         _isLoadingPersonalFmPreview ||
         _hasRequestedPersonalFmPreview) {
       return;
     }
 
     _hasRequestedPersonalFmPreview = true;
+    // 批次序号：切号时自增作废在途批次，也防止「旧批次晚到」把新批次的
+    // loading 闸门/歌曲覆盖掉（两批并发时后到的才算数）。
+    final serial = ++_previewRequestSerial;
     setState(() => _isLoadingPersonalFmPreview = true);
+    List<Song>? songs;
     try {
-      final songs = await widget.api.personalFm();
-      if (!mounted || !widget.auth.isLoggedIn) {
-        return;
-      }
-      setState(() => _personalFmPreviewSongs = songs);
+      songs = await widget.api.personalFm();
     } catch (_) {
       // 预览失败静默：卡片保留「红心 Radio · 根据口味」文案，点按时再拉。
-      _hasRequestedPersonalFmPreview = false;
-    } finally {
-      if (mounted) {
-        setState(() => _isLoadingPersonalFmPreview = false);
+      if (serial == _previewRequestSerial) {
+        _hasRequestedPersonalFmPreview = false;
       }
+    }
+    // 已被更新的一批（切号后的新账号预取）接管：本批一律不落地、不动闸门。
+    if (!mounted || serial != _previewRequestSerial) return;
+    final sameAccount = widget.auth.currentUserId == uid;
+    if (!sameAccount) {
+      // 期间切号：丢弃这批并放开闸门。不放开的话新账号的预取会被
+      // 「已请求」挡死，卡片永远是空的；不丢弃就会把旧账号的口味画上去。
+      _hasRequestedPersonalFmPreview = false;
+    }
+    setState(() {
+      if (songs != null && sameAccount) {
+        _personalFmPreviewSongs = songs;
+      }
+      _isLoadingPersonalFmPreview = false;
+    });
+    if (!sameAccount) {
+      unawaited(_loadPersonalFmPreview());
     }
   }
 
@@ -1225,7 +1467,11 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
     return FutureBuilder<HomeData>(
       future: sectionFuture,
       builder: (context, snapshot) {
-        final data = snapshot.data ?? _cachedData;
+        // 必须走 [cachedData] getter（它按账号校验归属），不能直接读静态字段
+        // `_cachedData`：桌面骨架把首页放进 LazyIndexedStack 淘汰后，新实例
+        // 首帧 `_future` 还是 null，直接读静态字段会把上一个账号的数据画出来
+        // ——而且网络失败时会一直显示它（`data != null` 就不走错误页）。
+        final data = snapshot.data ?? cachedData;
         // 桌面端：无下拉刷新手势（PC 无此惯例），滚动物理用桌面常规；
         // 数据重载入口改为页头刷新按钮（复用 refresh 同一逻辑）。
         // 移动端：三 tab 各自 RefreshIndicator + AlwaysScrollable（见 tabScrollView）。

@@ -228,6 +228,57 @@ abstract final class PlayerPlaybackLogic {
   }
 }
 
+/// 断网自动恢复 watchdog 的收手判定（无状态纯逻辑）。
+///
+/// 车机过隧道：播放因断流落错误态后，链路往往仍报「有网」（modem 仍附着、
+/// 热点仍连着），connectivity 的「断→通」跃迁等不到，控制器只能失败停住后
+/// 自己按周期探测外网（见 `player_controller.network_recovery.dart`）。
+///
+/// 「什么时候该收手」是这套自愈里唯一边界条件密集、又最容易写错的部分：
+/// 少一条就会在用户已接管/已换歌时把播放抢回去，多一条则隧道里一次都
+/// 续不上。故抽成纯函数，由单测把各条件逐个关掉穷举一遍。
+abstract final class PlayerNetworkRecoveryLogic {
+  /// 是否应当收手（停止周期探测，且本次 tick 不再尝试续播）。
+  ///
+  /// 命中任一即收手：
+  /// - [disposed]：控制器已释放，周期 timer 必须停（否则测试挂死、实机泄漏）；
+  /// - [playing]/[preparing]/[changingSource]：用户或状态机已经接管——
+  ///   手动播放、自动恢复、新一次换源在途，watchdog 再插一手只会互相打断；
+  /// - [hasError] 为 false：错误横幅已被清（用户点了重试、重新出声），
+  ///   没有「待恢复的错误态」这回事了；
+  /// - [tailSkipExhausted]：曲末跳过预算耗尽，与 connectivity 钩子同等排除；
+  /// - [sameSong] 为 false：当前歌已换人，旧歌的断点不能套到新歌上；
+  /// - [attempts] 达到 [maxAttempts]：坏源/无版权时探测**必然**成功，
+  ///   只靠探测结果就是「探测→重播→再失败」的无限循环；
+  /// - 距 [since] 超过 [budget]：弱网下每轮重播仍要十几秒地址解析，
+  ///   只按次数限制的话长隧道里会一直有请求在飞。
+  ///
+  /// 时间参数用「时钟 + 起点」而非 Duration：调用方给 [now] 便于注入假时钟，
+  /// 单测不必真实等 10 分钟。
+  static bool shouldGiveUp({
+    required bool disposed,
+    required bool playing,
+    required bool preparing,
+    required bool changingSource,
+    required bool tailSkipExhausted,
+    required bool hasError,
+    required bool sameSong,
+    required DateTime? since,
+    required DateTime now,
+    required Duration budget,
+    required int attempts,
+    required int maxAttempts,
+  }) {
+    if (disposed) return true;
+    if (playing || preparing || changingSource) return true;
+    if (!hasError || tailSkipExhausted) return true;
+    if (!sameSong) return true;
+    if (attempts >= maxAttempts) return true;
+    if (since != null && now.difference(since) >= budget) return true;
+    return false;
+  }
+}
+
 /// 音质降级档位。
 abstract final class PlayerQualityLogic {
   /// 返回更低一档的音质；已是最低档时返回 null。

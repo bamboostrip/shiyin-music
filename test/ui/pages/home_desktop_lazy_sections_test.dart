@@ -104,6 +104,10 @@ class _FakeAuthController extends ChangeNotifier implements AuthController {
   Future<void> toggleLike(Song song) async {}
   @override
   bool get isLoggedIn => true;
+  @override
+  String? get currentUserId => 'test_uid';
+  @override
+  int identityRevision = 0;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

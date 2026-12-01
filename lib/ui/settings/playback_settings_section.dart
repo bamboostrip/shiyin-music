@@ -66,6 +66,55 @@ class PlaybackSettingsSection extends StatelessWidget {
       !ThemeController.instance.carModeEnabled &&
       !ThemeController.instance.isAutomotiveDevice;
 
+  /// 语音点歌设置是否可见：MEDIA_PLAY_FROM_SEARCH 的 intent-filter 与
+  /// `shiyin_music/voice_search` 通道都只有 Android 有实现，其余平台显示出来
+  /// 也是「看得到但无效」。与 [_hasNotificationButtons] 同口径按平台判。
+  bool get _showsVoiceSearch =>
+      !isDesktopFormFactor && defaultTargetPlatform == TargetPlatform.android;
+
+  String _voiceSearchModeLabel(String mode) =>
+      mode == 'first' ? '仅播首曲（插入当前队列）' : '全部结果（替换播放队列）';
+
+  /// 语音点歌策略二选一。用 SimpleDialog 而不是 RadioListTile：只有两个
+  /// 互斥选项，点一下就走，不用再点确定。
+  Future<void> _selectVoiceSearchMode(
+    BuildContext context,
+    PlayerController player,
+  ) async {
+    final selected = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        SimpleDialogOption option(String value) {
+          final active = player.voiceSearchMode == value;
+          return SimpleDialogOption(
+            onPressed: () => Navigator.of(dialogContext).pop(value),
+            child: Row(
+              children: [
+                Icon(
+                  active ? Icons.radio_button_checked : Icons.radio_button_off,
+                  size: 20,
+                  color: active
+                      ? Theme.of(dialogContext).colorScheme.primary
+                      : Theme.of(dialogContext).colorScheme.outline,
+                ),
+                const SizedBox(width: 12),
+                Expanded(child: Text(_voiceSearchModeLabel(value))),
+              ],
+            ),
+          );
+        }
+
+        return SimpleDialog(
+          title: const Text('语音点歌'),
+          children: [option('all'), option('first')],
+        );
+      },
+    );
+    if (selected != null) {
+      await player.setVoiceSearchMode(selected);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     // ---- 音质与音效 ----
@@ -134,6 +183,18 @@ class PlaybackSettingsSection extends StatelessWidget {
         value: player.searchPlayReplaceQueue,
         onChanged: player.setSearchPlayReplaceQueue,
       ),
+      // 语音点歌（系统助手/车机语音说「播放稻香」）：与上面的搜索点歌同属
+      // 播放行为，但只在 Android 有原生入口，故跟平台门控。
+      if (_showsVoiceSearch) ...[
+        const SettingsDivider(),
+        SettingsTile(
+          icon: Icons.mic_rounded,
+          iconColor: const Color(0xFF3949AB),
+          title: '语音点歌',
+          subtitle: _voiceSearchModeLabel(player.voiceSearchMode),
+          onTap: () => _selectVoiceSearchMode(context, player),
+        ),
+      ],
       const SettingsDivider(),
       SettingsSwitchTile(
         icon: Icons.power_settings_new_rounded,

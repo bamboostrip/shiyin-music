@@ -145,6 +145,10 @@ class _FakeAuthController extends ChangeNotifier implements AuthController {
   @override
   bool get isLoggedIn => false;
   @override
+  String? get currentUserId => null;
+  @override
+  int identityRevision = 0;
+  @override
   int get likedCount => 0;
   @override
   UserProfile? get profile => null;

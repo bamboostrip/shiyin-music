@@ -101,6 +101,7 @@ class SettingsPage extends StatelessWidget {
               children: [
                 // 账号
                 AccountSettingsSection(
+                  api: api,
                   auth: auth,
                   onClaimVip: () => _claimVipNow(context),
                   onLogout: () => _confirmLogout(context),
@@ -246,7 +247,10 @@ class SettingsPage extends StatelessWidget {
         Toast.error(result.message);
         break;
       default:
-        Toast.show(result.message);
+        // 领取结果可能被身份守卫整份丢弃（领取在途时切了号，见
+        // VipBackgroundTask._performClaim），此时 message 为空：弹一个空气泡
+        // 只会让人以为「点了没反应」，直接静默。
+        if (result.message.isNotEmpty) Toast.show(result.message);
         break;
     }
   }

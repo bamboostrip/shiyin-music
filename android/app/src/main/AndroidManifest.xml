@@ -82,6 +82,14 @@
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="shiyin"/>
             </intent-filter>
+            <!-- 语音点歌（系统语音助手/车机语音）：说「播放稻香」时系统以
+                 MEDIA_PLAY_FROM_SEARCH 拉起/复用本 Activity（launchMode
+                 singleTop → 已在前台时走 onNewIntent）。原生只提取 query，
+                 搜索与播控在 Dart 侧（shiyin_music/voice_search 通道）。 -->
+            <intent-filter>
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
         </activity>
         <service
             android:name="com.ryanheise.audioservice.AudioService"

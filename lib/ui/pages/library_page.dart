@@ -11,6 +11,7 @@ import '../../controllers/theme_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
 import '../widgets/app_dialog.dart';
+import '../widgets/account_switcher_sheet.dart';
 import '../widgets/artwork.dart';
 import '../widgets/toast.dart';
 import 'cloud_drive_page.dart';
@@ -71,10 +72,40 @@ class LibraryPageState extends State<LibraryPage> {
     }
   }
 
+  /// 当前账号身份（null = 未登录）：只用于识别「换人了」。
+  String? _accountUid;
+
+  @override
+  void initState() {
+    super.initState();
+    _accountUid = widget.auth.currentUserId;
+    widget.auth.addListener(_handleAuthIdentityChanged);
+  }
+
   @override
   void dispose() {
+    widget.auth.removeListener(_handleAuthIdentityChanged);
     _scrollController.dispose();
     super.dispose();
+  }
+
+  /// 切号/登出后退出多选。
+  ///
+  /// 选中集合存的是**上一个账号**的歌单 ID：切号后它们在新账号的列表里解析
+  /// 不出对象（[_deleteSelected] 拿到空 targets 直接 return），界面却还显示
+  /// 「已选 N 项」——用户点删除毫无反应、也没有任何提示。多选是「当前这一屏
+  /// 的操作」，换人即失效。
+  void _handleAuthIdentityChanged() {
+    final uid = widget.auth.currentUserId;
+    if (uid == _accountUid) return;
+    _accountUid = uid;
+    if (!_multiSelectMode && _selectedIds.isEmpty) return;
+    if (!mounted) {
+      _multiSelectMode = false;
+      _selectedIds.clear();
+      return;
+    }
+    _exitMultiSelect();
   }
   // 折叠状态管理（改 tab 为折叠）
   bool _expandedCreated = true;
@@ -280,6 +311,16 @@ class LibraryPageState extends State<LibraryPage> {
       confirmText: '删除',
     );
     if (confirmed != true) return;
+    // 确认弹窗是 await 点：期间可能切号（面板/登录页入口都在别处）。
+    // 换人后这些 id 属于上一个账号，绝不能拿新会话去删——_playlistListId
+    // 会把 `collection_3_{uid}_{listid}_0` 剥成裸数字，最坏命中新账号同号歌单。
+    if (!mounted || widget.auth.currentUserId != _accountUid) {
+      if (mounted) {
+        // 静默 return 会让用户以为「删除键坏了」，给一句明确反馈。
+        Toast.info('账号已切换，已取消本次删除');
+      }
+      return;
+    }
 
     // 逐个删除并统计：批量操作部分失败必须可见，否则用户会误以为全部删掉了。
     var deleted = 0;
@@ -371,10 +412,36 @@ class LibraryPageState extends State<LibraryPage> {
                   ),
 
                   // 2. 用户资料头部（同款用户区域）
+                  // 整块可点：打开「切换账号」面板（多账号免验证码切换入口）。
+                  // 包装放在调用点而不是 _UserProfileHeader 内部，避免为了多一层
+                  // GestureDetector 把整个 Header 函数做纯空白重排。
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
-                      child: _UserProfileHeader(auth: widget.auth),
+                      padding: const EdgeInsets.fromLTRB(18, 12, 12, 0),
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => showAccountSwitcherSheet(
+                          context,
+                          widget.auth,
+                          widget.api,
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: _UserProfileHeader(auth: widget.auth),
+                            ),
+                            // 可点提示（整块可点，这里只给一个视觉线索）
+                            Icon(
+                              Icons.unfold_more_rounded,
+                              size: 20,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant
+                                  .withValues(alpha: .7),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
 

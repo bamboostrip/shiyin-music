@@ -128,6 +128,43 @@ void main() {
     expect(client.bodies.last['userId'], '1002');
   });
 
+  test('clearClientSessionId 只清 session key：token/t1 不动，新会话不继承', () async {
+    // 「添加账号」路径：已登录 A 时再登录 B，客户端上 A 的 session key 不能
+    // 被 loginWithPhone 当成 B 的会话 id 返回（B 的会话/保存条目都会写错）。
+    final client = _FakeLoginClient([
+      {
+        'status': 1,
+        'error_code': 0,
+        'userid': 1002,
+        'token': 'token-1002',
+        't1': 't1-1002',
+      },
+    ])
+      ..token = 'token-1001'
+      ..t1 = 't1-1001'
+      ..sessionId = 'sid-1001';
+    final api = MusicApi(client);
+
+    api.clearClientSessionId();
+
+    expect(client.sessionId, isNull, reason: '只清 session key');
+    expect(client.token, 'token-1001', reason: '不得动当前账号的 token');
+    expect(client.t1, 't1-1001', reason: '不得动当前账号的 t1');
+
+    final result = await api.loginWithPhone(
+      mobile: '13800138000',
+      code: '123456',
+    );
+
+    expect(result.requiresUserSelection, isFalse);
+    expect(result.session?.userId, '1002');
+    expect(
+      result.session?.sessionId,
+      isNull,
+      reason: 'B 的会话不能继承 A 的 sessionId',
+    );
+  });
+
   test('兼容仅带 error_code + accounts 的旧后端信封', () async {
     final client = _FakeLoginClient([
       {

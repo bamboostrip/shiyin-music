@@ -237,6 +237,9 @@ class _FakeAuth extends ChangeNotifier implements AuthController {
   final VipBackgroundTask vipClaim;
   @override
   bool get isLoading => false;
+  // 账号分节的「切换账号」副标题会读本机账号数（多账号迁移新增）。
+  @override
+  List<SavedAccount> get savedAccounts => const [];
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -266,6 +269,16 @@ class _FakePlayer extends ChangeNotifier implements PlayerController {
   @override
   Future<void> setSearchPlayReplaceQueue(bool enabled) async {
     searchPlayReplaceQueue = enabled;
+    notifyListeners();
+  }
+
+  // 语音点歌策略：播放设置分节在 Android 形态下会读它显示副标题。
+  @override
+  String voiceSearchMode = 'all';
+
+  @override
+  Future<void> setVoiceSearchMode(String mode) async {
+    voiceSearchMode = mode == 'first' ? 'first' : 'all';
     notifyListeners();
   }
 

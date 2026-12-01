@@ -80,6 +80,9 @@ mixin _PlayerPersonalFm on _PlayerControllerBase {
       }
 
       _isPersonalFmActive = true;
+      // 队列来源标记：此后这批歌的音源解析一律 hash-only（见
+      // PlayerController._isPersonalFmQueue）。
+      _isPersonalFmQueue = true;
       await playSong(
         songs.first,
         queue: songs,

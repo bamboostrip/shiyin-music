@@ -22,6 +22,15 @@ class _FakeAuth extends ChangeNotifier implements AuthController {
   @override
   bool get isLoggedIn => false;
 
+  // 登录页的「已保存账号」快速登录区会读这两个成员（空列表 → 整块不渲染），
+  // 不补桩会在 build 期走到 noSuchMethod 抛错。
+  @override
+  List<SavedAccount> get savedAccounts => const [];
+  @override
+  String? get currentUserId => null;
+  @override
+  int identityRevision = 0;
+
   @override
   Future<PhoneLoginResult?> login(
     String mobile,

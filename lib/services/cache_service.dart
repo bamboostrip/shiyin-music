@@ -32,20 +32,27 @@ class CacheService {
   static const _payloadKey = 'payload';
 
   // ===== key 命名规范 =====
-  // 首页（匿名可访问，登出不清理）：cache_home
+  // 首页（单槽，切号时由 HomePage 主动清，见下）：cache_home
   // 歌单详情：cache_playlist_{playlistId}
   // 专辑详情：cache_album_{albumId}
   // 歌手详情：cache_artist_{artistId}
   // 用户信息：cache_user_{userId}
   // 用户歌单列表：cache_user_playlists_{userId}
 
-  /// 用户相关缓存 key 前缀，登出时按前缀清理。
-  static const _userCachePrefixes = <String>[
-    'cache_user_',
-    'cache_playlist_',
-    'cache_album_',
-    'cache_artist_',
-  ];
+  /// 首页缓存的 key（单槽，**刻意不按 uid 分键**）。
+  ///
+  /// 首页四个板块里「每日推荐 / 推荐歌单 / 推荐歌曲卡片」都是按口味生成的
+  /// 个性化内容，本来该像歌单/红心那样按账号分键。但首页是冷启动首屏，而
+  /// 身份（`AuthController.currentUserId`）要等 `restore()` 读完 prefs、还要
+  /// 走完一次 `/login/token` 才落定——按 uid 分键会让首帧根本不知道读哪个槽，
+  /// 只能先发一轮没有会话的请求（必然失败、先闪一帧错误页）或者干等 restore
+  /// 的网络往返（慢网下首屏空转数秒）。两者都比现在的「秒显缓存 + 后台刷新」
+  /// 差。
+  ///
+  /// 所以这里保持单槽，由 [HomePageState] 在**账号身份变化时先删掉这份缓存**
+  /// 再重载：槽里永远只可能是「当前账号」写的，冷启动读到的一定属于
+  /// `restore()` 即将恢复的那个账号（它就是上次的活动账号）。
+  static const String homeCacheKey = 'cache_home';
 
   /// 读取缓存。无缓存返回 null。
   Future<CacheResult<T>?> read<T>(
@@ -201,18 +208,22 @@ class CacheService {
     await prefs.remove(key);
   }
 
-  /// 登出清理：清除用户相关缓存，保留匿名可访问内容（首页 cache_home）。
+  /// 按**账号**清理用户级缓存：只删 `cache_user_{uid}` 与
+  /// `cache_user_playlists_{uid}`。
+  ///
+  /// 注意两件事：
+  /// 1. 生产代码的登出/移除账号走 `AuthController._clearUserData`（它还管
+  ///    红心、歌单双写键、首页单槽等，范围更大）；这里只提供「按账号清」
+  ///    的通用能力，别指望它覆盖全部账号级数据。
+  /// 2. **绝不能**按 `cache_playlist_ / cache_album_ / cache_artist_` 前缀
+  ///    一刀切：那些是全站内容缓存，多账号共用；旧版实现忽略 userId、按前缀
+  ///    清空，接上去就会把别的账号的离线数据一起删掉。
   Future<void> clearUserCache(String? userId) async {
+    final uid = (userId ?? '').trim();
+    if (uid.isEmpty) return;
     final prefs = await SharedPreferences.getInstance();
-    final keys = prefs.getKeys().toList();
-    for (final key in keys) {
-      for (final prefix in _userCachePrefixes) {
-        if (key.startsWith(prefix)) {
-          await prefs.remove(key);
-          break;
-        }
-      }
-    }
+    await prefs.remove('cache_user_$uid');
+    await prefs.remove('cache_user_playlists_$uid');
   }
 
   /// 歌单缓存旧版双写 key 前缀（auth_controller 兼容写，仍在读取）：

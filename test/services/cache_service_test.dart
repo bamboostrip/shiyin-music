@@ -33,22 +33,38 @@ void main() {
     expect(prefs.getKeys(), unorderedEquals(<String>['shiyin_token', 'shiyin_liked_hashes']));
   });
 
-  test('登出清理只动用户相关前缀，保留匿名缓存', () async {
+  test('按账号清理只动该账号的用户缓存，保留全站内容缓存与首页缓存', () async {
     SharedPreferences.setMockInitialValues(<String, Object>{
       'cache_home': '{}',
+      'cache_user_42': '{}',
       'cache_user_playlists_42': '{}',
+      'cache_user_playlists_43': '{}',
+      // 全站内容缓存（多账号共用）：任何账号的清理都不得碰。
       'cache_playlist_42': '{}',
       'cache_artist_42': '{}',
       'shiyin_cached_playlists_42': '[]',
     });
 
     final service = CacheService();
+    // 身份不明时什么都不清（避免误删别人的离线数据）。
     await service.clearUserCache(null);
+    await service.clearUserCache('');
 
     final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getString('cache_home'), '{}');
+    expect(prefs.getString('cache_user_playlists_42'), '{}');
+    expect(prefs.getString('cache_user_playlists_43'), '{}');
+
+    await service.clearUserCache('42');
+
+    expect(prefs.getString('cache_user_42'), isNull);
     expect(prefs.getString('cache_user_playlists_42'), isNull);
-    expect(prefs.getString('cache_playlist_42'), isNull);
-    expect(prefs.getString('cache_artist_42'), isNull);
+    expect(
+      prefs.getString('cache_user_playlists_43'),
+      '{}',
+      reason: '别的账号的用户缓存不得被连带清掉',
+    );
+    expect(prefs.getString('cache_home'), '{}');
+    expect(prefs.getString('cache_playlist_42'), '{}');
+    expect(prefs.getString('cache_artist_42'), '{}');
   });
 }
