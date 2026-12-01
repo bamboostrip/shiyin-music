@@ -321,8 +321,6 @@ mixin _PlayerPlayback on _PlayerControllerBase {
           throw NoPlayableSourceException(
             song.isCloudDrive
                 ? '云盘歌曲暂时没有可播放地址'
-                : song.source == SongSource.netease
-                ? '网易云歌曲暂时没有可播放地址'
                 : '这首歌暂时没有可播放地址',
           );
         }
@@ -966,23 +964,19 @@ mixin _PlayerPlayback on _PlayerControllerBase {
   /// 解析播放地址。
   ///
   /// - 云盘歌曲走 [MusicApi.cloudSongUrl]
-  /// - 网易云歌曲使用外链地址
+  /// - 历史缓存里已下线的外部歌曲直接判无音源（一次即跳，不打无效 API）
   /// - 其它歌曲走 [MusicApi.songUrl]，开启智能音质时在网络请求失败
   ///   或返回空地址时自动降级重试（lossless -> high -> standard）。
   @override
   Future<PlayUrl> _resolvePlayUrl(Song song) async {
+    if (song.source == SongSource.removed) {
+      throw const NoPlayableSourceException('这首歌的来源已下线');
+    }
     if (song.source == SongSource.local) {
       return PlayUrl(url: song.id, hash: song.hash);
     }
     if (song.isCloudDrive) {
       return _api.cloudSongUrl(song);
-    }
-    if (song.source == SongSource.netease) {
-      // 网易云歌曲使用外链播放地址
-      return PlayUrl(
-        url: 'https://music.163.com/song/media/outer/url?id=${song.id}.mp3',
-        hash: song.hash,
-      );
     }
 
     try {
@@ -1658,6 +1652,14 @@ mixin _PlayerPlayback on _PlayerControllerBase {
   /// 异步获取当前歌曲高潮时间，用于进度条标记（失败静默）。
   @override
   Future<void> _loadClimax(Song song) async {
+    // 已下线的外部歌曲（ne_ 假 hash）打酷狗 /song/climax 只会拿到无效
+    // 数据；歌词链路早有同款 ne_ 前缀保护，这里对齐（包括恢复播放路径）。
+    if (song.source == SongSource.removed) {
+      if (currentSong?.hash == song.hash) {
+        climax = null;
+      }
+      return;
+    }
     try {
       final result = await _api.songClimax(song.hash);
       if (currentSong?.hash != song.hash) return;

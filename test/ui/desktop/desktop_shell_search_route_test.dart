@@ -49,13 +49,6 @@ class _FakeMusicApi implements MusicApi {
   }) async => const [];
 
   @override
-  Future<List<Song>> searchNetEaseSongs(
-    String keywords, {
-    int limit = 30,
-    int offset = 0,
-  }) async => const [];
-
-  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 

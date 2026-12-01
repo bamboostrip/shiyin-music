@@ -43,10 +43,6 @@ class _FakeLikeClient implements ApiClientInterface {
     }
     throw UnimplementedError(path);
   }
-
-  @override
-  Future<dynamic> getRaw(Uri uri) async => throw UnimplementedError();
-
   @override
   Future<dynamic> post(
     String path, {

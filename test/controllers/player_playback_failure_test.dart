@@ -549,6 +549,48 @@ void main() {
       await cleanUpToastAndSettle(tester);
     });
 
+    testWidgets('已下线来源的旧缓存歌曲一次即跳，且不打酷狗 songUrl', (tester) async {
+      await pumpToastHost(tester);
+
+      final normal = _song(1);
+      final removed = Song(
+        id: '123456',
+        title: '晴天',
+        artist: '周杰伦',
+        hash: 'ne_123456',
+        source: SongSource.removed,
+      );
+      final next = _song(3);
+      controller.queue = [normal, removed, next];
+
+      // 第一首正常起播，把 streak 归零
+      await controller.playSong(normal);
+      await tester.pump();
+      expect(controller.isPlaying, isTrue);
+
+      api.songUrlCallsByHash.clear();
+      await controller.playSong(removed);
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+
+      expect(
+        api.songUrlCallsByHash[removed.hash],
+        isNull,
+        reason: 'removed 歌的 ne_ 假 hash 绝不能拿去打酷狗 API',
+      );
+      expect(
+        controller.currentSong?.hash,
+        next.hash,
+        reason: '确定性无音源应一次即跳到下一首',
+      );
+      expect(controller.isPlaying, isTrue);
+
+      controller.dispose();
+      fakeAudioPlayer.disposeStreams();
+      await cleanUpToastAndSettle(tester);
+    });
+
     testWidgets('整单都无音源时按队列长度封顶停下，不无限循环（issue #25）', (tester) async {
       await pumpToastHost(tester);
 

@@ -173,10 +173,6 @@ class _FakeLyricApiClient implements ApiClientInterface {
     }
     throw ArgumentError('Unexpected path: $path');
   }
-
-  @override
-  Future<dynamic> getRaw(Uri uri) async => throw UnimplementedError();
-
   @override
   Future<dynamic> post(
     String path, {

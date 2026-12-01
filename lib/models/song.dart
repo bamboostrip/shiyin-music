@@ -26,11 +26,14 @@ enum SongSource {
   /// 酷狗音乐（默认）
   kugou,
 
-  /// 网易云音乐
-  netease,
-
   /// 本地音乐
   local,
+
+  /// 已下线的外部平台歌曲（历史版本缓存里的网易云歌曲）。
+  ///
+  /// 只用于反序列化旧缓存：外链播放已移除，这类歌曲没有可用音源，
+  /// 播放器按确定性无音源一次即跳，UI 按「非酷狗」处理（不给红心等）。
+  removed,
 }
 
 class Song {
@@ -675,7 +678,18 @@ class Song {
       duration: durationFromMilliseconds(json['durationMs']),
       artists: artists,
       isCloudDrive: json['isCloudDrive'] == true,
-      source: json['source'] is String
+      // 网易云歌曲与其外链播放已移除。历史缓存里 source='netease' 的歌曲
+      // 若回退成酷狗，会用 ne_ 前缀的假 hash 打酷狗 API，并被 UI 当成可收藏
+      // 的酷狗歌曲。统一标记为 removed：UI 按非酷狗处理，播放按无音源跳过。
+      //
+      // 云盘优先：早期版本可能存在 isCloudDrive=true 且 source='netease' 的
+      // 混杂条目，它们走 cloudSongUrl 可播，不能被无条件判成 removed 后
+      // 永远无法自愈（_resolvePlayUrl 的 removed 检查在云盘分支之前）。
+      source: json['isCloudDrive'] == true
+          ? SongSource.kugou
+          : json['source'] == 'netease'
+          ? SongSource.removed
+          : json['source'] is String
           ? SongSource.values.firstWhere(
               (s) => s.name == json['source'],
               orElse: () => SongSource.kugou,

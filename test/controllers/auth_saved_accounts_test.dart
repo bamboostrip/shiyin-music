@@ -116,9 +116,6 @@ class _FakeAccountsClient implements ApiClientInterface {
     }
   }
 
-  @override
-  Future<dynamic> getRaw(Uri uri) async => throw UnimplementedError();
-
   /// `/login/token` 的闸门：非 null 时请求挂起（构造「restore 卡在刷新令牌」）。
   Completer<void>? tokenGate;
 

@@ -51,7 +51,7 @@ class SearchSongResults extends StatelessWidget {
           itemBuilder: (context, index) {
             final song = songs[index];
             final liked = isLiked(song);
-            // 其他平台歌曲（如网易云）仅支持播放，不支持收藏等操作
+            // 非酷狗歌曲仅支持播放，不支持收藏等操作
             final isExternal = song.source != SongSource.kugou;
             // 行视觉与歌单/歌手页统一见 AppSongRow；这里只组装
             // 红心、外部来源标与更多菜单（播中态/律动标由组件内管）。
@@ -100,7 +100,7 @@ class SearchSongResults extends StatelessWidget {
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
-                        song.source == SongSource.netease ? '网易云' : '外部',
+                        '外部',
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
                           color: colorScheme.onSurfaceVariant,
                           fontWeight: FontWeight.w700,

@@ -37,10 +37,6 @@ class _RecordingApiClient implements ApiClientInterface {
       'hash': query['hash'],
     };
   }
-
-  @override
-  Future<dynamic> getRaw(Uri uri) async => throw UnimplementedError();
-
   @override
   Future<dynamic> post(
     String path, {

@@ -54,10 +54,6 @@ class _FakeTopCardClient implements ApiClientInterface {
       ],
     };
   }
-
-  @override
-  Future<dynamic> getRaw(Uri uri) async => throw UnimplementedError();
-
   @override
   Future<dynamic> post(
     String path, {

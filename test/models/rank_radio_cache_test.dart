@@ -95,6 +95,50 @@ void main() {
       expect(restored.coverUrl, 'https://img.example.com/480_1.jpg');
     });
 
+    test('Song.fromCache 把历史网易云缓存标记为 removed', () {
+      // 网易云搜索/外链已移除。旧缓存里 source='netease'、hash='ne_xxx' 的
+      // 歌曲若回退成酷狗，会打无效的酷狗 API 并被 UI 当成可收藏歌曲。
+      const json = {
+        'id': '123456',
+        'title': '晴天',
+        'artist': '周杰伦',
+        'hash': 'ne_123456',
+        'source': 'netease',
+      };
+      final restored = Song.fromCache(_roundtrip(json));
+      expect(restored.source, SongSource.removed);
+      expect(restored.hash, 'ne_123456');
+    });
+
+    test('isCloudDrive 脏数据不被误判为 removed（云盘仍可播）', () {
+      // 早期版本可能存在 isCloudDrive=true 且 source='netease' 的混杂条目。
+      // 这类歌走 cloudSongUrl 可播，不能被无条件标成 removed 后永远无法自愈。
+      const json = {
+        'id': 'cloud_1',
+        'title': '云盘歌',
+        'artist': '歌手',
+        'hash': 'ne_cloud_1',
+        'source': 'netease',
+        'isCloudDrive': true,
+      };
+      final restored = Song.fromCache(_roundtrip(json));
+      expect(restored.isCloudDrive, isTrue);
+      expect(restored.source, SongSource.kugou);
+    });
+
+    test('Song.toCache/fromCache 保留 removed 来源（往返一致）', () {
+      const song = Song(
+        id: '123456',
+        title: '晴天',
+        artist: '周杰伦',
+        hash: 'ne_123456',
+        source: SongSource.removed,
+      );
+      final restored = Song.fromCache(_roundtrip(song.toCache()));
+      expect(restored.source, SongSource.removed);
+      expect(restored.hash, song.hash);
+    });
+
     test('rankId 为 0 的缓存项由消费侧过滤（与 API 层对齐）', () {
       final restored = RankCategory.fromCache(_roundtrip({
         'rankId': 0,

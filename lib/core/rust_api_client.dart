@@ -7,7 +7,6 @@ import 'package:flutter/foundation.dart';
 // （默认的 RustLib.init() 内部也走它）。
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show ExternalLibrary;
-import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import '../src/rust/api.dart';
@@ -60,29 +59,6 @@ class RustApiClient implements ApiClientInterface {
   }
 
   @override
-  Future<dynamic> getRaw(Uri uri) async {
-    final client = http.Client();
-    try {
-      final response = await client
-          .get(uri, headers: {'Accept': 'application/json'})
-          .timeout(const Duration(seconds: 15));
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw ApiException(response.body, statusCode: response.statusCode);
-      }
-      if (response.body.trim().isEmpty) return null;
-      try {
-        return jsonDecode(response.body);
-      } catch (e) {
-        // 第三方 API 返回 HTML 错误页/非 JSON 时包装成统一异常，
-        // 调用方拿到可读错误而非裸 FormatException。
-        throw ApiException('响应不是有效 JSON: $e', statusCode: 502);
-      }
-    } finally {
-      client.close();
-    }
-  }
-
-  @override
   Future<dynamic> post(
     String path, {
     Map<String, Object?> query = const {},
@@ -92,8 +68,8 @@ class RustApiClient implements ApiClientInterface {
   }
 
   /// 播放主链路统一超时：Rust 引擎弱网下可能不返回，不加超时 playSong
-  /// 会无限挂起，智能降级/重试拿不到错误。与 getRaw(15s) 对齐，取 20s
-  /// 给长尾留余量；超时转为 408 ApiException 进正常错误处理链。
+  /// 会无限挂起，智能降级/重试拿不到错误。取 20s 给长尾留余量；
+  /// 超时转为 408 ApiException 进正常错误处理链。
   static const Duration _requestTimeout = Duration(seconds: 20);
 
   /// 超过该长度的响应体交给后台 isolate 解析。大响应（电台分类目录等

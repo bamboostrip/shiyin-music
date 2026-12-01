@@ -765,6 +765,11 @@ class DownloadController extends ChangeNotifier {
     Song song,
     AudioQuality requested,
   ) async {
+    // 历史缓存里已下线的外部歌曲（source='netease' → removed）没有音源，
+    // 其 ne_ hash 是假 hash，打酷狗 /song/url 只会拿到空地址并写失败条目。
+    if (song.source == SongSource.removed) {
+      throw const NoPlayableSourceException('这首歌的来源已下线，无法下载');
+    }
     Object? lastError;
     for (final quality in _downloadQualityFallbackChain(requested)) {
       try {

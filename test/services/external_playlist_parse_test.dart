@@ -24,10 +24,6 @@ class _FakeExternalParseClient implements ApiClientInterface {
     String path, [
     Map<String, Object?> query = const {},
   ]) async => throw ArgumentError('Unexpected get: $path');
-
-  @override
-  Future<dynamic> getRaw(Uri uri) async => throw UnimplementedError();
-
   @override
   Future<dynamic> post(
     String path, {
