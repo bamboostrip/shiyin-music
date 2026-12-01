@@ -149,18 +149,22 @@ kotlin {
 }
 
 
-// JitPack 懒构建不缓存失败结果，避免首次 404 被永久缓存
-configurations.all {
-    resolutionStrategy {
-        cacheChangingModulesFor(0, "seconds")
-    }
-}
+// 依赖全部走本地/公共仓库缓存，构建不依赖 JitPack 可达性（见下方 SuperLyricApi）。
 
 dependencies {
-    // SuperLyricApi 3.4 via JitPack，车载歌词广播（Xposed）
-    implementation("com.github.HChenX:SuperLyricApi:3.4") {
-        isChanging = true
-    }
+    // SuperLyricApi 3.4，车载歌词广播（Xposed 侧按类名反射调用）。
+    //
+    // 这里用**随仓库携带的 AAR**而不是 `com.github.HChenX:SuperLyricApi:3.4`：
+    // 旧写法同时开了 `isChanging = true` + `cacheChangingModulesFor(0, "seconds")`，
+    // 也就是每次构建都必须回源校验一次 pom——JitPack 一旦握手失败（大陆网络常见
+    // 「Remote host terminated the handshake」），任何一次打包都会硬失败，
+    // 连 `--offline` 都救不回来（changing module 离线不可用）。
+    // 这个库只有 23KB 且长期稳定，直接放进 app/libs 让构建变成 hermetic。
+    //
+    // 来源：https://github.com/HChenX/SuperLyricApi （LGPL-2.1，v3.4）
+    // 升级时：把新 aar 覆盖到 android/app/libs/ 并改这里的版本号；
+    // SHA-256(3.4) = A7D1D4A05921DD931B04B256739C64CADA4EF1AF9E2FA0B4183BDDDABB02AE78
+    implementation(files("libs/SuperLyricApi-3.4.aar"))
     // JVM 单测（纯逻辑，不依赖 Android 运行时）：
     // ./gradlew :app:testSkiaDebugUnitTest
     testImplementation("junit:junit:4.13.2")
