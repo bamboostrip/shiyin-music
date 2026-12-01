@@ -49,7 +49,10 @@ class _SavedAccountsQuickLoginState extends State<SavedAccountsQuickLogin> {
         Toast.success('已切换到 ${account.displayName}');
         return;
       }
-      final message = widget.auth.errorMessage ?? '登录失败，请稍后重试';
+      // errorMessage 为空 = 控制器的「静默拒绝」（正在忙 / 已是当前账号 /
+      // 条目已不存在）：不是失败，不弹无信息量的错误，也不该引导用户去删条目。
+      final message = widget.auth.errorMessage;
+      if (message == null || message.isEmpty) return;
       Toast.error(message);
       // 登录态失效是脏数据：凭证已不可能再用，留着只会让用户反复点、反复
       // 失败。就地弹确认让用户删掉这条（拒绝则保留，之后仍可手动移除）。

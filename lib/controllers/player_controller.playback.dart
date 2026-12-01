@@ -145,16 +145,22 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         queue.isNotEmpty &&
         !identical(queue, this.queue) &&
         !_isSameQueue(queue, this.queue);
+    final songInTargetQueue = targetQueue.any(
+      (item) => song.hash.isNotEmpty
+          ? item.hash == song.hash
+          : identical(item, song) || item.id == song.id,
+    );
     final isPlayingWithinCurrentQueue =
-        _isPersonalFmActive &&
-        !replacesQueue &&
-        targetQueue.any(
-          (item) => song.hash.isNotEmpty
-              ? item.hash == song.hash
-              : identical(item, song) || item.id == song.id,
-        );
+        _isPersonalFmActive && !replacesQueue && songInTargetQueue;
     if (!preservePersonalFmSession && !isPlayingWithinCurrentQueue) {
       _isPersonalFmActive = false;
+      // 队列**来源**标记（决定音源解析是否 hash-only）比会话标记活得更久：
+      // 切号会退出会话但保留这批 FM 队列（见 resetPersonalFmForAccountSwitch），
+      // 那些歌仍然只有 hash，必须继续 hash-only 解析。只有当「队列被换掉」或
+      // 「这次播的歌不在队列里」时，才不再是 FM 歌。
+      if (replacesQueue || !songInTargetQueue) {
+        _isPersonalFmQueue = false;
+      }
       _isLoadingPersonalFm = false;
       _personalFmRequestSerial++;
     }
@@ -983,7 +989,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       final playUrl = await _api.songUrl(
         song,
         quality: audioQuality,
-        hashOnly: _isPersonalFmActive,
+        hashOnly: _isPersonalFmQueue,
       );
       if (playUrl.url.isNotEmpty || !smartQualityEnabled) {
         return playUrl;
@@ -994,7 +1000,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       return _api.songUrl(
         song,
         quality: fallback,
-        hashOnly: _isPersonalFmActive,
+        hashOnly: _isPersonalFmQueue,
       );
     } catch (error) {
       if (!smartQualityEnabled) rethrow;
@@ -1005,7 +1011,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         final retryUrl = await _api.songUrl(
           song,
           quality: fallback,
-          hashOnly: _isPersonalFmActive,
+          hashOnly: _isPersonalFmQueue,
         );
         if (retryUrl.url.isNotEmpty) {
           debugPrint(
@@ -1045,7 +1051,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         playUrl = await _api.songUrl(
           song,
           quality: audioQuality,
-          hashOnly: _isPersonalFmActive,
+          hashOnly: _isPersonalFmQueue,
         );
       } on VipRequiredException {
         // 刚领到（今天第一次）可能还没生效：交给连续失败阈值与重试兜住；

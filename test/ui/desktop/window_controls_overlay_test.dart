@@ -71,6 +71,8 @@ class _FakeAuthController extends ChangeNotifier implements AuthController {
   @override
   String? get currentUserId => null;
   @override
+  int identityRevision = 0;
+  @override
   bool isLiked(Song song) => false;
   @override
   Future<void> toggleLike(Song song) async {}

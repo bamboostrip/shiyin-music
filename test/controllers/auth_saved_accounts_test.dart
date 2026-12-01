@@ -119,6 +119,9 @@ class _FakeAccountsClient implements ApiClientInterface {
   @override
   Future<dynamic> getRaw(Uri uri) async => throw UnimplementedError();
 
+  /// `/login/token` 的闸门：非 null 时请求挂起（构造「restore 卡在刷新令牌」）。
+  Completer<void>? tokenGate;
+
   @override
   Future<dynamic> post(
     String path, {
@@ -128,7 +131,11 @@ class _FakeAccountsClient implements ApiClientInterface {
     if (offline) throw Exception('network down');
     switch (path) {
       case '/login/token':
+        // 先按「发请求时的 token」确定账号，再等闸门：闸门放开时即使已经
+        // 登出/切号，这次响应的服务端语义仍属于发请求的那个账号。
         final account = _accountOf;
+        final tokenWait = tokenGate;
+        if (tokenWait != null) await tokenWait.future;
         if (account == null || expiredAccounts.contains(account)) {
           return <String, dynamic>{'status': 0, 'error_code': 20010};
         }
@@ -785,5 +792,120 @@ void main() {
       isTrue,
       reason: '目标账号的分键缓存不得写入旧账号的在途收藏',
     );
+  });
+
+  test('切号成功后单槽首页缓存被清（首页未挂载也生效）', () async {
+    SharedPreferences.setMockInitialValues({
+      ..._basePrefs(),
+      ..._activeSession('1001'),
+      'cache_home': jsonEncode({
+        'savedAt': 1,
+        'payload': {'ownerUid': '1001'},
+      }),
+      _savedAccountsKey: jsonEncode([
+        _accountJson('1001', nickname: '甲', lastUsedAt: 100),
+        _accountJson('1002', nickname: '乙', lastUsedAt: 200),
+      ]),
+    });
+    final client = _FakeAccountsClient();
+    final auth = _buildAuth(client);
+    await auth.restore();
+    final prefs = await SharedPreferences.getInstance();
+    expect(
+      prefs.getString('cache_home'),
+      isNotNull,
+      reason: 'restore 没换人，缓存应保留',
+    );
+
+    expect(await auth.switchAccount('1002'), isTrue);
+
+    // 桌面骨架里首页可能已被 LazyIndexedStack 淘汰（监听不在），所以清理
+    // 必须发生在控制器提交点，不能只靠 HomePage 的 auth 监听。
+    expect(
+      prefs.getString('cache_home'),
+      isNull,
+      reason: '切号提交点必须删掉单槽首页缓存',
+    );
+  });
+
+  test('restore 卡在 /login/token 时用户退出登录：会话不得被写回来', () async {
+    SharedPreferences.setMockInitialValues({
+      ..._basePrefs(),
+      ..._activeSession('1001'),
+      _savedAccountsKey: jsonEncode([
+        _accountJson('1001', nickname: '甲', lastUsedAt: 100),
+      ]),
+    });
+    final client = _FakeAccountsClient()..tokenGate = Completer<void>();
+    final auth = _buildAuth(client);
+
+    final restoring = auth.restore();
+    await pumpEventQueue();
+    expect(auth.isRestoring, isTrue, reason: 'restore 还卡在刷新令牌');
+
+    // 慢网启动时用户从设置页点了「退出登录」：restore 不进 _authOpLock，
+    // 两者会交错——它迟到的刷新结果绝不能把会话写回来。
+    final loggingOut = auth.logout();
+    await pumpEventQueue();
+
+    final gate = client.tokenGate!;
+    client.tokenGate = null;
+    gate.complete();
+    await restoring;
+    await loggingOut;
+
+    expect(auth.isLoggedIn, isFalse, reason: '退出登录不得被 restore 的迟到响应撤销');
+    expect(auth.session, isNull);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(_userIdKey), isNull, reason: '活动键必须保持清空');
+    expect(prefs.getString(_tokenKey), isNull);
+  });
+
+  test('移除当前账号只差最后一步就被杀：restore 不得让该账号复活', () async {
+    SharedPreferences.setMockInitialValues({
+      ..._basePrefs(),
+      ..._activeSession('1001'),
+      // 列表里已经没有 1001（removeAccount 第一步落盘的结果）
+      _savedAccountsKey: jsonEncode([
+        _accountJson('1002', nickname: '乙', lastUsedAt: 200),
+      ]),
+      // 标记还在：说明 _clearSession 没跑完
+      'shiyin_pending_account_removal': '1001',
+    });
+    final client = _FakeAccountsClient();
+    final auth = _buildAuth(client);
+
+    await auth.restore();
+
+    expect(auth.isLoggedIn, isFalse, reason: '已移除的账号不得复活');
+    expect(
+      auth.savedAccounts.any((account) => account.userId == '1001'),
+      isFalse,
+    );
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(_userIdKey), isNull);
+    expect(
+      prefs.getString('shiyin_pending_account_removal'),
+      isNull,
+      reason: '标记用完即删，否则下次 restore 会重复清一遍',
+    );
+  });
+
+  test('活动会话不在保存列表里但没有移除标记：不误判为已移除', () async {
+    // 「列表写入曾失败」也会造成同样的形状，不能因此把用户踢下线。
+    SharedPreferences.setMockInitialValues({
+      ..._basePrefs(),
+      ..._activeSession('1001'),
+      _savedAccountsKey: jsonEncode([
+        _accountJson('1002', nickname: '乙', lastUsedAt: 200),
+      ]),
+    });
+    final client = _FakeAccountsClient();
+    final auth = _buildAuth(client);
+
+    await auth.restore();
+
+    expect(auth.isLoggedIn, isTrue, reason: '没有移除标记就必须照常恢复会话');
+    expect(auth.session?.userId, '1001');
   });
 }

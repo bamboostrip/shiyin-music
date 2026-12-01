@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/music_models.dart';
 import 'music_api.dart';
+import 'prefs_write.dart';
 
 /// 领取会员后的结果状态。
 enum VipClaimStatus { none, success, alreadyClaimed, failed }
@@ -37,6 +38,8 @@ class VipBackgroundTask extends ChangeNotifier {
   static const _lastStatusKey = 'settings.vip_last_status';
   static const _lastMessageKey = 'settings.vip_last_message';
   static const _lastTimeKey = 'settings.vip_last_time';
+  /// 展示态归属账号：跨重启也要能认出「盘上这份结果是别人的」。
+  static const _displayOwnerKey = 'settings.vip_display_owner';
 
   bool _loaded = false;
   bool _autoEnabled = true;
@@ -59,6 +62,27 @@ class VipBackgroundTask extends ChangeNotifier {
   LoginSession? _claimingSession;
   /// 领取在途时的「结束信号」；空闲为 null。见 [idle]。
   Completer<void>? _claimIdle;
+
+  /// 领取代次：每次「作废在途领取」时自增，[schedule] 永不回退。
+  ///
+  /// 身份守卫不能只比 [_scheduledSession]：切号失败**回滚**时 `_rollbackSwitch`
+  /// 会用原账号再 schedule 一次，把快照设回原值——一次已经用新账号会话发过
+  /// 请求的领取就会重新被判成「身份未变」，把结果（去重 key / 今日已领取）
+  /// 记到原账号头上。代次是单向的，能永久作废那次领取。
+  int _claimEpoch = 0;
+  /// 本次领取开始时固定的代次，见 [_claimEpoch]。
+  int _claimingEpoch = 0;
+
+  /// 展示态持久化的串行链（见 [_queuePersistState]）。
+  Future<void> _persistChain = Future<void>.value();
+
+  /// 「上次领取结果」这份展示态属于哪个账号（见 [_noteClaimOwner]）。
+  ///
+  /// 与 [_scheduledSession] 分开存：后者在登出时被清成 null，拿它当「上一个
+  /// 账号」会把「A 登出 → B 登录」看成没换人。同时**持久化**：不落盘的话，
+  /// 「A 领过 → 杀进程 → B 登录」时新进程里它是 null，`_noteClaimOwner` 判不出
+  /// 换人，B 的设置页会一直显示 A 的「今日已领取」。
+  String? _displayOwnerUid;
 
   bool get autoEnabled => _autoEnabled;
   bool get isClaiming => _isClaiming;
@@ -90,6 +114,11 @@ class VipBackgroundTask extends ChangeNotifier {
     if (millis != null) {
       _lastClaimTime = DateTime.fromMillisecondsSinceEpoch(millis);
     }
+    // 展示态归属也要读回来：跨重启后靠它认出「盘上这份结果是上一个账号的」。
+    // 用 `??=`：冷启动时 [schedule] 可能先于本方法执行（它已经用新会话把
+    // owner 写成新账号了），这里若无条件覆盖，会把「刚识别出的换人」抹掉，
+    // 跨重启认人就在最需要的首次调用上失效。
+    _displayOwnerUid ??= prefs.getString(_displayOwnerKey);
     _loaded = true;
     notifyListeners();
   }
@@ -109,7 +138,18 @@ class VipBackgroundTask extends ChangeNotifier {
     // schedule，正是这次赋值让在途领取在下一个 await 点发现「我已经不属于
     // 当前身份」并丢弃结果（见 [_performClaim] 的身份守卫）。
     _scheduledSession = session;
-    if (session?.isValid == true) _lastSession = session;
+    if (session == null) {
+      // 登出/移除：连同 [_lastSession] 一起清。留着它，播放器的 VIP 重试
+      // （claimNow(null) 回退到最近会话）会拿已登出的身份继续领取。
+      _lastSession = null;
+    } else if (session.isValid) {
+      _lastSession = session;
+    }
+    // 换人清展示态：**必须等 prefs 读回之后**再判（盘上的 `vip_display_owner`
+    // 是跨重启识别「这份结果是谁的」的唯一线索）。因此走异步、且不依赖
+    // `autoEnabled`——关掉自动领取时同样要清，否则 B 的设置页会一直显示
+    // A 的「今日已领取」。
+    unawaited(_syncClaimOwner(session));
     if (!_autoEnabled) return;
     // 已在领取：不重新发起，但绝不替换 [_claimIdle]——领取期间再 schedule 的
     // 等待方必须拿到同一个 future，换成新的会让它以为「已经空闲」而立刻改写
@@ -159,6 +199,12 @@ class VipBackgroundTask extends ChangeNotifier {
     // 手动领取同样要登记身份：否则它和自动领取一样，切号后会把请求打到新
     // 账号、把结果记到旧账号的去重 key 上。
     _scheduledSession = effectiveSession;
+    // 手动领取也可能属于另一个账号（设置页传的是当前会话，理论上不变；
+    // 播放器重试走 claimNow(null) 回退到最近会话）：换人时同样先清展示态，
+    // 免得 B 的手动领取过程中还挂着 A 的「今日已领取」。
+    if (_noteClaimOwner(effectiveSession)) {
+      _resetClaimDisplayState();
+    }
     _beginClaim();
     try {
       return await _performClaim(runKey, identity: effectiveSession);
@@ -166,6 +212,76 @@ class VipBackgroundTask extends ChangeNotifier {
       // _performClaim 的 finally 已经收过尾（正常路径下这里是空操作），
       // 只为兜住「领取体还没进 finally 就抛了」的极端情况。
       _endClaim();
+    }
+  }
+
+  /// 换账号时清空「上次领取结果」的展示态（内存 + 磁盘）。
+  ///
+  /// 只清展示三件套；[_lastRunKey] 保留——它按 `identity@date` 构键，是跨账号
+  /// 唯一的去重依据，清掉会让刚领过的账号当天再领一次（服务端 alreadyClaimed
+  /// 会兜住，但白白多打一轮请求，且状态文案会跳）。
+  void _resetClaimDisplayState() {
+    if (_lastStatus == VipClaimStatus.none &&
+        _lastMessage.isEmpty &&
+        _lastClaimTime == null) {
+      return;
+    }
+    _lastStatus = VipClaimStatus.none;
+    _lastMessage = '';
+    _lastClaimTime = null;
+    // 必须落盘：否则下次冷启动 loadPrefsOnce 又把上一个账号的结果读回来。
+    // 串行化写：这里与 _performClaim 收尾的 _persistState 可能交错（领取在途
+    // 时切号），两路都读字段再写盘会混出「status=none + 旧去重 key」的半旧
+    // 状态。_persistChain 保证同一时刻只有一次读-写。
+    _queuePersistState();
+    notifyListeners();
+  }
+
+  /// 持久化状态（串行链：后一次等前一次写完再读字段）。
+  void _queuePersistState() {
+    _persistChain = _persistChain.then((_) => _persistState());
+  }
+
+  /// 等 prefs 读回后再判「换人」，需要时清掉展示态（见 [schedule]）。
+  ///
+  /// 顺序保证：本方法在 [schedule] 里先于领取闭包调用，两者的 `loadPrefsOnce`
+  /// 续体按注册顺序执行，所以「清展示态」一定发生在「写入本次领取结果」之前，
+  /// 不会把刚领到的结果又擦掉。
+  Future<void> _syncClaimOwner(LoginSession? session) async {
+    try {
+      await loadPrefsOnce();
+    } catch (_) {
+      // 读盘失败：按「未知归属」处理，宁可不清也不误清。
+      return;
+    }
+    if (_noteClaimOwner(session)) {
+      _resetClaimDisplayState();
+    }
+  }
+
+  /// 记录「这次操作属于哪个账号」，返回是否**换了人**。
+  ///
+  /// 用独立的 [_displayOwnerUid] 而不是直接比 [_scheduledSession]：登出会
+  /// `schedule(null)` 把会话快照清空，若拿它当「上一个账号」，那么
+  /// 「A 登出 → B 登录」会看不出换人（前值已为 null），B 的设置页就会显示
+  /// A 的领取结果；而「A 登出 → A 再登录」又会被误判成换人，把 A 当天的
+  /// 真实领取结果清掉。
+  bool _noteClaimOwner(LoginSession? session) {
+    final uid = session?.userId;
+    if (uid == null || uid.isEmpty) return false;
+    final changed = _displayOwnerUid != null && _displayOwnerUid != uid;
+    _displayOwnerUid = uid;
+    // 归属落盘：下次冷启动才能认出盘上的展示态是谁的（见字段注释）。
+    unawaited(_persistDisplayOwner(uid));
+    return changed;
+  }
+
+  Future<void> _persistDisplayOwner(String uid) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringIfChanged(_displayOwnerKey, uid);
+    } catch (error) {
+      debugPrint('[时音][vip-task] persist display owner failed: $error');
     }
   }
 
@@ -177,6 +293,9 @@ class VipBackgroundTask extends ChangeNotifier {
   /// 切号成功后 [schedule] 会用新会话重新同步身份快照。
   void invalidateInflightClaim() {
     _scheduledSession = null;
+    // 代次 +1：即使随后有 schedule 把会话快照设回原账号（切号失败回滚就会
+    // 这样），那次领取也永远回不到「身份未变」（见 [_claimEpoch]）。
+    _claimEpoch++;
   }
 
   /// 标记领取开始并挂上新的结束信号。
@@ -243,6 +362,9 @@ class VipBackgroundTask extends ChangeNotifier {
     required LoginSession? identity,
   }) async {
     _claimingSession = identity;
+    // 代次快照：`invalidateInflightClaim()` 之后（含切号回滚把会话快照设回
+    // 原账号的路径）本次领取一律作废。
+    _claimingEpoch = _claimEpoch;
     try {
       VipClaimResult result;
       try {
@@ -315,7 +437,10 @@ class VipBackgroundTask extends ChangeNotifier {
           result.status == VipClaimStatus.alreadyClaimed) {
         _lastRunKey = runKey;
       }
-      await _persistState();
+      // 走同一条串行链（见 _queuePersistState）：与「换人清展示态」的写盘
+      // 交错会混出半旧半新的盘上状态。
+      _queuePersistState();
+      await _persistChain;
       // 落盘也是 await 点（极端情况下期间仍可能切号）：回调会让**当前**账号
       // 去刷新资料，身份已变时不能再触发。
       if (result.status == VipClaimStatus.success && _identityUnchanged) {
@@ -338,6 +463,9 @@ class VipBackgroundTask extends ChangeNotifier {
   /// 过来的 [_scheduledSession]；[invalidateInflightClaim] 会把它清成 null，
   /// 于是任何在途领取都会被判定为「身份已变」。
   bool get _identityUnchanged {
+    // 代次先行：`invalidateInflightClaim()` 之后即使会话快照被设回原账号
+    // （切号失败回滚），这次领取也必须作废。
+    if (_claimingEpoch != _claimEpoch) return false;
     final claiming = _claimingSession;
     if (claiming == null) return true;
     final scheduled = _scheduledSession;
@@ -365,10 +493,14 @@ class VipBackgroundTask extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_lastStatusKey, _lastStatus.name);
       await prefs.setString(_lastMessageKey, _lastMessage);
-      await prefs.setInt(
-        _lastTimeKey,
-        _lastClaimTime!.millisecondsSinceEpoch,
-      );
+      // 换账号会把 _lastClaimTime 清空（见 _resetClaimDisplayState）：此时
+      // 必须删键而不是 setInt(null!)，否则这里直接抛空指针、状态清不掉。
+      final time = _lastClaimTime;
+      if (time == null) {
+        await prefs.removeIfExists(_lastTimeKey);
+      } else {
+        await prefs.setInt(_lastTimeKey, time.millisecondsSinceEpoch);
+      }
       if (_lastRunKey != null) {
         await prefs.setString(_lastRunKeyKey, _lastRunKey!);
       }

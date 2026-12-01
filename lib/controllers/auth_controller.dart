@@ -35,6 +35,8 @@ class AuthController extends ChangeNotifier {
   static const _sessionIdKey = 'shiyin_session_id';
   static const _userIdKey = 'shiyin_user_id';
   static const _savedAccountsKey = 'shiyin_saved_accounts';
+  /// 「正在移除当前账号」的标记（值为 uid）。见 [restore] 的自愈分支。
+  static const _pendingRemovalKey = 'shiyin_pending_account_removal';
   static const _playlistCachePrefix = 'shiyin_cached_playlists';
   static const _playlistEmptyCountPrefix = 'shiyin_playlist_empty_count';
 
@@ -120,10 +122,25 @@ class AuthController extends ChangeNotifier {
   int _accountGeneration = 0;
 
   /// 在途的资料刷新任务，供 [switchAccount] 排空。
-  Future<void>? _inflightProfileRefresh;
+  ///
+  /// 用集合而不是单槽：`refreshProfile` 的入口有好几个（网络恢复、歌单导入
+  /// 完成、VIP 回调、登录/切号自身），单槽只能记住最后一次，更早发起的那条
+  /// 永远不会被切号等待——它虽然被代次守卫拦住了写入，却仍会多发一次通知、
+  /// 多占一个 RTT。
+  final Set<Future<void>> _inflightProfileRefreshes = <Future<void>>{};
 
   /// 当前活动账号 id（未登录为 null）。
   String? get currentUserId => session?.userId;
+
+  /// 身份修订号：每次「身份被改写」（切号提交、新登录、登出、切号回滚）
+  /// 都会递增。
+  ///
+  /// UI 侧判「换人了没有」必须用它，而不是只比 [currentUserId]：
+  /// 切号失败回滚时 userId 会从 A 变回 A，但**中间有一段窗口**（第 4 步写
+  /// session 之后、第 5 步判定成败之前）客户端已经在用新账号的凭证，这期间
+  /// 落地过以新身份请求来的数据（首页 SWR、歌词等）。只比 userId 的 UI 永远
+  /// 察觉不到这次「脏窗口」，会把新账号的数据继续挂在原账号界面上。
+  int get identityRevision => _accountGeneration;
 
   /// 查本机已保存账号；不存在返回 null。
   SavedAccount? savedAccountFor(String userId) {
@@ -294,7 +311,10 @@ class AuthController extends ChangeNotifier {
       } catch (error) {
         // 服务端失败：回滚到点按前状态并通知，调用方感知原错误。
         // 切号后内存集合已属于新账号，绝不能拿旧账号的「点按前状态」回写。
-        if (!_sameAccount(gen, uid)) rethrow;
+        // 也**不能 rethrow**：这次点按是被身份切换主动作废的，抛出去会让
+        // 调用方（通知栏红心、歌曲行）弹一个「收藏失败」的假失败——用户看到
+        // 红心没变，却被告知失败，实际是这次操作按设计被丢弃了。
+        if (!_sameAccount(gen, uid)) return;
         if (wasLiked) {
           _likedHashes.add(song.hash);
           if (prevFileId != null) _hashToFileId[song.hash] = prevFileId;
@@ -545,11 +565,18 @@ class AuthController extends ChangeNotifier {
   }
 
   Future<void> restore() async {
+    // 代次快照：restore 是启动期的一次性长任务（`/login/token` 在慢网下能卡
+    // 十几秒），期间用户完全可能从设置页「退出登录」，或在登录页登录别的
+    // 账号。那些操作都会递增 [_accountGeneration]；本方法在每个 await 之后
+    // 比对，一旦被别人接管就原地收手——否则 restore 会把刚被登出的会话重新
+    // 写回四个活动键，表现就是「退出登录被撤销」。
+    final gen = _accountGeneration;
     try {
       final prefs = await SharedPreferences.getInstance();
       // 先加载账号列表：旧红心键能否迁移依赖「活动 userId 是否等于会话
       // userId」的判定（见下），且列表要在任何早期 return 前就位。
       await _loadSavedAccounts();
+      if (gen != _accountGeneration) return;
       final storedUserId = prefs.getString(_userIdKey);
       final restored = LoginSession(
         userId: storedUserId,
@@ -562,12 +589,41 @@ class AuthController extends ChangeNotifier {
         return;
       }
 
+      // 「移除当前账号」的自愈：那条流程是 写「正在移除」标记 → 落盘删条目 →
+      // await 服务端登出 → _clearSession()。中间任何一步之后进程被杀，都会留下
+      // 「活动键还在、账号已被用户删掉」的状态。不认标记的话下面的
+      // _upsertSavedAccount 会把账号写回列表——用户刚删掉的账号自己复活。
+      // 标记是精确信号（而不是「活动 uid 不在列表里就登出」这种猜测）：
+      // 后者会把「列表写入曾失败过」的用户无故踢下线。
+      final removedUid = prefs.getString(_pendingRemovalKey);
+      if (storedUserId != null &&
+          storedUserId.isNotEmpty &&
+          storedUserId == removedUid &&
+          // 必须「列表里也已经没有它」才算移除跑到了最后一步。标记是列表写入
+          // **之前**落的，只有列表也删掉了才说明清理被中断；否则可能是「刚写
+          // 标记就崩了」，甚至是同一个账号后来又被重新登录（那时它在列表里），
+          // 都不该把用户踢下线。
+          savedAccountFor(storedUserId) == null) {
+        debugPrint('[时音][auth] 账号已移除但活动键残留，补完登出清理');
+        // 先把会话摆好再清：_clearSession 靠 session.userId 决定要清哪个
+        // 账号的分键数据，直接清会把它的数据留在盘上。
+        session = restored;
+        _api.setSession(restored);
+        await _clearSession();
+        await prefs.removeIfExists(_pendingRemovalKey);
+        return;
+      }
+
       session = restored;
       _api.setSession(restored);
 
       try {
         final refreshed = await _api.refreshToken();
+        // 刷新期间身份被别的操作接管（退出登录 / 登录别的账号）：绝不能再把
+        // 旧会话写回活动键。
+        if (gen != _accountGeneration) return;
         if (storedUserId != null &&
+            storedUserId.isNotEmpty &&
             refreshed.userId != null &&
             storedUserId != refreshed.userId) {
           // 该条目的凭证已被服务端判给另一个账号：本地活动键作废，同时把
@@ -584,10 +640,11 @@ class AuthController extends ChangeNotifier {
         _api.setSession(refreshed);
         await prefs.setStringIfChanged(_tokenKey, refreshed.token ?? '');
         await prefs.setStringIfChanged(_t1Key, refreshed.t1 ?? '');
-        await prefs.setStringIfChanged(_userIdKey, refreshed.userId ?? '');
+        await _writeUserIdKey(prefs, refreshed.userId);
       } catch (_) {
         // /login/token failed, continue with stored token
       }
+      if (gen != _accountGeneration) return;
 
       playlists = await _loadCachedPlaylists();
       // 旧版本的红心存在全局键（无 user 后缀），只能认定「活动键里的
@@ -611,6 +668,8 @@ class AuthController extends ChangeNotifier {
       // refreshProfile 补全）。userId 为空的会话不会产生空条目。
       final restoredSession = session;
       if (restoredSession != null) {
+        // 落列表也是写：期间若已被登出/登录接管，不能再把旧会话写进列表。
+        if (gen != _accountGeneration) return;
         await _upsertSavedAccount(restoredSession);
       }
       // 缓存数据已就绪，立即通知 UI 显示，API 刷新在后台进行
@@ -646,28 +705,6 @@ class AuthController extends ChangeNotifier {
     return null;
   }
 
-  Future<void> refreshSession() async {
-    if (session == null) return;
-    final prefs = await SharedPreferences.getInstance();
-    final storedUserId = prefs.getString(_userIdKey);
-    try {
-      final refreshed = await _api.refreshToken();
-      if (storedUserId != null &&
-          refreshed.userId != null &&
-          storedUserId != refreshed.userId) {
-        await _clearSession();
-        return;
-      }
-      session = refreshed;
-      _api.setSession(refreshed);
-      await prefs.setStringIfChanged(_tokenKey, refreshed.token ?? '');
-      await prefs.setStringIfChanged(_t1Key, refreshed.t1 ?? '');
-      await prefs.setStringIfChanged(_userIdKey, refreshed.userId ?? '');
-    } catch (_) {
-      // Refresh failed, continue with existing session
-    }
-  }
-
   Future<void> sendCode(String mobile) async {
     await _run(() => _api.sendLoginCode(mobile));
   }
@@ -689,6 +726,9 @@ class AuthController extends ChangeNotifier {
       // 新账号刷新完成，且旧账号在途的刷新会写进新账号的缓存。
       _accountGeneration++;
       _resetAccountMemory();
+      // 单槽首页缓存属于上一个账号，立刻作废（理由见 _dropHomeCache）。
+      await _dropHomeCache();
+      await _clearPendingRemoval();
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.setStringIfChanged(_tokenKey, session.token ?? '');
@@ -696,7 +736,7 @@ class AuthController extends ChangeNotifier {
       // session.sessionId 可能为 null（扫码登录），但 ApiClient 内部
       // 已从登录响应 header 保存了后端的 session key，这里也持久化一份。
       await prefs.setStringIfChanged(_sessionIdKey, _api.clientSessionId ?? '');
-      await prefs.setStringIfChanged(_userIdKey, session.userId ?? '');
+      await _writeUserIdKey(prefs, session.userId);
 
       // 扫码登录返回的 QrLoginStatusResponse 只有 token，缺少 t1。
       // 后续 /user/detail 等接口需要 t1 header 鉴权，否则会失败导致
@@ -722,7 +762,7 @@ class AuthController extends ChangeNotifier {
               _sessionIdKey,
               _api.clientSessionId ?? '',
             );
-            await prefs.setStringIfChanged(_userIdKey, session.userId ?? '');
+            await _writeUserIdKey(prefs, session.userId);
           }
         } catch (_) {
           // 刷新失败，继续用原 token
@@ -791,13 +831,31 @@ class AuthController extends ChangeNotifier {
       await prefs.setStringIfChanged(_t1Key, nextSession.t1 ?? '');
       // nextSession.sessionId 可能为 null，用 ApiClient 实际持有的 session key
       await prefs.setStringIfChanged(_sessionIdKey, _api.clientSessionId ?? '');
-      await prefs.setStringIfChanged(_userIdKey, nextSession.userId ?? '');
+      await _writeUserIdKey(prefs, nextSession.userId);
+      // 单槽首页缓存属于上一个账号，立刻作废（理由见 _dropHomeCache）。
+      await _dropHomeCache();
+      await _clearPendingRemoval();
 
       await _upsertSavedAccount(nextSession);
       await refreshProfile(silent: true);
       _vipBackgroundTask.schedule(session);
     });
     return result;
+  }
+
+  /// 写「当前账号 id」活动键：**空值一律删键，绝不写空串**。
+  ///
+  /// 四个活动键（token/t1/sessionId/userId）的既有不变式是「要么有值、要么键
+  /// 不存在」（见 [_rollbackSwitch] 的 writeOrRemove）。写空串会造出第三种状态：
+  /// [restore] 用 `storedUserId != null` 判断「本机是否存有身份」，空串会被当成
+  /// 有值，与刷新回来的真实 userId 不等 → 被判成「凭证换人」→ 冷启动直接登出，
+  /// 并把该账号从保存列表里删掉。扫码登录（会话 userId 可能为空）正好踩中。
+  Future<void> _writeUserIdKey(SharedPreferences prefs, String? userId) async {
+    if (userId == null || userId.isEmpty) {
+      await prefs.removeIfExists(_userIdKey);
+    } else {
+      await prefs.setStringIfChanged(_userIdKey, userId);
+    }
   }
 
   /// 刷新当前账号资料（含歌单与红心）。
@@ -856,11 +914,17 @@ class AuthController extends ChangeNotifier {
       await _upsertSavedAccount(current, profile: profile);
     }, silent: silent);
     // 暴露在途任务：切换账号必须先把它排空，否则它的响应会在切号后落地。
-    _inflightProfileRefresh = task;
-    task.whenComplete(() {
-      if (identical(_inflightProfileRefresh, task)) {
-        _inflightProfileRefresh = null;
-      }
+    //
+    // 集合里放的是**带超时**的派生 future：真正的请求若永不完成（平台/网络
+    // 挂死），原 future 会永久留在集合里，之后每次切号都白等满 3s 超时。
+    // 派生 future 超时即完成 → whenComplete 把它摘掉，集合不会累积。
+    final tracked = task.timeout(
+      const Duration(seconds: 15),
+      onTimeout: () {},
+    );
+    _inflightProfileRefreshes.add(tracked);
+    tracked.whenComplete(() {
+      _inflightProfileRefreshes.remove(tracked);
     }).ignore();
     return task;
   }
@@ -889,9 +953,21 @@ class AuthController extends ChangeNotifier {
   /// 提示用户，例如目标账号登录态失效需要重新登录）。
   Future<bool> switchAccount(String userId) async {
     var switched = false;
-    await _enqueueAuthOp(() async {
-      switched = await _switchAccountLocked(userId);
-    });
+    try {
+      await _enqueueAuthOp(() async {
+        switched = await _switchAccountLocked(userId);
+      });
+    } catch (error) {
+      // 兜底：切换内部已把已知失败转成 false，这里只拦「回滚自身也失败」
+      // 这类逃逸异常（prefs 写盘异常）。绝不能让它冒到 UI——面板的
+      // `await switchAccount()` 没有 try/catch，一冒就变成「点了没反应」，
+      // 连失败 toast 都不会弹。
+      debugPrint('[时音][auth] 切号异常（已按失败处理）: $error');
+      if (errorMessage == null || errorMessage!.isEmpty) {
+        errorMessage = _errorText(error);
+      }
+      return false;
+    }
     return switched;
   }
 
@@ -901,7 +977,14 @@ class AuthController extends ChangeNotifier {
     // 顺手清掉上一次失败留下的文案：面板用 `errorMessage ?? '切换失败'` 提示，
     // 留着旧错误会把「静默拒绝」显示成一次失败。
     errorMessage = null;
-    if (isLoading || isRestoring) return false;
+    if (isRestoring) {
+      // 恢复登录态期间不接受切号（此时 session/列表都可能只读了一半）。
+      // 必须给一句可读提示：面板对 false 不再弹通用「切换失败」，否则用户
+      // 点了账号什么反馈都没有（冷启动慢网时这个窗口能持续几秒）。
+      errorMessage = '正在恢复登录状态，请稍候';
+      return false;
+    }
+    if (isLoading) return false;
     if (session?.userId == targetUserId) return false;
     final target = savedAccountFor(targetUserId);
     if (target == null) return false;
@@ -917,6 +1000,11 @@ class AuthController extends ChangeNotifier {
     final prevPlaylists = playlists;
     final prevLiked = Set<String>.of(_likedHashes);
     final prevFileIds = Map<String, int>.of(_hashToFileId);
+    // 保存列表也要快照：第 7 步 `_upsertSavedAccount(adopted)` 会把目标账号
+    // 置顶并把 lastUsedAt 单调抬高再落盘。那之后若失败回滚，会话回到了原账号，
+    // 列表却把「切换失败的目标账号」标成最近使用——面板顺序、快速登录顺序
+    // 全跟着错。
+    final prevSavedAccounts = List<SavedAccount>.of(savedAccounts);
     final prefs = await SharedPreferences.getInstance();
     final prevToken = prefs.getString(_tokenKey);
     final prevT1 = prefs.getString(_t1Key);
@@ -939,6 +1027,7 @@ class AuthController extends ChangeNotifier {
       playlists: prevPlaylists,
       liked: prevLiked,
       fileIds: prevFileIds,
+      accounts: prevSavedAccounts,
     );
 
     // 1) 占领代次：让所有在途的旧账号异步任务（refreshProfile、收藏写）
@@ -949,10 +1038,21 @@ class AuthController extends ChangeNotifier {
     try {
       // 2) 排空在途的资料刷新。它持有旧账号的响应，若与下面的新账号装载
       //    并发，两者会互相覆盖（旧资料写进新账号缓存/保存条目）。
-      final inflight = _inflightProfileRefresh;
-      if (inflight != null) {
+      //
+      //    必须带超时：刷新链路是 /user/detail → /user/vip/detail → 歌单 →
+      //    红心四次串行请求，弱网下任意一环卡住都会让这里无限期等下去，而
+      //    切号全程 isLoading=true（面板 PopScope 拦住返回、关闭按钮禁用），
+      //    用户只能杀进程。超时后照样往下走——被放弃的那条有代次守卫，
+      //    不会写入任何东西。
+      final inflight = List<Future<void>>.of(_inflightProfileRefreshes);
+      if (inflight.isNotEmpty) {
         try {
-          await inflight;
+          await Future.wait<void>(
+            inflight.map((task) => task.catchError((Object _) {})),
+          ).timeout(
+            const Duration(seconds: 3),
+            onTimeout: () => const <void>[],
+          );
         } catch (_) {}
       }
       // 期间若有别的身份操作（登录/登出）抢走了代次，放弃切换且**不回滚**：
@@ -1054,6 +1154,12 @@ class AuthController extends ChangeNotifier {
       await prefs.setStringIfChanged(_t1Key, adopted.t1 ?? '');
       await prefs.setStringIfChanged(_sessionIdKey, adopted.sessionId ?? '');
       await prefs.setStringIfChanged(_userIdKey, targetUserId);
+      // 身份已确定切到目标账号：立刻作废单槽首页缓存（个性化内容，不按 uid
+      // 分键）。必须在下面第一次 notify（第 7 步）**之前**完成，否则首页可能
+      // 先把上一个账号的缓存读出来上屏；也不能只交给 HomePage 的监听——桌面
+      // 骨架里首页可能已被 LRU 淘汰，监听根本不在。
+      await _dropHomeCache();
+      await _clearPendingRemoval();
       if (myGen != _accountGeneration) return false;
 
       // 离线且条目里连 token 都没有：这个会话发不出任何请求，等于没切。
@@ -1102,7 +1208,14 @@ class AuthController extends ChangeNotifier {
       // A、界面是 B」的半切换状态。但若代次已被别的身份操作抢走，就不能
       // 回滚——那会把对方刚写好的会话改回旧账号。
       if (myGen != _accountGeneration) return false;
-      await rollback();
+      // 回滚自身也可能失败（prefs 写盘异常）：那时必须保住「失败」这个结论，
+      // 不能让异常把原始错误顶掉、更不能不设 errorMessage（UI 会显示无信息
+      // 量的「切换失败」，也失去「登录态失效」这类可操作提示）。
+      try {
+        await rollback();
+      } catch (rollbackError) {
+        debugPrint('[时音][auth] 切号回滚失败（保留失败结论）: $rollbackError');
+      }
       errorMessage = _errorText(error);
       return false;
     } finally {
@@ -1132,6 +1245,7 @@ class AuthController extends ChangeNotifier {
     List<PlaylistSummary> playlists = const [],
     Set<String>? liked,
     Map<String, int>? fileIds,
+    List<SavedAccount>? accounts,
   }) async {
     final restoredSession = (sessionId != null && sessionId.isNotEmpty)
         ? LoginSession(
@@ -1158,6 +1272,12 @@ class AuthController extends ChangeNotifier {
         ..clear()
         ..addAll(fileIds);
     }
+    // 保存列表还原：第 7 步的 upsert 已经把「切换失败的目标账号」置顶并抬高
+    // lastUsedAt（还落了盘）。不还原的话面板/快速登录会把失败的那次当成
+    // 「最近使用」，用户下次点它大概率还是失败。
+    if (accounts != null) {
+      savedAccounts = List<SavedAccount>.of(accounts);
+    }
     final prefs = await SharedPreferences.getInstance();
     // 空值一律「删除键」而不是写空串：登出后四键不存在是本仓库的既有不变式
     // （`restore()` 与用例都依赖它），写 '' 会让「四键仍在但都为空」成为
@@ -1174,6 +1294,26 @@ class AuthController extends ChangeNotifier {
     await writeOrRemove(_t1Key, t1);
     await writeOrRemove(_sessionIdKey, sessionId);
     await writeOrRemove(_userIdKey, userId);
+    // 还原后的列表同样要落盘：不写的话内存与磁盘分叉（磁盘里仍是 upsert 后
+    // 的顺序/凭据），下次冷启动又把失败的那次当「最近使用」。
+    if (accounts != null) {
+      await _persistSavedAccounts();
+    }
+    // 代次再 +1：把「回滚」本身当成一次身份改写。
+    //
+    // 一是让第 4 步到第 5 步那段窗口里发起的、以**新账号凭证**拿到的响应
+    // （首页 SWR、歌词等）在落地时被判为过期；二是让 UI 的
+    // [identityRevision] 变化，从而重新同步到原账号——否则界面会停在
+    // 「数据属于新账号、身份已退回原账号」的混合态（见 identityRevision 注释）。
+    _accountGeneration++;
+    // 那段窗口里可能已有以新账号身份拉到的首页数据落进单槽缓存，回滚后
+    // 必须作废，否则原账号下次冷启动读到的是新账号的个性化推荐。
+    await _dropHomeCache();
+    // 自动领取的调度也必须还给原账号：切号步骤 2.5 在 12s 超时路径上调过
+    // invalidateInflightClaim()（把身份快照清成 null），不补一次 schedule，
+    // 原账号当天的自动领取就静默漏了（要等下次网络恢复/重启才补）。
+    // schedule 自带当日去重与「已在领取」早退，重复调用无副作用。
+    _vipBackgroundTask.schedule(restoredSession);
   }
 
   /// 从本机移除已保存账号（串行）。
@@ -1190,11 +1330,19 @@ class AuthController extends ChangeNotifier {
         if (uid.isEmpty) return;
         // 早期并发（恢复还没读完列表）时先补读，否则过滤后会把整份列表写成空。
         if (!_savedAccountsLoaded) await _loadSavedAccounts();
+        final isCurrent = session?.userId == uid;
+        if (isCurrent) {
+          // 先落「正在移除」标记、再改列表：这两步之间被杀掉也不会让账号
+          // 复活（[restore] 认这个标记并补完清理）。顺序反了就会留下
+          // 「条目没了、活动键还在」的窗口，而那时没有任何信号能区分
+          // 「用户删的」和「列表写失败」。
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setStringIfChanged(_pendingRemovalKey, uid);
+        }
         savedAccounts = savedAccounts
             .where((account) => account.userId != uid)
             .toList();
         await _persistSavedAccounts();
-        final isCurrent = session?.userId == uid;
         if (!isCurrent) {
           // 非当前账号：数据按 uid 构键清除，绝不依赖「当前 session」。
           await _clearUserData(uid);
@@ -1207,6 +1355,11 @@ class AuthController extends ChangeNotifier {
           debugPrint('[时音][auth] 移除当前账号时服务端登出失败: $error');
         }
         await _clearSession();
+        // 清理完成才摘标记：中途失败/被杀时标记仍在，下次 restore 会补完。
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.removeIfExists(_pendingRemovalKey);
+        } catch (_) {}
       });
     });
   }
@@ -1228,12 +1381,20 @@ class AuthController extends ChangeNotifier {
         }
         final uid = session?.userId;
         if (uid != null && uid.isNotEmpty) {
+          // 与 removeAccount 同源：先落标记再改列表，避免「列表已删、活动键
+          // 还在」的窗口里进程被杀 → 下次 restore 把账号写回来。
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setStringIfChanged(_pendingRemovalKey, uid);
           savedAccounts = savedAccounts
               .where((account) => account.userId != uid)
               .toList();
           await _persistSavedAccounts();
         }
         await _clearSession();
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.removeIfExists(_pendingRemovalKey);
+        } catch (_) {}
       });
     });
   }
@@ -1413,8 +1574,16 @@ class AuthController extends ChangeNotifier {
   }
 
   Future<List<PlaylistSummary>> _loadUserPlaylistsWithCache([String? uid]) async {
-    final prefs = await SharedPreferences.getInstance();
+    final owner = uid ?? session?.userId;
     final fetched = await _api.userPlaylists(pageSize: 100);
+
+    // 身份不明（未登录 / 空 userId 的匿名会话）不碰任何分键缓存：键会退化成
+    // `_default` 共享桶，而 [_clearUserData] 又拒绝清理空 uid → 脏桶永久留在
+    // 盘上（与 [_persistLikedHashes] 的空 uid 守卫同一策略）。
+    if (owner == null || owner.isEmpty) {
+      return fetched;
+    }
+    final prefs = await SharedPreferences.getInstance();
 
     if (fetched.isNotEmpty) {
       await prefs.setIntIfChanged(_playlistEmptyCountKeyFor(uid), 0);
@@ -1437,6 +1606,12 @@ class AuthController extends ChangeNotifier {
   }
 
   Future<List<PlaylistSummary>> _loadCachedPlaylists([String? uid]) async {
+    // 身份不明时不读分键缓存：键会退化成 `_default` 共享桶，里面的数据不
+    // 属于任何能认定的账号（见 [_loadUserPlaylistsWithCache] 的同款守卫）。
+    final owner = uid ?? session?.userId;
+    if (owner == null || owner.isEmpty) {
+      return const [];
+    }
     // 优先读 CacheService（统一管理），回退旧 key（兼容旧版本）
     final cached = await _cacheService.read<List<PlaylistSummary>>(
       _playlistCacheKeyV2For(uid),
@@ -1475,6 +1650,12 @@ class AuthController extends ChangeNotifier {
     List<PlaylistSummary> playlists, [
     String? uid,
   ]) async {
+    // 身份不明时不写：见 [_loadCachedPlaylists] 的同款守卫（`_default` 桶
+    // 写进去就再也清不掉——_clearUserData 拒清空 uid）。
+    final owner = uid ?? session?.userId;
+    if (owner == null || owner.isEmpty) {
+      return;
+    }
     // 双写：CacheService（统一管理）+ 旧 key（兼容）
     await _cacheService.write(_playlistCacheKeyV2For(uid), {
       'playlists': playlists.map((p) => p.toCache()).toList(),
@@ -1537,10 +1718,25 @@ class AuthController extends ChangeNotifier {
       savedAccounts = const [];
       return;
     }
+    // 损坏的两条出口（非法 JSON / 顶层不是 List）必须走同一段备份逻辑：
+    // 只在 catch 里备份会漏掉「能解析但不是数组」的历史格式。
+    Future<void> quarantine(Object error) async {
+      // 列表损坏按空处理，不阻断启动。但**必须先把原文备份到旁路键**：
+      // `_savedAccountsLoaded` 在上面已经置 true，之后任何一次
+      // [_upsertSavedAccount]（登录/切号/恢复都会调）都会把「只剩当前账号」
+      // 写回主键——用户本机的其它账号就此永久消失，且没有任何现场可查。
+      // 备份后至少还能人工/后续版本恢复，并留一条日志说明发生过什么。
+      savedAccounts = const [];
+      debugPrint('[时音][auth] 保存账号列表损坏，已按空处理并备份: $error');
+      try {
+        await prefs.setString('${_savedAccountsKey}_corrupt', raw);
+      } catch (_) {}
+    }
+
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! List) {
-        savedAccounts = const [];
+        await quarantine(FormatException('顶层不是数组：${decoded.runtimeType}'));
         return;
       }
       final byUid = <String, SavedAccount>{};
@@ -1554,9 +1750,8 @@ class AuthController extends ChangeNotifier {
       }
       savedAccounts = byUid.values.toList()
         ..sort((a, b) => b.lastUsedAt.compareTo(a.lastUsedAt));
-    } catch (_) {
-      // 列表损坏按空处理，不阻断启动（登录后会重新写入）
-      savedAccounts = const [];
+    } catch (error) {
+      await quarantine(error);
     }
   }
 
@@ -1647,6 +1842,39 @@ class AuthController extends ChangeNotifier {
     await _cacheService.remove('cache_user_playlists_$suffix');
   }
 
+  /// 删掉单槽的首页缓存（`CacheService.homeCacheKey`）。
+  ///
+  /// 首页四个板块里三个是个性化内容，而这份缓存**不按 uid 分键**（理由见
+  /// [CacheService.homeCacheKey]）。因此「身份一变就先删」是唯一不变式，且必须
+  /// 在**控制器**这里做，不能只靠 HomePage 的 auth 监听：
+  /// - 桌面骨架把首页放在 LazyIndexedStack 里（最多保 3 个分区），用户从设置页
+  ///   切号时首页可能已被淘汰、监听已摘除——只靠监听就没人删这份缓存，下次进
+  ///   首页会把上一个账号的推荐当成新账号的数据读上屏；
+  /// - 切号回滚时客户端已经用新账号凭证跑过请求，落盘的那份可能属于新账号。
+  ///
+  /// HomePage 那边的删除保留作兜底（两处都删是幂等的）。
+  Future<void> _dropHomeCache() async {
+    try {
+      await _cacheService.remove(CacheService.homeCacheKey);
+    } catch (error) {
+      debugPrint('[时音][auth] 清理首页缓存失败: $error');
+    }
+  }
+
+  /// 清掉「正在移除账号」标记（登录/切号成功后调用）。
+  ///
+  /// 标记本身有「列表里必须已无该 uid」这道条件兜底，残留不会误踢人；但留着
+  /// 会让每次冷启动都多做一次判断，且在「列表被损坏清理成空」的极端组合下
+  /// 可能把活动会话当成「已移除」。成功用上这个账号就说明它没被移除。
+  Future<void> _clearPendingRemoval() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.removeIfExists(_pendingRemovalKey);
+    } catch (error) {
+      debugPrint('[时音][auth] 清理移除标记失败: $error');
+    }
+  }
+
   Future<void> _clearSession() async {
     final prefs = await SharedPreferences.getInstance();
     // 先捕获 uid 与按用户键：session 置空后 getter 全部退到 'default'，
@@ -1684,6 +1912,11 @@ class AuthController extends ChangeNotifier {
     // 本账号的 CacheService 用户级缓存与分键数据（其他已保存账号的离线
     // 数据必须留着，否则切回去只剩空列表）。
     await _clearUserData(uid);
+    // 首页缓存是单槽且属于**当前活动账号**：登出/移除当前账号时一并清掉。
+    // 放在这里（而不是 _clearUserData）是因为 _clearUserData 也会被
+    // 「移除别的账号」调用，那时代码清掉的是当前账号的缓存——白丢一次
+    // 离线首页。
+    await _dropHomeCache();
     notifyListeners();
   }
 
@@ -1725,8 +1958,24 @@ class AuthController extends ChangeNotifier {
     return error.toString();
   }
 
+  /// 已 dispose：拦掉所有迟到的通知。
+  ///
+  /// 本控制器的异步任务会跨多个 await（切号、静默刷新、VIP 领取回调），
+  /// 而 [dispose] 不会等它们收尾。ChangeNotifier.notifyListeners 在 dispose
+  /// 之后调用会命中 Flutter 的 `debugAssertNotDisposed` 断言（debug/profile
+  /// 直接抛 FlutterError，还会把 finally 里原本要抛的错误顶掉）。热重启、
+  /// 未来多窗口/测试里最容易踩到。
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
   @override
   void dispose() {
+    _disposed = true;
     _networkRestoredSub?.cancel();
     // 摘除 VIP 后台任务的成功回调：VipBackgroundTask 由 PlayerController
     // 长期持有，不摘除的话本控制器销毁后领取成功仍会调 refreshProfile →

@@ -342,12 +342,40 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
   /// 收藏/登录态变化（含收藏失败回滚）→ 刷新通知卡片红心图标。
   /// AuthController 通知频率低，无需按值去重。
   void _refreshNotificationButtons() {
+    // 切号在途（isLoading）时跳过重广播：一次切号会连发 4~5 次 auth 通知，
+    // 中段 `_resetAccountMemory()` 把 playlists 清空 → likedPlaylist 为 null
+    // → canToggleLike 变 false → 通知栏红心按钮被整个摘掉，等资料刷新完成
+    // 再出现，用户看到的是「红心闪一下」。最后一次通知（isLoading=false）
+    // 会带着最终状态重广播，不会漏。
+    if (_auth.isLoading) return;
     final song = _player.currentSong;
     debugPrint('[SYNOTIF] 收到 AuthController 变化，重广播播放状态：'
         'isLoggedIn=${_auth.isLoggedIn} hasSong=${song != null} '
         'canLike=${_auth.isLoggedIn && song != null} '
         'isLiked=${song != null && _auth.isLiked(song)}');
     widget.audioHandler.refreshPlaybackControls();
+  }
+
+  /// 上一帧看到的账号身份：只有它变值才算「换了个人」。
+  String? _lastAccountUid;
+
+  /// 账号身份变化（切号 / 登出 / 新登录）→ 让播放器退出上一个账号的私人 FM
+  /// 会话（见 [PlayerController.resetPersonalFmForAccountSwitch]）。
+  ///
+  /// 为什么接线在 main 而不是 AuthController：AuthController 不该认识播放器
+  /// （它只管身份），而这里是唯一同时握着 `_auth` 与 `_player` 的地方；且切号
+  /// 入口有三个（账号面板、设置页、登录页加号快速登录），统一走同一条通知，
+  /// 不会漏。
+  ///
+  /// 必须在 HomePage 的 auth 监听之前注册（本文件 initState 里先于任何
+  /// build），否则首页「猜你喜欢」的预览重取会先读到 `isPersonalFmActive=true`
+  /// 而直接放弃，卡片停在旧账号那首歌上。
+  void _handleAuthIdentityChanged() {
+    final uid = _auth.currentUserId;
+    if (uid == _lastAccountUid) return;
+    _lastAccountUid = uid;
+    debugPrint('[时音][auth] 账号身份变化 → 退出私人 FM 会话：uid=$uid');
+    _player.resetPersonalFmForAccountSwitch();
   }
 
   /// 播放器状态变化 → 桌面歌词翻转、切歌或播放模式变化时刷新通知卡片按钮图标。
@@ -460,6 +488,10 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
     _lastNotifiedSongHash = _player.currentSong?.hash;
     _lastNotifiedPlaybackMode = _player.playbackMode;
     _auth.addListener(_refreshNotificationButtons);
+    // 身份变化（切号/登出）→ 退出上一个账号的私人 FM 会话。注册顺序在
+    // HomePage 的监听之前：首页的预览重取依赖 `isPersonalFmActive` 已为 false。
+    _lastAccountUid = _auth.currentUserId;
+    _auth.addListener(_handleAuthIdentityChanged);
     _player.addListener(_onPlayerChangedForNotificationButtons);
     NotificationButtonSlots.current.addListener(_onNotificationSlotsChanged);
     // 读回上次的槽位配置：与通知按钮的冷启动恢复同在首播之前完成即可；
@@ -603,6 +635,7 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
     // 摘除 DeepLink 原生回调：销毁后到达的链接直接丢弃。
     _deepLink?.dispose();
     _auth.removeListener(_refreshNotificationButtons);
+    _auth.removeListener(_handleAuthIdentityChanged);
     _player.removeListener(_onPlayerChangedForNotificationButtons);
     NotificationButtonSlots.current.removeListener(
       _onNotificationSlotsChanged,

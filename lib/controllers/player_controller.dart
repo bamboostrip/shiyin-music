@@ -621,6 +621,39 @@ class PlayerController extends _PlayerControllerBase
   /// 私人 FM 推荐拉取中（首播/续批都算）。
   bool get isLoadingPersonalFm => _isLoadingPersonalFm;
 
+  /// 账号切换后退出私人 FM 会话（**只退化会话，不打断正在播的歌**）。
+  ///
+  /// 私人 FM 是「按某个人口味」生成的：会话若在切号后继续活着，
+  /// 1. 队列播到末尾时 [_loadNextPersonalFmBatch] 会拿**新账号的 token** 续拉
+  ///    一批推荐并追加进**旧账号的队列**——前几首是 A 的口味、后面突然变成 B，
+  ///    而 `previous()` 还能退回 A 的歌；
+  /// 2. 首页「猜你喜欢」卡片优先展示 `isPersonalFmActive ? currentSong : 预览`，
+  ///    于是切到 B 之后卡片上仍是 A 正在播的那首、并显示「私人 FM 播放中」，
+  ///    点按还会 `togglePlay()` 继续 A 的会话。
+  ///
+  /// 队列 / currentIndex / 播放状态一律不动：切号不该把正在听的歌掐掉，
+  /// 只是把它降级成普通队列（与 `playSong` 换队列时退出会话的语义一致，
+  /// 见 player_controller.playback.dart 的 preservePersonalFmSession 分支）。
+  void resetPersonalFmForAccountSwitch() {
+    // 作废在途批次：响应回来时 serial 对不上，不会把新账号的推荐追加进旧队列。
+    _personalFmRequestSerial++;
+    final wasActive = _isPersonalFmActive;
+    final wasLoading = _isLoadingPersonalFm;
+    _isPersonalFmActive = false;
+    _isLoadingPersonalFm = false;
+    // 旧账号登记的「起播意图」必须作废：`_pendingPlaybackIntent` 若残留且等于
+    // 当前意图代次，打断结束/断连恢复会把「本来就要播」判成真，切号后凭空
+    // 自动恢复播放。completed 标记同理（属于旧会话的自然播完事件）。
+    _playbackIntentSerial++;
+    _pendingPlaybackIntent = null;
+    _completedSongHash = null;
+    // 注意：**不清** _isPersonalFmQueue —— 队列还是那批 FM 歌，音源解析仍要
+    // hash-only，否则保留下来的队列换音质/重试会解析失败。
+    if (wasActive || wasLoading) {
+      notifyListeners();
+    }
+  }
+
   @override
   void dispose() {
     _disposed = true;
@@ -844,6 +877,15 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   bool _isPersonalFmActive = false;
   bool _isLoadingPersonalFm = false;
   int _personalFmRequestSerial = 0;
+  /// 当前队列是否是「私人 FM 推荐批次」（与 [_isPersonalFmActive] 解耦）。
+  ///
+  /// FM 歌只带 hash，`Song.fromPersonalFm` 填的 album_id/album_audio_id 在
+  /// 服务端查不到音源，所以解析播放地址必须走 `hashOnly`。切号时
+  /// [resetPersonalFmForAccountSwitch] 会退出会话但**保留队列**（不打断正在
+  /// 播的歌）——此时会话标记已是 false，若仍用 [_isPersonalFmActive] 决定
+  /// hashOnly，这批歌换音质/重试/下一首就会解析失败。队列来源标记因此独立：
+  /// 换队列时清、新 FM 会话开始时置。
+  bool _isPersonalFmQueue = false;
   // 完成处理锁绑定的歌曲 hash：不同歌的完成互不吞（旧歌处理中，新歌
   // 又播完时放行新歌，旧流程靠 playSong 的 hash 自弃收敛）
   String? _handlingCompletedHash;

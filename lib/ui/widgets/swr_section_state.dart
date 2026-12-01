@@ -52,6 +52,18 @@ abstract class SwrSectionState<W extends StatefulWidget, T> extends State<W> {
   /// 等就绪后由页面调 [loadIfNeverLoaded]）。默认 true。
   bool get readyToFetch => true;
 
+  /// 数据归属令牌：任何「随身份变化」的标识（如当前账号 id）。
+  ///
+  /// 装载开始与落地时各取一次，不一致即丢弃本次结果。它专门堵一条本类刻意
+  /// 保留的路径：[_startNetworkLoad] 允许 dispose 后仍让在途响应落地（为了
+  /// 预热内存/磁盘缓存）。桌面骨架把首页放进 LazyIndexedStack 淘汰后，旧实例
+  /// 的响应可能在**换了账号之后**才回来——那时 widget 树已经属于新账号，
+  /// 写进静态缓存/磁盘就等于把上一个账号的数据标成新账号的（子类的 setter
+  /// 按写入时的身份打标），控制器那边的「换人就删缓存」也被绕过。
+  ///
+  /// 默认 null（无身份概念的内容区块，如排行榜/电台）。
+  Object? get dataOwnerToken => null;
+
   /// 主数据每次落地（内存/磁盘恢复或网络刷新完成）后回调，如推荐页的
   /// 自动播放恢复。可能被多次调用，实现需自带幂等。
   void onDataArrived(T data) {}
@@ -73,6 +85,9 @@ abstract class SwrSectionState<W extends StatefulWidget, T> extends State<W> {
 
   Future<T>? _future;
   int _loadEpoch = 0;
+  /// 刷新所有权序号：换人时旧的刷新收尾不得清掉新刷新的在途标记
+  /// （见 [_silentRefresh] 的 finally 与 [refresh] 的尾部）。
+  int _refreshSerial = 0;
   bool _silentRefreshing = false;
   bool _manualRefreshing = false;
   int _railResetEpoch = 0;
@@ -176,13 +191,18 @@ abstract class SwrSectionState<W extends StatefulWidget, T> extends State<W> {
   /// 冷启动直连网络（磁盘未命中或缓存损坏）。
   void _startNetworkLoad(int epoch) {
     final future = fetchData();
+    // 归属令牌在**发起时**快照：落地时若身份已变（换号/登出），这份数据
+    // 不属于当前账号，绝不能写内存缓存/磁盘（见 [dataOwnerToken]）。
+    final ownerToken = dataOwnerToken;
     _future = future;
     unawaited(_runSidecar(loadSidecar(epoch)));
     // 契约：此处刻意不加 mounted 守卫（仅 epoch 守卫）——dispose 后仍允许
     // 在途请求落地写内存/磁盘缓存（LazyIndexedStack LRU 淘汰重进后秒显）；
     // 因此 onDataArrived 实现方必须自行 mounted 守卫。
     unawaited(future.then((data) {
-      if (epoch == _loadEpoch && hasContent(data)) {
+      if (epoch == _loadEpoch &&
+          dataOwnerToken == ownerToken &&
+          hasContent(data)) {
         cachedData = data;
         unawaited(_persist(data));
         onDataArrived(data);
@@ -200,6 +220,8 @@ abstract class SwrSectionState<W extends StatefulWidget, T> extends State<W> {
     // 骨架上，成为死胡同（只能等下一次网络事件/登录态变化解锁）。
     if (_future == null && cachedData == null) return;
     final epoch = ++_loadEpoch;
+    final serial = ++_refreshSerial;
+    final ownerToken = dataOwnerToken;
     _silentRefreshing = true;
     // 触发一次重建，让顶部均衡器动画即时出现。
     if (mounted) setState(() {});
@@ -207,7 +229,9 @@ abstract class SwrSectionState<W extends StatefulWidget, T> extends State<W> {
       final sidecarFuture = loadSidecar(epoch);
       final data = await fetchData();
       // 等待期间用户已手动刷新（epoch 变化）：丢弃本响应，避免旧数据倒灌。
+      // 身份也变了（dataOwnerToken 不同）：响应属于上一个账号，同样丢弃。
       if (!mounted || epoch != _loadEpoch) return;
+      if (dataOwnerToken != ownerToken) return;
       if (!hasContent(data)) return;
       cachedData = data;
       unawaited(_persist(data));
@@ -220,7 +244,9 @@ abstract class SwrSectionState<W extends StatefulWidget, T> extends State<W> {
     } catch (_) {
       // 静默刷新失败，保持缓存数据不变
     } finally {
-      _silentRefreshing = false;
+      // 只有「最后发起的那次」才允许清标记：换人会把标记清掉并另起一次刷新，
+      // 旧的这次收尾若也清，第三次刷新就能并发进来（重复请求 + 动画提前收）。
+      if (serial == _refreshSerial) _silentRefreshing = false;
       // 收起顶部均衡器动画（正常路径已有 setState 更新数据，这里兜底早退分支）。
       if (mounted) setState(() {});
     }
@@ -244,6 +270,7 @@ abstract class SwrSectionState<W extends StatefulWidget, T> extends State<W> {
       return;
     }
     final epoch = ++_loadEpoch;
+    final serial = ++_refreshSerial;
     _manualRefreshing = true;
     // 先只翻刷新态重建（轻帧）：顶部均衡器当帧出现。等展开过渡明显
     // 可见后再启动重活，见 [_refreshWarmup]。
@@ -253,7 +280,8 @@ abstract class SwrSectionState<W extends StatefulWidget, T> extends State<W> {
     if (epoch != _loadEpoch) {
       // 预热期间代数被并发刷新（网络恢复触发的静默刷新等）抢占：本次
       // 手动刷新作废，收起均衡器退出。
-      setState(() => _manualRefreshing = false);
+      if (serial == _refreshSerial) _manualRefreshing = false;
+      setState(() {});
       return;
     }
     // 横轨回到最左侧：页面用 railResetEpoch 做 ValueKey 重建横轨。
@@ -261,13 +289,18 @@ abstract class SwrSectionState<W extends StatefulWidget, T> extends State<W> {
     onManualRefreshStart();
     final sidecarFuture = loadSidecar(epoch);
     final future = fetchData();
+    final ownerToken = dataOwnerToken;
     _future = future;
     setState(() {});
     try {
       final data = await future;
       // 与 _silentRefresh 对齐：手动刷新拿到的新数据同样落地内存/磁盘缓存，
       // 否则刷新后离线重启会退回刷新前的旧缓存（旧版 _loadRanks 语义）。
-      if (mounted && epoch == _loadEpoch && hasContent(data)) {
+      // 身份在刷新期间变了（切号）：这份数据属于上一个账号，不落地。
+      if (mounted &&
+          epoch == _loadEpoch &&
+          dataOwnerToken == ownerToken &&
+          hasContent(data)) {
         cachedData = data;
         unawaited(_persist(data));
         onDataArrived(data);
@@ -275,7 +308,9 @@ abstract class SwrSectionState<W extends StatefulWidget, T> extends State<W> {
     } catch (_) {}
     await _runSidecar(sidecarFuture);
     if (!mounted) return;
-    setState(() => _manualRefreshing = false);
+    // 同 _silentRefresh 的 finally：只让最后发起的那次收掉均衡器标记。
+    if (serial == _refreshSerial) _manualRefreshing = false;
+    setState(() {});
   }
 
   /// 就绪后补跑一次网络加载（如推荐页 auth 恢复完成时）；已有数据则忽略。
@@ -283,6 +318,72 @@ abstract class SwrSectionState<W extends StatefulWidget, T> extends State<W> {
   void loadIfNeverLoaded() {
     if (!mounted || _future != null) return;
     _startNetworkLoad(++_loadEpoch);
+  }
+
+  /// 在保持当前数据上屏的前提下补一次静默校验（不播均衡器、不动横轨）。
+  ///
+  /// 给「身份刚刚落定、但屏幕上那份数据本来就属于这个账号」的场景用：此时
+  /// 不该整块重载（会白闪骨架），可冷启动期间发起的那次静默刷新因为
+  /// [dataOwnerToken] 变化被丢弃了，需要补一次真正带新身份的校验。
+  @protected
+  Future<void> revalidateSilently() => _silentRefresh();
+
+  /// 身份（账号）变更后的**同步**作废：自增代数、清在途标记、丢内存缓存、
+  /// 横轨回最左、界面回骨架屏。
+  ///
+  /// 必须与随后的磁盘删除/重新装载拆开，且**先于任何 await 调用**：
+  /// 换人时子类要先 `await cache.remove(...)` 删掉单槽缓存，这个 await 期间
+  /// 上一身份的响应仍在路上——只要代数还没自增，它就能通过 `epoch == _loadEpoch`
+  /// 的校验，把旧账号的数据写进内存缓存（setter 会按**写入时**的身份打标签，
+  /// 于是旧数据被标成新账号的）并重新落盘，删除等于白做。
+  ///
+  /// 注意这里可能在 build 期间被调用（auth 的 notify 来自异步续体，正常不会，
+  /// 但防御一次），所以 setState 前判 mounted。
+  @protected
+  void invalidateForIdentityChange() {
+    _loadEpoch++;
+    // 两个在途标记一起清：留着 [_silentRefreshing] 会让随后的装载里的静默
+    // 刷新被重入闸挡掉（数据永远停在磁盘缓存上、不再校验）；留着
+    // [_manualRefreshing] 会让切号后的第一次手动刷新被静默忽略。
+    _silentRefreshing = false;
+    _manualRefreshing = false;
+    // 内存缓存属于上一个身份：子类 setter 按当前身份键控，写 null 即丢弃。
+    cachedData = null;
+    // 横轨换 Key 回最左：新账号的歌单/卡片不该沿用上一个账号的滚动位置。
+    _railResetEpoch++;
+    if (!mounted) return;
+    setState(() {
+      // 回骨架屏：旧数据一行都不许留在新账号的界面上。
+      _future = null;
+    });
+  }
+
+  /// 身份（账号）变更后的整块重载：作废在途响应、丢弃上一身份的数据，再从
+  /// 磁盘缓存 / 网络重新装载。
+  ///
+  /// 与 [refresh] 的分工必须分清：
+  /// - [refresh] 是用户手动刷新——旧数据留在屏幕上、播均衡器动画、横轨回最左；
+  /// - 本方法服务于「换了个人用这台机器」，旧账号的每日推荐/推荐歌单继续挂在
+  ///   屏幕上就是串号，所以**先清空再取**，宁可回骨架屏。
+  ///
+  /// 也不能用 [loadIfNeverLoaded] 代替：它只在「从没加载过」时生效，而切号时
+  /// `_future` 早已有值（上一账号的数据），调用它等于什么都没做——这正是
+  /// 「切号后首页不刷新」的成因。
+  ///
+  /// [skipDisk]：磁盘上那份缓存不可信（删除失败/刚被别的身份写过）时置 true，
+  /// 直接走网络，绝不 adopt。共用单槽缓存的子类（如首页，见
+  /// `CacheService.homeCacheKey`）必须在调用本方法**之前**先删掉那份缓存。
+  @protected
+  Future<void> reloadForIdentityChange({bool skipDisk = false}) async {
+    // 幂等：调用方通常已经同步调过 [invalidateForIdentityChange]（先作废再删
+    // 缓存），这里再调一次只是为了「单独调用本方法」的路径也安全。
+    invalidateForIdentityChange();
+    if (skipDisk) {
+      if (!mounted) return;
+      _startNetworkLoad(++_loadEpoch);
+      return;
+    }
+    await _initFromDiskOrNetwork();
   }
 
   Future<void> _persist(T data) async {

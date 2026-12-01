@@ -13,9 +13,10 @@ import 'toast.dart';
 /// 面板自身负责切换/移除；「添加账号」以 true 关闭面板，由本函数接着 push
 /// 添加账号模式的登录页（登录页在检测到活动 userId 变化后自动 pop 回来）。
 ///
-/// 刻意关掉下滑关闭与遮罩关闭：切号/移除在途时面板被划走，用户既看不到结果
-/// 也没有任何提示（切号其实已经完成），是最难排查的一类「静默成功」。面板
-/// 只允许通过标题栏的关闭按钮或系统返回键（非在途时）退出。
+/// 空闲时点遮罩可关闭（符合底部抽屉的常规预期）；但切号/移除在途时由面板内的
+/// [PopScope] 拦下遮罩点击与系统返回——否则面板被划走，切号其实已完成，用户却
+/// 看不到结果、也没有任何提示，是最难排查的一类「静默成功」。下滑始终不关闭；
+/// 面板也始终可通过标题栏的关闭按钮退出。
 ///
 /// [api] 只用于构造添加账号的 [LoginPage]（登录页需要真实 API 发验证码/拉二维码）。
 Future<void> showAccountSwitcherSheet(
@@ -26,8 +27,12 @@ Future<void> showAccountSwitcherSheet(
   final addAccount = await showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
-    isDismissible: false,
+    // 空闲时允许点遮罩关闭；在途态由面板内 PopScope(canPop:false) 拦下
+    // 这次 pop，保证切号结果/提示不会被「静默」吞掉。
+    isDismissible: true,
+    // 下滑仍不关闭：列表滚动手势更稳，且同样受在途保护。
     enableDrag: false,
+    barrierLabel: '关闭切换账号面板',
     backgroundColor: Theme.of(context).colorScheme.surface,
     builder: (_) => AccountSwitcherSheet(auth: auth),
   );
@@ -84,7 +89,11 @@ class _AccountSwitcherSheetState extends State<AccountSwitcherSheet> {
         return;
       }
       // 失败保持面板打开：用户可以换个账号，或先「移除」掉失效账号。
-      Toast.error(widget.auth.errorMessage ?? '切换失败');
+      // errorMessage 为空 = 控制器的「静默拒绝」（正在忙 / 已是当前账号 /
+      // 条目已不存在）：那不是失败，不该弹一句无信息量的「切换失败」。
+      final error = widget.auth.errorMessage;
+      if (error == null || error.isEmpty) return;
+      Toast.error(error);
     });
   }
 

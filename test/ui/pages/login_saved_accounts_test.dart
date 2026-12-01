@@ -25,6 +25,8 @@ class _FakeAuth extends ChangeNotifier implements AuthController {
   @override
   String? get currentUserId => null;
   @override
+  int identityRevision = 0;
+  @override
   List<SavedAccount> get savedAccounts => const [
     SavedAccount(userId: '1001', nickname: '甲甲', lastUsedAt: 200),
     SavedAccount(userId: '1002', nickname: '乙乙', lastUsedAt: 100),

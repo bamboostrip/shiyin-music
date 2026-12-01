@@ -194,6 +194,29 @@ void main() {
     expect(prefs.getString(_lastRunKeyPref), isNull);
   });
 
+  test('作废后又用原账号 schedule（切号回滚）：那次领取仍然作废', () async {
+    final client = _FakeVipClient()
+      ..recordGate = Completer<void>()
+      ..recordStarted = Completer<void>();
+    final task = _buildTask(client);
+    task.schedule(_accountA);
+    await client.recordStarted!.future;
+
+    final idle = task.idle;
+    // 切号 12s 超时：作废在途领取。
+    task.invalidateInflightClaim();
+    // 切号失败回滚：_rollbackSwitch 会用原账号再 schedule 一次，会话快照
+    // 被设回 A。若身份守卫只比会话快照，这次领取就会「复活」并把结果
+    // 记到 A 头上（A 当天被误判为已领取）。
+    task.schedule(_accountA);
+    client.recordGate!.complete();
+    await idle;
+
+    expect(task.lastStatus, VipClaimStatus.none, reason: '代次已作废，结果不得落地');
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(_lastRunKeyPref), isNull);
+  });
+
   test('身份未变时照常落地：状态/去重 key 写入并触发 onClaimSuccess', () async {
     final client = _FakeVipClient();
     final task = _buildTask(client);
@@ -210,5 +233,112 @@ void main() {
 
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString(_lastRunKeyPref), startsWith('1001@'));
+  });
+
+  test('切到另一个账号：上次领取结果的展示态被清空，去重 key 仍保留', () async {
+    final client = _FakeVipClient();
+    final task = _buildTask(client);
+    // 关掉自动领取：本用例只看「展示态清理」，不希望 B 立刻领一次把状态写回去。
+    await task.setAutoEnabled(false);
+
+    await task.claimNow(_accountA);
+    expect(task.lastStatus, VipClaimStatus.success);
+    expect(task.lastClaimTime, isNotNull);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(_lastRunKeyPref), startsWith('1001@'));
+
+    // 切号：AuthController 成功路径会对新会话调一次 schedule。
+    task.schedule(_accountB);
+    await pumpEventQueue();
+
+    expect(
+      task.lastStatus,
+      VipClaimStatus.none,
+      reason: 'A 的「今日已领取」不能显示在 B 的设置页上',
+    );
+    expect(task.lastMessage, isEmpty);
+    expect(task.lastClaimTime, isNull);
+    expect(task.statusText(), '登录后自动领取每日 VIP');
+    expect(
+      prefs.getString(_lastRunKeyPref),
+      startsWith('1001@'),
+      reason: '去重 key 是跨账号去重的唯一依据，清掉会让已领过的账号当天再领一次',
+    );
+    expect(
+      prefs.getString(_lastStatusPref),
+      VipClaimStatus.none.name,
+      reason: '展示态必须一起落盘清掉，否则冷启动又把上一个账号的结果读回来',
+    );
+    expect(prefs.getInt('settings.vip_last_time'), isNull);
+  });
+
+  test('同一账号重新登录（中间夹一次登出）不清掉它的领取结果', () async {
+    final client = _FakeVipClient();
+    final task = _buildTask(client);
+    await task.setAutoEnabled(false);
+    await task.claimNow(_accountA);
+    expect(task.lastStatus, VipClaimStatus.success);
+
+    // 登出 → 再用同一账号登录：不该把 A 当天的真实领取结果清掉。
+    task.schedule(null);
+    task.schedule(_accountA);
+    await pumpEventQueue();
+    expect(
+      task.lastStatus,
+      VipClaimStatus.success,
+      reason: '同一账号的领取结果必须保留（登出只是隐藏设置页，不是换人）',
+    );
+  });
+
+  test('登出后 claimNow(null) 不再拿旧会话去领取', () async {
+    final client = _FakeVipClient();
+    final task = _buildTask(client);
+    await task.setAutoEnabled(false);
+    await task.claimNow(_accountA);
+    expect(task.lastStatus, VipClaimStatus.success);
+
+    // _clearSession 走的就是 schedule(null)：最近会话必须一起作废。
+    task.schedule(null);
+    final callsBefore = client.gets.length;
+    final result = await task.claimNow(null);
+
+    expect(result.status, VipClaimStatus.failed);
+    expect(result.message, contains('未登录'));
+    expect(
+      client.gets.length,
+      callsBefore,
+      reason: '登出后不得再为旧账号发起任何领取请求',
+    );
+  });
+
+  test('跨重启：盘上展示态属于上一个账号时，新账号登录即被清空', () async {
+    // 盘上留着 A 的领取结果 + 归属（A 领过 → 杀进程 → B 登录）。
+    SharedPreferences.setMockInitialValues({
+      'settings.auto_claim_vip_enabled': false,
+      'settings.vip_last_status': VipClaimStatus.success.name,
+      'settings.vip_last_message': '今日已领取',
+      'settings.vip_last_time': 1700000000000,
+      'settings.vip_display_owner': '1001',
+    });
+    final client = _FakeVipClient();
+    // 新进程：全新的任务实例，内存里没有 owner 记忆。
+    final task = _buildTask(client);
+
+    task.schedule(_accountB);
+    await pumpEventQueue();
+
+    expect(
+      task.lastStatus,
+      VipClaimStatus.none,
+      reason: '盘上那份是 A 的结果，B 不该看到「今日已领取」',
+    );
+    expect(task.lastClaimTime, isNull);
+    final prefs = await SharedPreferences.getInstance();
+    expect(
+      prefs.getString('settings.vip_display_owner'),
+      '1002',
+      reason: '归属要跟着落到新账号，否则每次冷启动都会重新判一次换人',
+    );
+    expect(prefs.getString(_lastStatusPref), VipClaimStatus.none.name);
   });
 }

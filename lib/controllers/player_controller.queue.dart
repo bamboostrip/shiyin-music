@@ -89,6 +89,10 @@ mixin _PlayerQueue on _PlayerControllerBase {
   /// 用新列表替换播放队列（不切歌），用于歌单分页后台补全。
   Future<void> replaceQueue(List<Song> songs) async {
     if (songs.isEmpty) return;
+    // 整队替换后不可能还是 FM 批次（FM 只经 _loadNextPersonalFmBatch 追加）：
+    // 来源标记必须一起清，否则新队列里的普通歌会继续按 hash-only 解析音源
+    // （丢掉 album id，音质/VIP 判定走偏）。见 _isPersonalFmQueue。
+    _isPersonalFmQueue = false;
     queue = List<Song>.of(songs);
     if (playbackMode == PlaybackMode.shuffle) {
       _shuffleQueue.reset(queue.length, currentIndex: currentIndex);

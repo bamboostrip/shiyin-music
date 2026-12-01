@@ -1,8 +1,8 @@
-// 切换账号面板的关闭语义回归（上一轮评审 P2）：
-// 面板原先用默认 showModalBottomSheet（可下滑/点遮罩关闭），而 _busy 只禁了
-// 列表点击——切号在途时把面板划走，切号照样完成，用户既看不到结果也没有
-// 任何 toast。现在遮罩与下滑都不能关，只能走标题栏的关闭按钮或系统返回键
-// （且在途时两者都禁用）。
+// 切换账号面板的关闭语义回归：
+// 空闲时点遮罩可关闭（底部抽屉的常规预期），下滑始终不关闭；只有标题栏关闭
+// 按钮与系统返回键在切号/移除在途时被禁用。在途时遮罩点击同样由面板内
+// PopScope 拦下——否则面板被划走，切号其实已完成，用户既看不到结果也没有
+// 任何 toast（「静默成功」）。
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -15,9 +15,13 @@ import 'package:shiyin_music/ui/widgets/account_switcher_sheet.dart';
 /// 面板交互用的假控制器：只实现面板真正会读的成员；[switchGate] 非 null 时
 /// switchAccount 挂起，用来构造「切号在途」。
 class _FakeSheetAuth extends ChangeNotifier implements AuthController {
-  _FakeSheetAuth({this.switchGate});
+  _FakeSheetAuth({this.switchGate, this.switchSucceeds = false});
 
   final Completer<void>? switchGate;
+  final bool switchSucceeds;
+
+  @override
+  UserProfile? profile;
 
   @override
   List<SavedAccount> savedAccounts = const [
@@ -27,6 +31,8 @@ class _FakeSheetAuth extends ChangeNotifier implements AuthController {
 
   @override
   String? get currentUserId => '1001';
+  @override
+  int identityRevision = 0;
 
   @override
   bool isLoading = false;
@@ -38,7 +44,7 @@ class _FakeSheetAuth extends ChangeNotifier implements AuthController {
   Future<bool> switchAccount(String userId) async {
     final gate = switchGate;
     if (gate != null) await gate.future;
-    return false;
+    return switchSucceeds;
   }
 
   @override
@@ -83,15 +89,18 @@ IconButton _closeButton(WidgetTester tester) {
 }
 
 void main() {
-  testWidgets('点遮罩与下滑都关不掉面板，右上角关闭按钮可以关', (tester) async {
+  testWidgets('空闲时点遮罩可关闭面板，下滑关不掉，右上角关闭按钮可以关', (tester) async {
     final auth = _FakeSheetAuth();
     addTearDown(auth.dispose);
     await _openSheet(tester, auth);
 
+    // 遮罩在左上角 (10,10)：空闲时点它应关闭面板。
     await tester.tapAt(const Offset(10, 10));
     await tester.pumpAndSettle();
-    expect(find.text('切换账号'), findsOneWidget, reason: '点遮罩不得关闭面板');
+    expect(find.text('切换账号'), findsNothing, reason: '空闲时点遮罩应关闭面板');
 
+    // 重新打开验证下滑与关闭按钮仍按原语义。
+    await _openSheet(tester, auth);
     await tester.drag(find.text('切换账号'), const Offset(0, 400));
     await tester.pumpAndSettle();
     expect(find.text('切换账号'), findsOneWidget, reason: '不得下滑关闭面板');
@@ -100,6 +109,22 @@ void main() {
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
     expect(find.text('切换账号'), findsNothing);
+  });
+
+  testWidgets('切号成功：面板主动关闭不受在途 PopScope 影响', (tester) async {
+    final auth = _FakeSheetAuth(switchSucceeds: true);
+    addTearDown(auth.dispose);
+    await _openSheet(tester, auth);
+
+    // 点非当前账号发起切号，成功路径会以 Navigator.pop() 主动关面板。
+    await tester.tap(find.text('UID 1002'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('切换账号'),
+      findsNothing,
+      reason: '切号成功后面板应主动关闭（强制 pop 不被在途 PopScope 拦截）',
+    );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('切号在途：关闭按钮禁用，系统返回与遮罩都关不掉面板', (tester) async {
