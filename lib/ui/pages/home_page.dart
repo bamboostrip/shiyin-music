@@ -969,8 +969,18 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
       final songs = data.daily.songs;
       // 数据未就绪（无恢复状态且每日推荐为空，如上次会话接口失败留下的
       // 缓存）时不消费本次机会，等后续网络数据到达再触发。
-      if (!hasRestored && songs.isEmpty) return;
+      if (!hasRestored && songs.isEmpty) {
+        // 只在启动窗口打几次：实机排查「自启不播」时，必须先能分清
+        // 「自启没触发」和「触发了但起播被状态机拒绝」（后者见 player 的
+        // 「起播被拒绝: …」日志）。
+        debugPrint('[时音][home] 开机自启待数据：恢复未完成且每日推荐为空');
+        return;
+      }
       _hasAutoPlayed = true;
+      debugPrint(
+        '[时音][home] 开机自启消费本次机会: '
+        '${hasRestored ? '续播上次会话' : '播放每日推荐 ${songs.first.title}'}',
+      );
 
       // 必须推迟到首帧构建完成后执行：_checkAndAutoPlay 会在 initState
       // 阶段被同步调用，此时直接调用 playSong 会触发 notifyListeners()，

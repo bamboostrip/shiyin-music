@@ -644,9 +644,22 @@ class PlayerController extends _PlayerControllerBase
     // 旧账号登记的「起播意图」必须作废：`_pendingPlaybackIntent` 若残留且等于
     // 当前意图代次，打断结束/断连恢复会把「本来就要播」判成真，切号后凭空
     // 自动恢复播放。completed 标记同理（属于旧会话的自然播完事件）。
-    _playbackIntentSerial++;
     _pendingPlaybackIntent = null;
     _completedSongHash = null;
+    // 但代次只在**确有 FM 会话在途**时推进：推进代次会把「此刻正在加载的
+    // 起播」一并判死（[_requestPlayback] 的「企图已过期」）。
+    //
+    // 冷启动时身份恢复普遍晚于播放状态恢复 100~200ms，正好落在「开机自启
+    // 续播」的音源解析/加载窗口里；身份一落地就无条件推进代次，于是那次
+    // 起播被判过期 → 自启一声都不出（issue #41 第二层：修掉 Future.timeout
+    // 的 TypeError 之后仍不播，日志表现为 completed 前的「起播被拒绝:
+    // 企图已过期」）。
+    //
+    // FM 会话在途时照旧推进：那是「旧账号的推荐批次/起播」必须拦住的对象，
+    // 与普通歌的续播无关（后者切号后本来就允许继续播）。
+    if (wasActive || wasLoading) {
+      _playbackIntentSerial++;
+    }
     // 注意：**不清** _isPersonalFmQueue —— 队列还是那批 FM 歌，音源解析仍要
     // hash-only，否则保留下来的队列换音质/重试会解析失败。
     if (wasActive || wasLoading) {
@@ -1405,10 +1418,21 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   ///
   /// 只用 `whenComplete` 放行、不在恢复内部自己 complete：恢复方法里有多处
   /// 提前 return，逐个补 complete 迟早漏一个，等待方会永久挂起。
-  Future<void> get startupRestored => Future.wait([
-        _settingsRestored.future,
-        _playbackStateRestored.future,
-      ]);
+  ///
+  /// **必须用 `async` 包一层，不能直接 `=> Future.wait([...])`。**
+  /// `Future.wait` 的返回类型是 `Future<List<void>>`，而 `void` 是 top type，
+  /// 它能静默赋给 `Future<void>`，编译期毫无提示；但调用方在 `Future<void>`
+  /// 静态视角下写 `.timeout(.., onTimeout: () {})` 时，运行期泛型实参取自
+  /// 接收者的 reified 类型 `List<void>`，于是要校验 `() => FutureOr<List<void>>`，
+  /// `() => Null` 不满足 → 抛 `TypeError`（报错原文里 onTimeout 的形参类型是
+  /// `(() => FutureOr<List<void>>)?`）。该异常在 await 处直接抛出，首页自启
+  /// （issue #41）会连一次都不播。
+  Future<void> get startupRestored async {
+    await Future.wait<void>([
+      _settingsRestored.future,
+      _playbackStateRestored.future,
+    ]);
+  }
 
   /// 曲末自动切歌诊断日志。实机排查「播完不跳下一首」时唯一需要过滤的通道：
   ///

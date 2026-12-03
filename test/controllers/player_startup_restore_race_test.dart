@@ -141,6 +141,14 @@ class _FakeAudioHandler extends Fake implements MusicAudioHandler {
   /// 引擎实际装载过的歌曲 hash（验证「起播没有被放弃」）。
   final List<String>? loadedHashes;
 
+  /// 装载闸门：非 null 时 [loadSong] 停在这里，供用例在「加载在途」窗口里
+  /// 插入别的调用（例如身份恢复落地）。
+  Completer<void>? loadGate;
+
+  /// 引擎实际被要求 play() 的次数：被状态机拒绝的起播不会走到这一步
+  /// （本文件假引擎的 `playing` 恒为 false，isPlaying 无法用作判据）。
+  int playCalls = 0;
+
   @override
   AudioPlayer get audioPlayer => _audioPlayer;
   @override
@@ -168,6 +176,8 @@ class _FakeAudioHandler extends Fake implements MusicAudioHandler {
     required int queueIndex,
   }) async {
     loadedHashes?.add(song.hash);
+    final gate = loadGate;
+    if (gate != null) await gate.future;
   }
 
   @override
@@ -179,7 +189,9 @@ class _FakeAudioHandler extends Fake implements MusicAudioHandler {
   @override
   Future<void> seek(Duration position, [dynamic options]) async {}
   @override
-  Future<void> play({bool userInitiated = true}) async {}
+  Future<void> play({bool userInitiated = true}) async {
+    playCalls++;
+  }
   @override
   Future<void> pause({bool userInitiated = true}) async {}
   @override
@@ -189,6 +201,17 @@ class _FakeAudioHandler extends Fake implements MusicAudioHandler {
 }
 
 class _MockMusicApi extends Fake implements MusicApi {
+  /// 私人 FM 批次（仅「切号保护不得放宽」那条用例用得到）。
+  List<Song> fmBatch = const [];
+
+  @override
+  Future<List<Song>> personalFm({
+    String? hash,
+    String? songId,
+    int? playtime,
+    bool isOverplay = false,
+  }) async => fmBatch;
+
   @override
   Future<PlayUrl> songUrl(
     Song song, {
@@ -390,5 +413,191 @@ void main() {
     controller.dispose();
 
     await controller.startupRestored.timeout(const Duration(seconds: 5));
+  });
+
+  // issue #41 回归：首页自启的调用形态是
+  //   `await player.startupRestored.timeout(3s, onTimeout: () {})`
+  // `onTimeout: () {}` 的闭包静态类型是 `() => Null`，在 `Future<void>` 视角下
+  // 编译期合法；但泛型实参在运行期取自接收者的 **reified** 类型——若 getter 写
+  // `=> Future.wait([...])`（实体是 `Future<List<void>>`），运行期要校验
+  // `() => FutureOr<List<void>>`，`() => Null` 不满足，直接抛
+  // `TypeError: type '() => Null' is not a subtype of type
+  //  '(() => FutureOr<List<void>>)?' of 'onTimeout'`，异常在 await 处冒出 →
+  // `_hasAutoPlayed` 永远置不上 → 开机自启一次都不播。
+  //
+  // 必须用真控制器锁这条：首页的 widget 用例里 `startupRestored` 是 fake 返回的
+  // 真 `Future<void>`，会把 reified 类型"修正"掉，从而漏掉这个问题。
+  test('startupRestored 支持 void 的 onTimeout（首页自启调用形态）', () async {
+    final controller = buildController();
+
+    await expectLater(
+      controller.startupRestored.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () {},
+      ),
+      completes,
+    );
+
+    expect(
+      controller.startupRestored.runtimeType.toString(),
+      isNot(contains('List<void>')),
+      reason: 'startupRestored 的 reified 类型不得是 Future<List<void>>：void 是 '
+          'top type 能静默赋给 Future<void>，但会让 void 的 onTimeout 在运行期抛 '
+          'TypeError（issue #41 开机自启失效）',
+    );
+  });
+
+  // 自启决策序列的端到端锁（issue #41）：把 HomePageState._checkAndAutoPlay
+  // 在闸门之后的正文按生产写法走一遍——「await 启动恢复（含 3s 兜底）→ 读
+  // hasRestoredPlaybackState → 无快照则按每日推荐整队起播」。
+  // 修复前第一行就抛 TypeError，`_hasAutoPlayed` 永远置不上，自启一次都不播；
+  // 修复后这条链必须真的把首曲装载起来。
+  test('自启决策序列：await 恢复（含 3s 兜底）→ 无快照 → 每日推荐首曲起播', () async {
+    final controller = buildController();
+
+    await controller.startupRestored.timeout(
+      const Duration(seconds: 3),
+      onTimeout: () {},
+    );
+
+    expect(
+      controller.hasRestoredPlaybackState,
+      isFalse,
+      reason: '空 prefs（首装/清数据）没有快照可恢复',
+    );
+
+    final daily = List<Song>.generate(6, (i) => _song(500 + i));
+    await controller.playSong(
+      daily.first,
+      queue: List<Song>.of(daily),
+      userInitiated: false,
+    );
+
+    expect(
+      loadedHashes,
+      contains(daily.first.hash),
+      reason: '自启必须真的装载每日推荐首曲（否则等于没自启）',
+    );
+    expect(controller.currentSong?.hash, daily.first.hash);
+    expect(controller.queue.length, 6, reason: '整队替换为每日推荐');
+  });
+
+  // issue #41 第二层：冷启动自启续播的**加载窗口**里，账号身份恢复落地会调
+  // `resetPersonalFmForAccountSwitch()`。它原本无条件推进 `_playbackIntentSerial`，
+  // 于是 `_requestPlayback(expectedIntent: 旧代次)` 判成「企图已过期」，音源装载
+  // 完成但不许出声 —— 实机日志表现为自启一声都不出（v3.0.26 引入的个人 FM
+  // 切号语义，与账号无关的普通续播被连坐）。
+  //
+  // 修复后：没有 FM 会话在途时不推进代次，在途起播照常出声。
+  test('自启续播加载期间身份落地：不得把在途起播判成企图已过期', () async {
+    final controller = buildController();
+    final gate = Completer<void>();
+    handler.loadGate = gate;
+    final song = _song(7);
+
+    final playing = controller.playSong(
+      song,
+      queue: [song, _song(8)],
+      initialPosition: const Duration(seconds: 42),
+      userInitiated: false,
+    );
+
+    // 等到「已进入引擎装载」这一刻：正是实机上身份恢复落地的窗口。
+    for (var i = 0; i < 50; i++) {
+      if (loadedHashes.contains(song.hash)) break;
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(loadedHashes, contains(song.hash), reason: '前置：已进入音源装载');
+
+    // 身份恢复落地（main.dart 的账号身份监听同款调用）。
+    controller.resetPersonalFmForAccountSwitch();
+
+    gate.complete();
+    await playing;
+    await settle();
+
+    expect(
+      handler.playCalls,
+      greaterThan(0),
+      reason: '与账号无关的续播不得被身份通知连坐：被拒绝的起播根本走不到 play()',
+    );
+    expect(controller.errorMessage, isNull);
+    expect(controller.currentSong?.hash, song.hash);
+    handler.loadGate = null;
+  });
+
+  // 反向保护：把上面那行改成条件自增不能放过原本要拦的对象——**私人 FM
+  // 会话在途时**（active/loading），切号必须继续作废在途起播，否则旧账号的
+  // FM 起播会在新账号身份下出声。
+  test('私人 FM 会话在途时身份落地：在途起播仍须作废（保护不得放宽）', () async {
+    final api = _MockMusicApi()..fmBatch = [_song(21), _song(22)];
+    final controller = buildController(api: api);
+    await controller.startPersonalFm();
+    await settle();
+    expect(controller.isPersonalFmActive, isTrue, reason: '前置：FM 会话已开始');
+    final playCallsBefore = handler.playCalls;
+
+    final gate = Completer<void>();
+    handler.loadGate = gate;
+    final song = _song(23);
+    final playing = controller.playSong(
+      song,
+      queue: [song],
+      userInitiated: false,
+      // 关键的「FM 会话在途」形态：普通换队列会顺带退出会话（
+      // _isPersonalFmActive=false），那样切号本来就没有要拦的对象。
+      preservePersonalFmSession: true,
+    );
+    for (var i = 0; i < 50; i++) {
+      if (loadedHashes.contains(song.hash)) break;
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(loadedHashes, contains(song.hash), reason: '前置：已进入音源装载');
+    expect(controller.isPersonalFmActive, isTrue, reason: '前置：会话仍在');
+
+    controller.resetPersonalFmForAccountSwitch();
+    gate.complete();
+    await playing;
+    await settle();
+
+    expect(
+      handler.playCalls,
+      playCallsBefore,
+      reason: 'FM 会话在途时切号必须照样作废这次起播（否则旧账号的 FM 会在新身份下出声）',
+    );
+    handler.loadGate = null;
+  });
+
+  // 兜底分支（车机冷启动最常见的形态：prefs 首次加载卡在磁盘上）：3s 兜底
+  // 必须**真的放行**。旧实现里这个 onTimeout 连类型检查都过不了，异常在
+  // await 处直接抛出，于是"兜底"和"正常路径"一起死，自启彻底不出声。
+  test('启动恢复卡住：兜底放行后按「未恢复」分支继续起播', () async {
+    final gate = Completer<void>();
+    final oldQueue = List<Song>.generate(3, _song);
+    _GatedPrefsStore.install(gate, _snapshot(oldQueue, index: 1));
+
+    final controller = buildController();
+    final sw = Stopwatch()..start();
+    await controller.startupRestored.timeout(
+      // 生产是 3s，用例压到 30ms。
+      const Duration(milliseconds: 30),
+      onTimeout: () {},
+    );
+    sw.stop();
+
+    expect(
+      controller.hasRestoredPlaybackState,
+      isFalse,
+      reason: '恢复仍卡在 prefs 上，应按「未完成」处理',
+    );
+    expect(
+      sw.elapsedMilliseconds,
+      lessThan(2000),
+      reason: '兜底必须放行等待方，不能陪着 prefs 一起挂住',
+    );
+
+    // 放行挂起的 prefs，避免遗留等待方影响 tearDown / 下一个用例。
+    gate.complete();
+    await settle();
   });
 }
