@@ -243,4 +243,34 @@ void main() {
       await tester.pump();
     });
   });
+
+  group('封面开关列的 `调` 按钮（issue #41）', () {
+    // 车机用户反馈：封面左下角一枚无说明的「调」方块太突兀，且误以为是倍速。
+    // 触屏形态改为不常驻，入口走「更多」菜单里的「歌词进度」与长按歌词行。
+    testWidgets('桌面形态：渲染 `调` 按钮', (tester) async {
+      await pumpContent(tester, desktop: true);
+
+      expect(find.text('调'), findsOneWidget);
+    });
+
+    testWidgets('车机横屏：不渲染 `调`，但译/音开关仍在（不得连带整列消失）', (tester) async {
+      await pumpContent(tester, desktop: false);
+
+      expect(find.text('调'), findsNothing);
+      expect(find.byTooltip('翻译 (已开启)'), findsOneWidget);
+      expect(find.byTooltip('拼音/音译 (已关闭)'), findsOneWidget);
+    });
+
+    testWidgets('车机横屏：歌词无译/音时开关列整体为空也不报错', (tester) async {
+      // 隐藏 `调` 后，纯中文歌词（无翻译/音译）会让这一列一个子项都不渲染：
+      // 这以前不可能发生（`调` 恒常驻），必须确认空 Column 不会带来布局异常。
+      player.lyrics = const [LyricLine(time: Duration.zero, text: '第一行')];
+      await pumpContent(tester, desktop: false);
+
+      expect(find.text('调'), findsNothing);
+      expect(find.text('译'), findsNothing);
+      expect(find.text('音'), findsNothing);
+      expect(tester.takeException(), isNull, reason: '空开关列不得产生布局/渲染异常');
+    });
+  });
 }

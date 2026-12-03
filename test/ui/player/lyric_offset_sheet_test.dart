@@ -7,9 +7,11 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shiyin_music/controllers/auth_controller.dart';
 import 'package:shiyin_music/controllers/player_controller.dart';
 import 'package:shiyin_music/controllers/player_logic.dart';
+import 'package:shiyin_music/controllers/theme_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/ui/form_factor.dart';
 import 'package:shiyin_music/ui/player/desktop_lyric_list.dart';
@@ -110,6 +112,13 @@ class _FakePlayerController extends ChangeNotifier implements PlayerController {
 
   @override
   bool get desktopLyricsEnabled => false;
+
+  // 车机「更多」弹层构建时要读的定时状态（本文件用例都不开定时）。
+  @override
+  bool get isSleepTimerActive => false;
+
+  @override
+  bool get isSleepFinishCurrentSong => false;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -398,7 +407,7 @@ void main() {
   });
 
   group('PC 入口', () {
-    testWidgets('封面开关列的 [调] 始终可见，点击回调带上按钮锚点', (tester) async {
+    testWidgets('封面开关列传入 onOpenLyricOffset 时渲染 [调]，点击带上按钮锚点', (tester) async {
       Offset? anchor;
       await tester.pumpWidget(
         _host(
@@ -417,6 +426,7 @@ void main() {
       );
 
       // 这首歌既没翻译也没音译，[调] 仍然必须渲染（它是功能入口不是状态开关）。
+      // 是否常驻由调用点决定：车机等触屏形态传 null 隐去（见 issue #41）。
       expect(find.text('调'), findsOneWidget);
       expect(find.text('译'), findsNothing);
 
@@ -451,6 +461,95 @@ void main() {
 
       expect(tappedAt, isNotNull);
       expect((tappedAt! - target).distance, lessThan(24));
+    });
+  });
+
+  // issue #41：车机横屏封面左下角的 `调` 方块不再常驻，入口下沉到「更多」
+  // 菜单。这里锁住替代入口可用，避免"隐藏了按钮又没给入口"的功能丢失。
+  group('车机「更多」菜单入口', () {
+    testWidgets('更多菜单有「歌词进度」行，点开即调整弹层并带出偏移读数', (tester) async {
+      debugDesktopFormFactorOverride = false;
+      addTearDown(() => debugDesktopFormFactorOverride = null);
+
+      final player = _FakePlayerController();
+      const song = Song(id: 's1', hash: 'h1', title: '单身情歌', artist: '林志炫');
+
+      await tester.pumpWidget(
+        _host(
+          LandscapeHeader(
+            player: player,
+            auth: _FakeAuthController(),
+            song: song,
+            onClose: () {},
+            compact: false,
+            onArtistTap: (_) {},
+          ),
+        ),
+      );
+
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('歌词进度'), findsOneWidget);
+      // 副标题与移动端详情弹层同源：零偏移显示 `0 秒`。
+      expect(find.text('0 秒'), findsOneWidget);
+
+      // 车机很多是 800x480 这类小视口，行会在首屏外：先滚出来再点
+      // （真机上用户也是上滑后点）。
+      await tester.ensureVisible(find.text('歌词进度'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('歌词进度'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('调整歌词进度'), findsOneWidget);
+      expect(find.text('倍速播放'), findsNothing, reason: '更多菜单应已关闭，只留弹层');
+    });
+
+    // 车机实机走的是「左侧滑入面板」（carModeEnabled + 横屏），与上面的底部
+    // 弹层是两条不同分支：面板不分区，全部动作平铺进 2 列 GridView。这条必须
+    // 单独锁，否则「入口存在」只在手机分支被验证过。
+    testWidgets('车机模式（左侧滑入面板）：歌词进度在面板网格里，点开即调整弹层', (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      ThemeController();
+      debugDesktopFormFactorOverride = false;
+      addTearDown(() => debugDesktopFormFactorOverride = null);
+      await ThemeController.instance.setCarModeEnabled(true);
+      addTearDown(() async {
+        await ThemeController.instance.setCarModeEnabled(false);
+      });
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final player = _FakePlayerController();
+      const song = Song(id: 's1', hash: 'h1', title: '单身情歌', artist: '林志炫');
+
+      await tester.pumpWidget(
+        _host(
+          LandscapeHeader(
+            player: player,
+            auth: _FakeAuthController(),
+            song: song,
+            onClose: () {},
+            compact: false,
+            onArtistTap: (_) {},
+          ),
+        ),
+      );
+
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+
+      // 车机专属分支：左侧滑入面板用 GridView 平铺全部动作。
+      expect(find.byType(GridView), findsOneWidget);
+      expect(find.text('歌词进度'), findsOneWidget);
+      expect(find.text('0 秒'), findsOneWidget);
+
+      await tester.tap(find.text('歌词进度'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('调整歌词进度'), findsOneWidget);
+      expect(tester.takeException(), isNull, reason: '面板关闭 → 弹层打开不得有异常');
     });
   });
 }

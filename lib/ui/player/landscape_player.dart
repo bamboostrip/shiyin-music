@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
+import '../../controllers/player_logic.dart';
 import '../../models/music_models.dart';
 import '../../services/lyric_converter.dart';
 import '../form_factor.dart';
@@ -356,6 +357,26 @@ class LandscapeHeader extends StatelessWidget {
             song: song,
           ),
         ),
+        // 歌词进度：触屏形态的封面左下角不再常驻 `调` 方块（issue #41），
+        // 入口下沉到这里——有标题、有偏移读数（`0 秒` / `+0.5 秒`）、调过的
+        // 歌点亮 active，比单字方块可发现得多；与移动端详情弹层同款交互。
+        SongSheetAction(
+          icon: Icons.timer_rounded,
+          title: '歌词进度',
+          subtitle: PlayerLyricOffsetLogic.formatSigned(player.lyricOffset),
+          active: player.hasLyricOffset,
+          onTap: () {
+            // 菜单壳先关闭再回调：关闭过程中页面可能已被退出。
+            if (!context.mounted) return;
+            unawaited(
+              showLyricOffsetSheet(
+                context,
+                player: player,
+                song: song,
+              ),
+            );
+          },
+        ),
         if (player.isDesktopLyricsSupported) ...[
           SongSheetAction(
             icon: player.desktopLyricsEnabled
@@ -631,8 +652,13 @@ class _LandscapeArtworkShowcaseState extends State<LandscapeArtworkShowcase>
               },
             ),
           ),
-          // 封面左下角：译/音显示切换 + 歌词进度调整按钮（截图红框位置）。
+          // 封面左下角：译/音显示切换（桌面形态另加 `调` 歌词进度按钮）。
           // 按钮放在拖拽切歌手势层之上，点按不触发切歌。
+          //
+          // `调` 只在桌面形态渲染：它是个单字无说明的 52px 方块，摆在车机
+          // 横屏封面左下角容易被误读成倍速（issue #41）。触屏形态的入口改为
+          // 右上「更多」菜单里的「歌词进度」行（有标题、有偏移读数，见
+          // [LandscapeHeader._showMoreSheet]）与灵动样式下的长按歌词行。
           Positioned(
             left: 2,
             bottom: 4,
@@ -644,7 +670,9 @@ class _LandscapeArtworkShowcaseState extends State<LandscapeArtworkShowcase>
               onToggleTranslation: widget.onToggleTranslation,
               onToggleRomanization: widget.onToggleRomanization,
               hasLyricOffset: widget.player.hasLyricOffset,
-              onOpenLyricOffset: widget.onOpenLyricOffset,
+              onOpenLyricOffset: isDesktopFormFactor
+                  ? widget.onOpenLyricOffset
+                  : null,
               buttonSize: widget.compact
                   ? 32.0
                   : (isDesktopFormFactor ? 36.0 : 52.0),
@@ -1113,8 +1141,11 @@ class _LandscapeLyricPanelState extends State<LandscapeLyricPanel> {
 ///
 /// 视觉对齐移动端歌词页的开关语义（同一份持久化设置），按钮为竖排
 /// 圆角方形描边样式：开启时主题色描边 + 淡色衬底高亮，关闭时灰色
-/// 无高亮；仅在当前歌词确有翻译/音译内容时渲染对应按钮，
-/// `调`（歌词进度）按钮始终可见——它是功能入口而不是状态开关。
+/// 无高亮；仅在当前歌词确有翻译/音译内容时渲染对应按钮。
+/// `调`（歌词进度）由 [onOpenLyricOffset] 决定是否渲染：桌面形态常驻
+/// （鼠标场景下它是主要入口），触屏形态由调用点传 null 隐去——车机横屏
+/// 封面左下角一枚无说明的单字方块易被误读成倍速，入口改在「更多」菜单
+/// 与长按歌词行（issue #41）。
 class LandscapeLyricToggleColumn extends StatelessWidget {
   const LandscapeLyricToggleColumn({
     super.key,
