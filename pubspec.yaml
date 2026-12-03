@@ -1,7 +1,7 @@
 name: shiyin_music
 description: "the best music application"
 publish_to: 'none'
-version: 3.0.26+3000026
+version: 3.0.27+3000027
 
 environment:
   sdk: ^3.11.5
