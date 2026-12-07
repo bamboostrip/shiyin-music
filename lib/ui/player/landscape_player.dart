@@ -121,13 +121,23 @@ class _LandscapePlayerContentState extends State<LandscapePlayerContent> {
               onClose: widget.onClose,
               compact: compact,
               onArtistTap: widget.onArtistTap,
+              // 车机形态下封面不再挂 译/音 按钮列（issue #42），开关下沉到
+              // 右上「更多」菜单：这里把状态与回调透传过去。
+              showTranslation: _showTranslation,
+              showRomanization: _showRomanization,
+              hasTranslation: hasTranslation,
+              hasRomanization: hasRomanization,
+              onToggleTranslation: _setShowTranslation,
+              onToggleRomanization: _setShowRomanization,
             ),
             SizedBox(height: compact ? 2 : 10),
             Expanded(
               child: Row(
                 children: [
+                  // 车机封面改方形后可等比放大到左栏极限（issue #42），
+                  // 9:12 会让右栏白占宽度，这里收成 10:11。
                   Expanded(
-                    flex: 9,
+                    flex: 10,
                     child: LandscapeArtworkShowcase(
                       player: widget.player,
                       song: widget.song,
@@ -141,9 +151,9 @@ class _LandscapePlayerContentState extends State<LandscapePlayerContent> {
                       onOpenLyricOffset: _openLyricOffsetMenu,
                     ),
                   ),
-                  SizedBox(width: compact ? 18 : 34),
+                  SizedBox(width: compact ? 14 : 24),
                   Expanded(
-                    flex: 12,
+                    flex: 11,
                     child: LandscapeRightPanel(
                       player: widget.player,
                       auth: widget.auth,
@@ -166,11 +176,13 @@ class _LandscapePlayerContentState extends State<LandscapePlayerContent> {
 
         if (!useBottomBar) {
           return Padding(
+            // 车机横屏（issue #42「全屏样式」）：外留白收窄，封面/歌词尽量
+            // 铺满屏幕；上下仍留一点安全余量给车机系统栏。
             padding: EdgeInsets.fromLTRB(
-              compact ? 14 : 24,
-              compact ? 4 : 10,
-              compact ? 16 : 30,
-              compact ? 24 : 36,
+              compact ? 12 : 20,
+              compact ? 2 : 6,
+              compact ? 14 : 22,
+              compact ? 8 : 12,
             ),
             child: content,
           );
@@ -223,6 +235,12 @@ class LandscapeHeader extends StatelessWidget {
     required this.onClose,
     required this.compact,
     required this.onArtistTap,
+    this.showTranslation = true,
+    this.showRomanization = false,
+    this.hasTranslation = false,
+    this.hasRomanization = false,
+    this.onToggleTranslation,
+    this.onToggleRomanization,
   });
 
   final PlayerController player;
@@ -232,10 +250,24 @@ class LandscapeHeader extends StatelessWidget {
   final bool compact;
   final ValueChanged<Song> onArtistTap;
 
+  /// 歌词翻译/音译的当前开关（车机形态下「更多」菜单里的两行据此显示状态）。
+  final bool showTranslation;
+  final bool showRomanization;
+
+  /// 当前歌曲的歌词是否真有翻译/音译内容；没有就不渲染对应菜单行。
+  final bool hasTranslation;
+  final bool hasRomanization;
+
+  /// 切换翻译/音译（与封面按钮列同一份持久化设置）。
+  final ValueChanged<bool>? onToggleTranslation;
+  final ValueChanged<bool>? onToggleRomanization;
+
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: compact ? 40 : 48,
+      // issue #42：歌名/歌手原先 14/16dp，车机上远看偏小；抬到 17/21dp
+      // 后行高也要同步放开，否则标题会被 SizedBox 裁掉。
+      height: compact ? 44 : 58,
       child: Row(
         children: [
           LandscapeHeaderButton(
@@ -245,7 +277,7 @@ class LandscapeHeader extends StatelessWidget {
             onPressed: onClose,
             icon: Icons.keyboard_arrow_left_rounded,
           ),
-          SizedBox(width: compact ? 10 : 18),
+          SizedBox(width: compact ? 10 : 16),
           Expanded(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -254,19 +286,24 @@ class LandscapeHeader extends StatelessWidget {
                 MarqueeText.text(
                   song.title,
                   style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    color: Colors.white.withValues(alpha: .92),
-                    fontSize: compact ? 14 : 16,
+                    color: Colors.white.withValues(alpha: .94),
+                    fontSize: compact ? 17 : 21,
                     fontWeight: FontWeight.w900,
+                    letterSpacing: -0.2,
                   ),
                 ),
                 if (!compact)
-                  Text(
-                    song.artist,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Colors.white.withValues(alpha: .7),
-                      fontWeight: FontWeight.w700,
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1),
+                    child: Text(
+                      song.artist,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Colors.white.withValues(alpha: .72),
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
               ],
@@ -357,6 +394,28 @@ class LandscapeHeader extends StatelessWidget {
             song: song,
           ),
         ),
+        // 译/音显示开关（issue #42）：原先挂在封面左下角，车机上两只小方块
+        // 既挡封面又不好认；改为收进本菜单——有标题、有开关状态，点一下即切换。
+        if (hasTranslation)
+          SongSheetAction(
+            icon: Icons.translate_rounded,
+            title: '歌词翻译',
+            subtitle: showTranslation
+                ? '翻译已开启 · 点击关闭'
+                : '翻译已关闭 · 点击开启',
+            active: showTranslation,
+            onTap: () => onToggleTranslation?.call(!showTranslation),
+          ),
+        if (hasRomanization)
+          SongSheetAction(
+            icon: Icons.record_voice_over_rounded,
+            title: '歌词音译',
+            subtitle: showRomanization
+                ? '音译已开启 · 点击关闭'
+                : '音译已关闭 · 点击开启',
+            active: showRomanization,
+            onTap: () => onToggleRomanization?.call(!showRomanization),
+          ),
         // 歌词进度：触屏形态的封面左下角不再常驻 `调` 方块（issue #41），
         // 入口下沉到这里——有标题、有偏移读数（`0 秒` / `+0.5 秒`）、调过的
         // 歌点亮 active，比单字方块可发现得多；与移动端详情弹层同款交互。
@@ -530,7 +589,9 @@ class _LandscapeArtworkShowcaseState extends State<LandscapeArtworkShowcase>
   }
 
   void _syncRotation() {
-    if (widget.player.isPlaying && !_appHidden) {
+    // 旋转唱片只服务桌面形态；车机形态是静态方形封面（issue #42），
+    // 不必为不存在的 Transform 空转动画控制器。
+    if (isDesktopFormFactor && widget.player.isPlaying && !_appHidden) {
       if (!_rotationController.isAnimating) {
         _rotationController.repeat();
       }
@@ -560,125 +621,154 @@ class _LandscapeArtworkShowcaseState extends State<LandscapeArtworkShowcase>
                   constraints.maxWidth,
                   constraints.maxHeight,
                 );
-                final discSize = (available * (widget.compact ? .84 : .9))
-                    .clamp(150.0, 330.0)
-                    .toDouble();
-                final coverSize = discSize * (widget.compact ? .58 : .70);
-
+                // 车机/触屏形态改方形大封面（issue #42）：圆盘外壳与盘心
+                // 那枚「小白点」都是唱片造型的装饰，方图不需要，等比放大后
+                // 也能把左栏吃满。
                 return Center(
-                  // 旋转唱片是纯装饰动画，仅桌面 Windows 排除语义树
-                  // （AXTree 竞态），移动端保留
-                  child: ExcludeSemantics(
-                    excluding: isDesktopPlatform,
-                    child: SizedBox.square(
-                      dimension: discSize,
-                      child: AnimatedBuilder(
-                        animation: _rotationController,
-                        builder: (context, child) {
-                          return Transform.rotate(
-                            angle: _rotationController.value * math.pi * 2,
-                            child: child,
-                          );
-                        },
-                        // 静态唱片内容外包 RepaintBoundary：每帧只有外层
-                        // Transform.rotate 变化，唱片栅格（含 30px 阴影模糊
-                        // 与多层圆环描边）因此能命中缓存，不必逐帧重绘。
-                        child: RepaintBoundary(
-                          child: Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              DecoratedBox(
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  gradient: RadialGradient(
-                                    colors: [
-                                      Colors.white.withValues(alpha: .88),
-                                      Colors.white.withValues(alpha: .58),
-                                      Colors.white.withValues(alpha: .22),
-                                    ],
-                                    stops: const [0, .62, 1],
-                                  ),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(
-                                        alpha: .26,
-                                      ),
-                                      blurRadius: 30,
-                                      offset: const Offset(0, 18),
-                                    ),
-                                  ],
-                                ),
-                                child: const SizedBox.expand(),
-                              ),
-                              for (final ratio in const [.36, .52, .68, .82])
-                                SizedBox.square(
-                                  dimension: discSize * ratio,
-                                  child: DecoratedBox(
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: Colors.white.withValues(
-                                          alpha: .16,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ClipOval(
-                                child: Artwork(
-                                  url: widget.song.coverUrl,
-                                  size: coverSize,
-                                  borderRadius: coverSize,
-                                  // 横屏唱片大图：任何形态都保持 2x/600 解码档。
-                                  highRes: true,
-                                ),
-                              ),
-                              SizedBox.square(
-                                dimension: discSize * .08,
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: Colors.white.withValues(alpha: .82),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+                  child: isDesktopFormFactor
+                      ? _buildRotatingDisc(available)
+                      : _buildSquareCover(available),
                 );
               },
             ),
           ),
-          // 封面左下角：译/音显示切换（桌面形态另加 `调` 歌词进度按钮）。
-          // 按钮放在拖拽切歌手势层之上，点按不触发切歌。
-          //
-          // `调` 只在桌面形态渲染：它是个单字无说明的 52px 方块，摆在车机
-          // 横屏封面左下角容易被误读成倍速（issue #41）。触屏形态的入口改为
-          // 右上「更多」菜单里的「歌词进度」行（有标题、有偏移读数，见
-          // [LandscapeHeader._showMoreSheet]）与灵动样式下的长按歌词行。
-          Positioned(
-            left: 2,
-            bottom: 4,
-            child: LandscapeLyricToggleColumn(
-              showTranslation: widget.showTranslation,
-              showRomanization: widget.showRomanization,
-              hasTranslation: widget.hasTranslation,
-              hasRomanization: widget.hasRomanization,
-              onToggleTranslation: widget.onToggleTranslation,
-              onToggleRomanization: widget.onToggleRomanization,
-              hasLyricOffset: widget.player.hasLyricOffset,
-              onOpenLyricOffset: isDesktopFormFactor
-                  ? widget.onOpenLyricOffset
-                  : null,
-              buttonSize: widget.compact
-                  ? 32.0
-                  : (isDesktopFormFactor ? 36.0 : 52.0),
+          // 封面左下角的 `调`/译/音 按钮列只在桌面形态渲染：车机形态已把
+          // 译/音 全部下沉到右上「更多」菜单（issue #42），`调` 更早已下沉
+          // （issue #41）。
+          if (isDesktopFormFactor)
+            Positioned(
+              left: 2,
+              bottom: 4,
+              child: LandscapeLyricToggleColumn(
+                showTranslation: widget.showTranslation,
+                showRomanization: widget.showRomanization,
+                hasTranslation: widget.hasTranslation,
+                hasRomanization: widget.hasRomanization,
+                onToggleTranslation: widget.onToggleTranslation,
+                onToggleRomanization: widget.onToggleRomanization,
+                hasLyricOffset: widget.player.hasLyricOffset,
+                onOpenLyricOffset: widget.onOpenLyricOffset,
+                buttonSize: widget.compact ? 32.0 : 36.0,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 车机方形封面：圆角与阴影按边长比例取，避免不同车机分辨率下切角忽大忽小。
+  Widget _buildSquareCover(double available) {
+    final side = (available * (widget.compact ? .92 : 1.0))
+        .clamp(140.0, 520.0)
+        .toDouble();
+    final radius = side * .045;
+    return ExcludeSemantics(
+      excluding: isDesktopPlatform,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(radius),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: .34),
+              blurRadius: 28,
+              offset: const Offset(0, 14),
+            ),
+          ],
+        ),
+        child: Artwork(
+          url: widget.song.coverUrl,
+          size: side,
+          borderRadius: radius,
+          // 横屏封面大图：任何形态都保持 2x/600 解码档。
+          highRes: true,
+        ),
+      ),
+    );
+  }
+
+  /// 桌面旋转唱片（原封面观感，保留盘心白点与多层圆环）。
+  Widget _buildRotatingDisc(double available) {
+    final discSize = (available * (widget.compact ? .84 : .9))
+        .clamp(150.0, 330.0)
+        .toDouble();
+    final coverSize = discSize * (widget.compact ? .58 : .70);
+
+    // 旋转唱片是纯装饰动画，仅桌面 Windows 排除语义树
+    // （AXTree 竞态），移动端保留
+    return ExcludeSemantics(
+      excluding: isDesktopPlatform,
+      child: SizedBox.square(
+        dimension: discSize,
+        child: AnimatedBuilder(
+          animation: _rotationController,
+          builder: (context, child) {
+            return Transform.rotate(
+              angle: _rotationController.value * math.pi * 2,
+              child: child,
+            );
+          },
+          // 静态唱片内容外包 RepaintBoundary：每帧只有外层
+          // Transform.rotate 变化，唱片栅格（含 30px 阴影模糊
+          // 与多层圆环描边）因此能命中缓存，不必逐帧重绘。
+          child: RepaintBoundary(
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: RadialGradient(
+                      colors: [
+                        Colors.white.withValues(alpha: .88),
+                        Colors.white.withValues(alpha: .58),
+                        Colors.white.withValues(alpha: .22),
+                      ],
+                      stops: const [0, .62, 1],
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: .26),
+                        blurRadius: 30,
+                        offset: const Offset(0, 18),
+                      ),
+                    ],
+                  ),
+                  child: const SizedBox.expand(),
+                ),
+                for (final ratio in const [.36, .52, .68, .82])
+                  SizedBox.square(
+                    dimension: discSize * ratio,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: .16),
+                        ),
+                      ),
+                    ),
+                  ),
+                ClipOval(
+                  child: Artwork(
+                    url: widget.song.coverUrl,
+                    size: coverSize,
+                    borderRadius: coverSize,
+                    // 横屏唱片大图：任何形态都保持 2x/600 解码档。
+                    highRes: true,
+                  ),
+                ),
+                SizedBox.square(
+                  dimension: discSize * .08,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: Colors.white.withValues(alpha: .82),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
-        ],
+        ),
       ),
     );
   }
@@ -740,19 +830,23 @@ class LandscapeRightPanel extends StatelessWidget {
                       currentSong.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
+                      // issue #42：歌词上方的歌名/歌手比左侧顶部那块还小，
+                      // 整页「头轻脚重」；同步抬到 20/26dp 并收紧间距。
                       style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        color: Colors.white.withValues(alpha: .92),
-                        fontSize: compact ? 18 : 22,
+                        color: Colors.white.withValues(alpha: .94),
+                        fontSize: compact ? 20 : 26,
                         fontWeight: FontWeight.w900,
+                        letterSpacing: -0.2,
                       ),
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 3),
                     Text(
                       currentSong.artist,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        color: Colors.white.withValues(alpha: .6),
+                        color: Colors.white.withValues(alpha: .66),
+                        fontSize: compact ? 13.5 : 15.5,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -1040,35 +1134,9 @@ class _LandscapeLyricPanelState extends State<LandscapeLyricPanel> {
       );
     }
 
-    final fontSize = widget.compact ? 26.0 : 34.0;
-    final inactiveFontSize = widget.compact ? 18.0 : 24.0;
-
-    // 与移动端 MobileLyricList 同一层级策略：用户滚动时锚点行不放大字号，
-    // 仅把颜色加重到移动端聚焦行的量级（主行 alpha 0.85 / 译行 0.70）。
-    final lyricStyle = LyricStyles.default1.copyWith(
-      textStyle: Theme.of(context).textTheme.titleLarge!.copyWith(
-        color: Colors.white.withValues(alpha: .34),
-        fontSize: inactiveFontSize,
-        height: 1.18,
-        fontWeight: FontWeight.w800,
-      ),
-      activeStyle: Theme.of(context).textTheme.headlineMedium!.copyWith(
-        color: Colors.white.withValues(alpha: .34),
-        fontSize: fontSize,
-        height: 1.18,
-        fontWeight: FontWeight.w900,
-      ),
-      selectedColor: Colors.white.withValues(alpha: .85),
-      selectedTranslationColor: Colors.white.withValues(alpha: .70),
-      lineGap: widget.compact ? 10 : 16,
-      contentPadding: EdgeInsets.symmetric(
-        horizontal: 24,
-        vertical: widget.compact ? 20 : 40,
-      ),
-      fadeRange: FadeRange(top: 40, bottom: 40),
-      textAlign: TextAlign.left,
-      contentAlignment: CrossAxisAlignment.start,
-      activeHighlightColor: Colors.white,
+    final lyricStyle = landscapeLyricStyleFor(
+      Theme.of(context).textTheme,
+      compact: widget.compact,
     );
 
     return ExcludeSemantics(
@@ -1321,4 +1389,59 @@ class _LandscapeSquareToggle extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 车机/PC 分栏歌词面板的 flutter_lyric 样式。
+///
+/// 抽成纯函数有两个原因：
+/// 1. 字号层级（主行 / 未激活行 / 译文行）是 issue #42 的核心诉求，真正
+///    落在 `LyricView` 的 painter 里，widget 测试点不到，只能对着样式断言；
+/// 2. 后续「歌词样式」（字重/行距/对齐）设置直接改这里的入参，不必在
+///    `build` 里堆条件。
+///
+/// 与移动端 [MobileLyricList] / PC [DesktopLyricList] 同一层级策略：用户
+/// 滚动时锚点行不放大字号，仅把颜色加重到移动端聚焦行的量级。
+LyricStyle landscapeLyricStyleFor(
+  TextTheme textTheme, {
+  required bool compact,
+}) {
+  final fontSize = compact ? 26.0 : 34.0;
+  final inactiveFontSize = compact ? 18.0 : 24.0;
+  return LyricStyles.default1.copyWith(
+    textStyle: textTheme.titleLarge!.copyWith(
+      color: Colors.white.withValues(alpha: .34),
+      fontSize: inactiveFontSize,
+      height: 1.18,
+      fontWeight: FontWeight.w800,
+    ),
+    activeStyle: textTheme.headlineMedium!.copyWith(
+      color: Colors.white.withValues(alpha: .34),
+      fontSize: fontSize,
+      height: 1.18,
+      fontWeight: FontWeight.w900,
+    ),
+    // 翻译/音译行（issue #42）：原先没覆盖 translationStyle，一直吃
+    // flutter_lyric 默认的 12dp，在主歌词 26/34dp 旁边小到几乎看不清。
+    // 这里配到主歌词的 0.62~0.65，并把「译行紧跟在主行下」与「下一句主
+    // 歌词前」的间距分开，避免译行贴到下一句。
+    translationStyle: textTheme.titleLarge!.copyWith(
+      color: Colors.white.withValues(alpha: .62),
+      fontSize: compact ? 18 : 22,
+      height: 1.22,
+      fontWeight: FontWeight.w600,
+    ),
+    translationActiveColor: Colors.white.withValues(alpha: .88),
+    translationLineGap: compact ? 3 : 5,
+    selectedColor: Colors.white.withValues(alpha: .85),
+    selectedTranslationColor: Colors.white.withValues(alpha: .70),
+    lineGap: compact ? 12 : 20,
+    contentPadding: EdgeInsets.symmetric(
+      horizontal: 24,
+      vertical: compact ? 20 : 40,
+    ),
+    fadeRange: FadeRange(top: 40, bottom: 40),
+    textAlign: TextAlign.left,
+    contentAlignment: CrossAxisAlignment.start,
+    activeHighlightColor: Colors.white,
+  );
 }

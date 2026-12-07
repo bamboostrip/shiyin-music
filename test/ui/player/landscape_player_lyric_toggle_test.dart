@@ -113,6 +113,20 @@ class _FakePlayerController extends ChangeNotifier implements PlayerController {
   @override
   Future<void> resetLyricOffset() async {}
 
+  // 「更多」菜单构建期要读的档位/状态标签（issue #42 把译/音收进菜单后，
+  // 这些用例会真正打开该菜单）。
+  @override
+  String get playbackSpeedLabel => '1x';
+
+  @override
+  bool get isAudioEffectsSupported => false;
+
+  @override
+  bool get isSleepTimerActive => false;
+
+  @override
+  bool get isSleepFinishCurrentSong => false;
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -219,16 +233,95 @@ void main() {
       expect(find.byTooltip('拼音/音译 (已关闭)'), findsNothing);
     });
 
-    testWidgets('车机横屏：同样渲染并可用，切换结果落盘共用设置', (tester) async {
+    testWidgets('车机横屏：封面左下不再挂译/音按钮，改由「更多」菜单切换并落盘', (tester) async {
       await pumpContent(tester, desktop: false);
 
-      expect(find.byTooltip('翻译 (已开启)'), findsOneWidget);
-      await tester.tap(find.byTooltip('翻译 (已开启)'));
-      await tester.pump();
+      // issue #42：封面左下角那只小方块列在车机上挡封面又不好认，已整体收进
+      // 右上「更多」菜单——封面区不再出现任何开关按钮。
+      expect(find.byTooltip('翻译 (已开启)'), findsNothing);
+      expect(find.byTooltip('拼音/音译 (已关闭)'), findsNothing);
 
-      expect(find.byTooltip('翻译 (已关闭)'), findsOneWidget);
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+      expect(find.text('歌词翻译'), findsOneWidget);
+
+      // 1280x800 下菜单行会落到首屏外（真机用户上滑后再点），先滚出来。
+      await tester.ensureVisible(find.text('歌词翻译'));
+      await tester.pumpAndSettle();
+      expect(find.text('翻译已开启 · 点击关闭'), findsOneWidget);
+
+      await tester.tap(find.text('歌词翻译'));
+      await tester.pumpAndSettle();
+
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getBool(kLyricShowTranslationPrefKey), isFalse);
+
+      // 再开一次菜单：状态文案随开关翻转，证明设置回流到了页面状态。
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('翻译已关闭 · 点击开启'));
+      await tester.pumpAndSettle();
+      expect(find.text('翻译已关闭 · 点击开启'), findsOneWidget);
+    });
+
+    testWidgets('车机横屏：菜单里可开「音」并落盘', (tester) async {
+      await pumpContent(tester, desktop: false);
+
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('歌词音译'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('歌词音译'));
+      await tester.pumpAndSettle();
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool(kLyricShowRomanizationPrefKey), isTrue);
+
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('歌词音译'));
+      await tester.pumpAndSettle();
+      expect(find.text('音译已开启 · 点击关闭'), findsOneWidget);
+    });
+
+    testWidgets('车机模式（左侧滑入面板）：译/音行同样落在面板里', (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      ThemeController();
+      await ThemeController.instance.setCarModeEnabled(true);
+      addTearDown(() async {
+        await ThemeController.instance.setCarModeEnabled(false);
+      });
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      debugDesktopFormFactorOverride = false;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: LandscapeHeader(
+              player: player,
+              auth: auth,
+              song: _song,
+              onClose: () {},
+              compact: false,
+              onArtistTap: (_) {},
+              hasTranslation: true,
+              hasRomanization: true,
+              onToggleTranslation: (_) {},
+              onToggleRomanization: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(GridView), findsOneWidget);
+      expect(find.text('歌词翻译'), findsOneWidget);
+      expect(find.text('歌词音译'), findsOneWidget);
     });
 
     testWidgets('车机/横屏：灵动样式改用 Apple 歌词组件', (tester) async {
@@ -253,24 +346,26 @@ void main() {
       expect(find.text('调'), findsOneWidget);
     });
 
-    testWidgets('车机横屏：不渲染 `调`，但译/音开关仍在（不得连带整列消失）', (tester) async {
+    testWidgets('车机横屏：封面左下角整列不渲染（`调`/译/音 都进了「更多」菜单）', (tester) async {
       await pumpContent(tester, desktop: false);
 
       expect(find.text('调'), findsNothing);
-      expect(find.byTooltip('翻译 (已开启)'), findsOneWidget);
-      expect(find.byTooltip('拼音/音译 (已关闭)'), findsOneWidget);
+      expect(find.byTooltip('翻译 (已开启)'), findsNothing);
+      expect(find.byTooltip('拼音/音译 (已关闭)'), findsNothing);
+      // 替代入口必须在：否则等于把开关藏没了。
+      expect(find.byTooltip('更多'), findsOneWidget);
     });
 
-    testWidgets('车机横屏：歌词无译/音时开关列整体为空也不报错', (tester) async {
-      // 隐藏 `调` 后，纯中文歌词（无翻译/音译）会让这一列一个子项都不渲染：
-      // 这以前不可能发生（`调` 恒常驻），必须确认空 Column 不会带来布局异常。
+    testWidgets('车机横屏：歌词无译/音时「更多」菜单不出现这两行', (tester) async {
       player.lyrics = const [LyricLine(time: Duration.zero, text: '第一行')];
       await pumpContent(tester, desktop: false);
 
-      expect(find.text('调'), findsNothing);
-      expect(find.text('译'), findsNothing);
-      expect(find.text('音'), findsNothing);
-      expect(tester.takeException(), isNull, reason: '空开关列不得产生布局/渲染异常');
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('歌词翻译'), findsNothing);
+      expect(find.text('歌词音译'), findsNothing);
+      expect(tester.takeException(), isNull, reason: '缺译/音时菜单不得异常');
     });
   });
 }
