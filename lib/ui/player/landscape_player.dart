@@ -4,7 +4,6 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_lyric/flutter_lyric.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
@@ -28,8 +27,7 @@ import 'desktop_lyric_list.dart';
 import 'lyric_display_mode.dart';
 import 'lyric_offset_sheet.dart';
 import 'lyric_seek_pointer_button.dart';
-import 'lyric_views.dart'
-    show kLyricShowRomanizationPrefKey, kLyricShowTranslationPrefKey;
+import 'lyric_toggle_controller.dart';
 import 'player_controls.dart';
 import 'song_info_sheet.dart';
 
@@ -61,34 +59,19 @@ class LandscapePlayerContent extends StatefulWidget {
 }
 
 class _LandscapePlayerContentState extends State<LandscapePlayerContent> {
-  bool _showTranslation = true;
-  bool _showRomanization = false;
+  /// 译/音开关（与车机沉浸版式共用同一份持久化设置）。
+  final _toggles = LyricToggleController();
 
   @override
   void initState() {
     super.initState();
-    _loadSettings();
+    unawaited(_toggles.load());
   }
 
-  Future<void> _loadSettings() async {
-    final prefs = await SharedPreferences.getInstance();
-    if (!mounted) return;
-    setState(() {
-      _showTranslation = prefs.getBool(kLyricShowTranslationPrefKey) ?? true;
-      _showRomanization = prefs.getBool(kLyricShowRomanizationPrefKey) ?? false;
-    });
-  }
-
-  Future<void> _setShowTranslation(bool show) async {
-    setState(() => _showTranslation = show);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(kLyricShowTranslationPrefKey, show);
-  }
-
-  Future<void> _setShowRomanization(bool show) async {
-    setState(() => _showRomanization = show);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(kLyricShowRomanizationPrefKey, show);
+  @override
+  void dispose() {
+    _toggles.dispose();
+    super.dispose();
   }
 
   /// 打开「歌词进度」锚定面板（封面开关列的 `调` 按钮 / 歌词列表右键）。
@@ -109,119 +92,122 @@ class _LandscapePlayerContentState extends State<LandscapePlayerContent> {
     final hasRomanization = lyrics.any(
       (l) => l.romanization?.isNotEmpty == true,
     );
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final compact = constraints.maxHeight < 350;
-        final content = Column(
-          children: [
-            LandscapeHeader(
-              player: widget.player,
-              auth: widget.auth,
-              song: widget.song,
-              onClose: widget.onClose,
-              compact: compact,
-              onArtistTap: widget.onArtistTap,
-              // 车机形态下封面不再挂 译/音 按钮列（issue #42），开关下沉到
-              // 右上「更多」菜单：这里把状态与回调透传过去。
-              showTranslation: _showTranslation,
-              showRomanization: _showRomanization,
-              hasTranslation: hasTranslation,
-              hasRomanization: hasRomanization,
-              onToggleTranslation: _setShowTranslation,
-              onToggleRomanization: _setShowRomanization,
-            ),
-            SizedBox(height: compact ? 2 : 10),
-            Expanded(
-              child: Row(
-                children: [
-                  // 车机封面改方形后可等比放大到左栏极限（issue #42），
-                  // 9:12 会让右栏白占宽度，这里收成 10:11。
-                  Expanded(
-                    flex: 10,
-                    child: LandscapeArtworkShowcase(
-                      player: widget.player,
-                      song: widget.song,
-                      compact: compact,
-                      showTranslation: _showTranslation,
-                      showRomanization: _showRomanization,
-                      hasTranslation: hasTranslation,
-                      hasRomanization: hasRomanization,
-                      onToggleTranslation: _setShowTranslation,
-                      onToggleRomanization: _setShowRomanization,
-                      onOpenLyricOffset: _openLyricOffsetMenu,
-                    ),
-                  ),
-                  SizedBox(width: compact ? 14 : 24),
-                  Expanded(
-                    flex: 11,
-                    child: LandscapeRightPanel(
-                      player: widget.player,
-                      auth: widget.auth,
-                      song: widget.song,
-                      onQueue: widget.onQueue,
-                      compact: compact,
-                      // 进度/控制已下沉到页面底部常驻播放栏时，右栏只留歌名 + 歌词，
-                      // 歌词区域顺势吃满剩余高度。
-                      showTransport: !useBottomBar,
-                      showTranslation: _showTranslation,
-                      showRomanization: _showRomanization,
-                      onOpenLyricOffset: _openLyricOffsetMenu,
-                    ),
-                  ),
-                ],
+    return AnimatedBuilder(
+      animation: _toggles,
+      builder: (context, _) => LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxHeight < 350;
+          final content = Column(
+            children: [
+              LandscapeHeader(
+                player: widget.player,
+                auth: widget.auth,
+                song: widget.song,
+                onClose: widget.onClose,
+                compact: compact,
+                onArtistTap: widget.onArtistTap,
+                // 车机形态下封面不再挂 译/音 按钮列（issue #42），开关下沉到
+                // 右上「更多」菜单：这里把状态与回调透传过去。
+                showTranslation: _toggles.showTranslation,
+                showRomanization: _toggles.showRomanization,
+                hasTranslation: hasTranslation,
+                hasRomanization: hasRomanization,
+                onToggleTranslation: _toggles.setShowTranslation,
+                onToggleRomanization: _toggles.setShowRomanization,
               ),
-            ),
-          ],
-        );
-
-        if (!useBottomBar) {
-          return Padding(
-            // 车机横屏（issue #42「全屏样式」）：外留白收窄，封面/歌词尽量
-            // 铺满屏幕；上下仍留一点安全余量给车机系统栏。
-            padding: EdgeInsets.fromLTRB(
-              compact ? 12 : 20,
-              compact ? 2 : 6,
-              compact ? 14 : 22,
-              compact ? 8 : 12,
-            ),
-            child: content,
-          );
-        }
-
-        return Column(
-          children: [
-            Expanded(
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(
-                  compact ? 14 : 24,
-                  compact ? 4 : 10,
-                  compact ? 16 : 30,
-                  compact ? 8 : 16,
+              SizedBox(height: compact ? 2 : 10),
+              Expanded(
+                child: Row(
+                  children: [
+                    // 车机封面改方形后可等比放大到左栏极限（issue #42），
+                    // 9:12 会让右栏白占宽度，这里收成 10:11。
+                    Expanded(
+                      flex: 10,
+                      child: LandscapeArtworkShowcase(
+                        player: widget.player,
+                        song: widget.song,
+                        compact: compact,
+                        showTranslation: _toggles.showTranslation,
+                        showRomanization: _toggles.showRomanization,
+                        hasTranslation: hasTranslation,
+                        hasRomanization: hasRomanization,
+                        onToggleTranslation: _toggles.setShowTranslation,
+                        onToggleRomanization: _toggles.setShowRomanization,
+                        onOpenLyricOffset: _openLyricOffsetMenu,
+                      ),
+                    ),
+                    SizedBox(width: compact ? 14 : 24),
+                    Expanded(
+                      flex: 11,
+                      child: LandscapeRightPanel(
+                        player: widget.player,
+                        auth: widget.auth,
+                        song: widget.song,
+                        onQueue: widget.onQueue,
+                        compact: compact,
+                        // 进度/控制已下沉到页面底部常驻播放栏时，右栏只留歌名 + 歌词，
+                        // 歌词区域顺势吃满剩余高度。
+                        showTransport: !useBottomBar,
+                        showTranslation: _toggles.showTranslation,
+                        showRomanization: _toggles.showRomanization,
+                        onOpenLyricOffset: _openLyricOffsetMenu,
+                      ),
+                    ),
+                  ],
                 ),
-                child: content,
               ),
-            ),
-            // 播放页内复用常驻底栏：禁止再进一层播放页，最左加「收起」返回主界面。
-            // 桌面端歌名可点进歌曲详情页：内嵌处拿不到内容区 Navigator，
-            // 发请求走 shell（先退播放页、再推入内容区，侧栏保留）；
-            // 车机保持不可点（详情页是桌面版式）。
-            DesktopPlayerBar(
-              player: widget.player,
-              auth: widget.auth,
-              overlayDark: true,
-              openPlayerPageEnabled: false,
-              onCollapse: widget.onClose,
-              onOpenSongDetail: isDesktopFormFactor
-                  ? (song, tab) =>
-                        widget.player.openSongDetailRequest.value = (
-                          song: song,
-                          commentsTab: tab == SongDetailTab.comments,
-                        )
-                  : null,
-            ),
-          ],
-        );
-      },
+            ],
+          );
+
+          if (!useBottomBar) {
+            return Padding(
+              // 车机横屏（issue #42「全屏样式」）：外留白收窄，封面/歌词尽量
+              // 铺满屏幕；上下仍留一点安全余量给车机系统栏。
+              padding: EdgeInsets.fromLTRB(
+                compact ? 12 : 20,
+                compact ? 2 : 6,
+                compact ? 14 : 22,
+                compact ? 8 : 12,
+              ),
+              child: content,
+            );
+          }
+
+          return Column(
+            children: [
+              Expanded(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    compact ? 14 : 24,
+                    compact ? 4 : 10,
+                    compact ? 16 : 30,
+                    compact ? 8 : 16,
+                  ),
+                  child: content,
+                ),
+              ),
+              // 播放页内复用常驻底栏：禁止再进一层播放页，最左加「收起」返回主界面。
+              // 桌面端歌名可点进歌曲详情页：内嵌处拿不到内容区 Navigator，
+              // 发请求走 shell（先退播放页、再推入内容区，侧栏保留）；
+              // 车机保持不可点（详情页是桌面版式）。
+              DesktopPlayerBar(
+                player: widget.player,
+                auth: widget.auth,
+                overlayDark: true,
+                openPlayerPageEnabled: false,
+                onCollapse: widget.onClose,
+                onOpenSongDetail: isDesktopFormFactor
+                    ? (song, tab) =>
+                          widget.player.openSongDetailRequest.value = (
+                            song: song,
+                            commentsTab: tab == SongDetailTab.comments,
+                          )
+                    : null,
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 }
@@ -1456,3 +1442,6 @@ LyricStyle landscapeLyricStyleFor(
     activeHighlightColor: Colors.white,
   );
 }
+
+
+

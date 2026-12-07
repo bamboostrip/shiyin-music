@@ -13,14 +13,14 @@ import 'desktop_lyric_list.dart';
 import 'lyric_bottom_bar.dart';
 import 'lyric_display_mode.dart';
 import 'lyric_offset_sheet.dart';
+import 'lyric_toggle_controller.dart'
+    show kLyricShowRomanizationPrefKey, kLyricShowTranslationPrefKey;
 import 'mobile_lyric_list.dart';
 import 'player_controls.dart';
 
 export 'lyric_karaoke_text.dart';
-
-/// 译/音显示开关持久化键（移动端歌词页与 PC/车机分栏播放页共用同一份设置）。
-const String kLyricShowTranslationPrefKey = 'settings.lyric_show_translation';
-const String kLyricShowRomanizationPrefKey = 'settings.lyric_show_romanization';
+export 'lyric_toggle_controller.dart'
+    show kLyricShowRomanizationPrefKey, kLyricShowTranslationPrefKey;
 
 class LyricPlayerPage extends StatefulWidget {
   const LyricPlayerPage({
