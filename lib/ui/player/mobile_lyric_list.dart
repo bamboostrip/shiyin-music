@@ -29,6 +29,7 @@ class MobileLyricList extends StatefulWidget {
     required this.lyricScale,
     required this.isPageVisible,
     this.motionStyle = LyricMotionStyle.standard,
+    this.appearance = LyricAppearance.defaults,
     this.onLongPressLine,
   });
 
@@ -43,6 +44,9 @@ class MobileLyricList extends StatefulWidget {
 
   /// 歌词动效样式（issue #26）。列表只消费标准/景深；灵动由页面层替换为整页 Apple 歌词组件。
   final LyricMotionStyle motionStyle;
+
+  /// 歌词外观：字重 / 对齐 / 行距（issue #42）。默认 = 改动前观感。
+  final LyricAppearance appearance;
 
   /// 长按歌词行（打开「调整歌词进度」弹层；与详情弹层入口同一个）。
   final VoidCallback? onLongPressLine;
@@ -507,9 +511,11 @@ class _MobileLyricListState extends State<MobileLyricList>
                     // 3. 其他非播放歌词：标准字号与字重
                     final double fontSize =
                         (isPlaying ? 26.0 : 20.0) * widget.lyricScale;
+                    // 字重/对齐/行距（issue #42）跟随「歌词样式」设置。
+                    final appearance = widget.appearance;
                     final fontWeight = isPlaying
-                        ? FontWeight.w900
-                        : FontWeight.w700;
+                        ? appearance.fontWeight.active
+                        : appearance.fontWeight.inactive;
 
                     // 颜色层级：
                     // - 正在播放：高亮白（若有逐字打点则由 LyricText 动态渐变呈现）
@@ -542,13 +548,16 @@ class _MobileLyricListState extends State<MobileLyricList>
                         active: true,
                         position: _smoothPosition,
                         styleOverride: mainTextStyle,
-                        textAlign: TextAlign.start,
+                        textAlign: appearance.alignment.textAlign,
                       );
                     } else {
                       mainWidget = AnimatedDefaultTextStyle(
                         duration: const Duration(milliseconds: 180),
                         style: mainTextStyle,
-                        child: Text(line.text),
+                        child: Text(
+                          line.text,
+                          textAlign: appearance.alignment.textAlign,
+                        ),
                       );
                     }
 
@@ -582,7 +591,10 @@ class _MobileLyricListState extends State<MobileLyricList>
                       // 与详情弹层里的「歌词进度」同一个弹层）。
                       onLongPress: widget.onLongPressLine,
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 8.5),
+                        padding: EdgeInsets.symmetric(
+                          // 行距档位（issue #42）按倍数缩放行内上下留白。
+                          vertical: 8.5 * appearance.lineSpacing.factor,
+                        ),
                         child: LyricLineMotion(
                           style: widget.motionStyle,
                           // 手动滚动时的准星行保持清晰，便于找句；其余行按
@@ -591,18 +603,20 @@ class _MobileLyricListState extends State<MobileLyricList>
                               ? 0
                               : (index - _activeLyricIndex).abs(),
                           child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                            crossAxisAlignment:
+                                appearance.alignment.crossAxisAlignment,
                             children: [
                               mainWidget,
                               if (showTrans) ...[
                                 const SizedBox(height: 4),
                                 Text(
                                   line.translation!,
+                                  textAlign: appearance.alignment.textAlign,
                                   style: TextStyle(
                                     color: transColor,
                                     fontSize: 14.5 * widget.lyricScale,
                                     height: 1.26,
-                                    fontWeight: FontWeight.w600,
+                                    fontWeight: appearance.fontWeight.inactive,
                                   ),
                                 ),
                               ],
@@ -610,11 +624,12 @@ class _MobileLyricListState extends State<MobileLyricList>
                                 const SizedBox(height: 3),
                                 Text(
                                   line.romanization!,
+                                  textAlign: appearance.alignment.textAlign,
                                   style: TextStyle(
                                     color: romColor,
                                     fontSize: 13.5 * widget.lyricScale,
                                     height: 1.24,
-                                    fontWeight: FontWeight.w500,
+                                    fontWeight: appearance.fontWeight.inactive,
                                   ),
                                 ),
                               ],

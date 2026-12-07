@@ -19,6 +19,9 @@ class _FakeAuthController extends Fake implements AuthController {}
 class _FakeMusicApi extends Fake implements MusicApi {}
 
 class _FakePlayerController extends Fake implements PlayerController {
+  /// 歌词样式设置（issue #42）：本文件用例不验证样式，用默认值即可。
+  @override
+  LyricAppearance lyricAppearance = LyricAppearance.defaults;
   bool showUnavailableSongsValue = false;
   final List<bool> showUnavailableSongsToggles = <bool>[];
 

@@ -21,6 +21,9 @@ import 'package:shiyin_music/ui/settings/playback_settings_section.dart';
 
 /// 本节 build 会读的只读状态全部给默认值（仓库单测禁止真实音频引擎）。
 class _FakePlayerController extends Fake implements PlayerController {
+  /// 歌词样式设置（issue #42）：本文件用例不验证样式，用默认值即可。
+  @override
+  LyricAppearance lyricAppearance = LyricAppearance.defaults;
   @override
   AudioQuality get audioQuality => AudioQuality.standard;
 

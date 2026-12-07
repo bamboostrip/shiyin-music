@@ -6,6 +6,7 @@ import '../../services/music_api.dart';
 import '../settings/playback_settings_section.dart';
 import '../widgets/audio_quality_sheet.dart';
 import '../widgets/lyric_motion_style_sheet.dart';
+import '../widgets/lyric_style_sheet.dart';
 
 /// 「播放设置」二级页。
 ///
@@ -48,6 +49,15 @@ class PlaybackSettingsPage extends StatelessWidget {
     await player.setLyricMotionStyle(style);
   }
 
+  Future<void> _selectLyricStyle(BuildContext context) async {
+    final appearance = await showLyricStyleSheet(
+      context: context,
+      selected: player.lyricAppearance,
+    );
+    if (appearance == null) return;
+    await player.setLyricAppearance(appearance);
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -67,6 +77,7 @@ class PlaybackSettingsPage extends StatelessWidget {
                     _selectDefaultAudioQuality(context),
                 onSelectLyricMotionStyle: () =>
                     _selectLyricMotionStyle(context),
+                onSelectLyricStyle: () => _selectLyricStyle(context),
               ),
             ],
           );

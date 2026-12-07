@@ -52,6 +52,17 @@ mixin _PlayerSettings on _PlayerControllerBase {
     notifyListeners();
   }
 
+  /// 设置播放页歌词外观（字重 / 对齐 / 行距，issue #42）。
+  ///
+  /// 车机/PC 分栏歌词面板与移动端歌词列表共用一份设置；同值幂等。
+  Future<void> setLyricAppearance(LyricAppearance appearance) async {
+    if (lyricAppearance == appearance) return;
+    lyricAppearance = appearance;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_lyricAppearanceSettingKey, appearance.encode());
+    notifyListeners();
+  }
+
   /// 开关「搜索点歌替换播放队列」（issue #6-3：默认关 = 插入当前队列）。
   Future<void> setSearchPlayReplaceQueue(bool enabled) async {
     if (searchPlayReplaceQueue == enabled) return;
@@ -493,6 +504,9 @@ mixin _PlayerSettings on _PlayerControllerBase {
         lyricPageSkipButtonsEnabled;
     lyricMotionStyle = LyricMotionStyle.fromStorageValue(
       prefs.getString(_lyricMotionStyleSettingKey),
+    );
+    lyricAppearance = LyricAppearance.decode(
+      prefs.getString(_lyricAppearanceSettingKey),
     );
     searchPlayReplaceQueue =
         prefs.getBool(_searchPlayReplaceQueueSettingKey) ??

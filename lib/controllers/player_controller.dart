@@ -212,6 +212,8 @@ const _lyricPageSkipButtonsSettingKey = 'settings.lyric_page_skip_buttons';
 // 播放页歌词动效样式（issue #26）：默认 standard（现有样式，性能最好）；
 // lively = Apple Music 风（当前句弹性放大 + 上下行模糊渐隐）。
 const _lyricMotionStyleSettingKey = 'settings.lyric_motion_style';
+// 播放页歌词外观（issue #42）：字重|对齐|行距 三合一，默认 = 改动前观感。
+const _lyricAppearanceSettingKey = 'settings.lyric_appearance';
 // 搜索点歌替换播放队列（issue #6-3）：默认关 = 只把该曲插入当前队列播放
 // （不摧毁正在听的歌单）；打开 = 用搜索结果整体替换队列（旧行为）。
 const _searchPlayReplaceQueueSettingKey = 'settings.search_play_replace_queue';
@@ -1106,6 +1108,13 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   /// 轻微模糊渐隐。移动端歌词页与 PC 播放页共用；桌面歌词悬浮窗与车机
   /// flutter_lyric 视图暂不跟进。
   LyricMotionStyle lyricMotionStyle = LyricMotionStyle.standard;
+
+  /// 播放页歌词外观：字重 / 对齐 / 行距（issue #42）。
+  ///
+  /// 默认 [LyricAppearance.defaults] = 改动前的观感，没动过设置的用户
+  /// 看不到差异。车机/PC 分栏歌词面板与移动端歌词列表共同消费，落盘见
+  /// [_lyricAppearanceSettingKey]。
+  LyricAppearance lyricAppearance = LyricAppearance.defaults;
 
   /// 搜索点歌时是否用搜索结果替换整个播放队列（issue #6-3）。
   ///

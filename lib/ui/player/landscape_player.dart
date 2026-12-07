@@ -1137,6 +1137,7 @@ class _LandscapeLyricPanelState extends State<LandscapeLyricPanel> {
     final lyricStyle = landscapeLyricStyleFor(
       Theme.of(context).textTheme,
       compact: widget.compact,
+      appearance: player.lyricAppearance,
     );
 
     return ExcludeSemantics(
@@ -1396,29 +1397,31 @@ class _LandscapeSquareToggle extends StatelessWidget {
 /// 抽成纯函数有两个原因：
 /// 1. 字号层级（主行 / 未激活行 / 译文行）是 issue #42 的核心诉求，真正
 ///    落在 `LyricView` 的 painter 里，widget 测试点不到，只能对着样式断言；
-/// 2. 后续「歌词样式」（字重/行距/对齐）设置直接改这里的入参，不必在
-///    `build` 里堆条件。
+/// 2. 「歌词样式」（字重/行距/对齐）设置直接改这里的入参，不必在
+///    `build` 里堆条件（见 [LyricAppearance]）。
 ///
 /// 与移动端 [MobileLyricList] / PC [DesktopLyricList] 同一层级策略：用户
 /// 滚动时锚点行不放大字号，仅把颜色加重到移动端聚焦行的量级。
 LyricStyle landscapeLyricStyleFor(
   TextTheme textTheme, {
   required bool compact,
+  LyricAppearance appearance = LyricAppearance.defaults,
 }) {
   final fontSize = compact ? 26.0 : 34.0;
   final inactiveFontSize = compact ? 18.0 : 24.0;
+  final align = appearance.alignment;
   return LyricStyles.default1.copyWith(
     textStyle: textTheme.titleLarge!.copyWith(
       color: Colors.white.withValues(alpha: .34),
       fontSize: inactiveFontSize,
       height: 1.18,
-      fontWeight: FontWeight.w800,
+      fontWeight: appearance.fontWeight.inactive,
     ),
     activeStyle: textTheme.headlineMedium!.copyWith(
       color: Colors.white.withValues(alpha: .34),
       fontSize: fontSize,
       height: 1.18,
-      fontWeight: FontWeight.w900,
+      fontWeight: appearance.fontWeight.active,
     ),
     // 翻译/音译行（issue #42）：原先没覆盖 translationStyle，一直吃
     // flutter_lyric 默认的 12dp，在主歌词 26/34dp 旁边小到几乎看不清。
@@ -1428,20 +1431,20 @@ LyricStyle landscapeLyricStyleFor(
       color: Colors.white.withValues(alpha: .62),
       fontSize: compact ? 18 : 22,
       height: 1.22,
-      fontWeight: FontWeight.w600,
+      fontWeight: appearance.fontWeight.inactive,
     ),
     translationActiveColor: Colors.white.withValues(alpha: .88),
     translationLineGap: compact ? 3 : 5,
     selectedColor: Colors.white.withValues(alpha: .85),
     selectedTranslationColor: Colors.white.withValues(alpha: .70),
-    lineGap: compact ? 12 : 20,
+    lineGap: appearance.scaleLineGap(compact ? 12 : 20),
     contentPadding: EdgeInsets.symmetric(
       horizontal: 24,
       vertical: compact ? 20 : 40,
     ),
     fadeRange: FadeRange(top: 40, bottom: 40),
-    textAlign: TextAlign.left,
-    contentAlignment: CrossAxisAlignment.start,
+    textAlign: align.textAlign,
+    contentAlignment: align.crossAxisAlignment,
     activeHighlightColor: Colors.white,
   );
 }

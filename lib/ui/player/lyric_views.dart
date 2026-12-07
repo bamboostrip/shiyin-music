@@ -312,6 +312,7 @@ class _LyricPlayerPageState extends State<LyricPlayerPage>
                     showRomanization: _showRomanization,
                     lyricScale: _lyricScale,
                     motionStyle: widget.player.lyricMotionStyle,
+                    appearance: widget.player.lyricAppearance,
                     isPageVisible: widget.isPageVisible,
                     onLongPressLine: openLyricOffsetSheet,
                   ),
@@ -382,6 +383,7 @@ class LyricViewport extends StatelessWidget {
       showRomanization: displayMode == LyricDisplayMode.lyricsWithRomanization,
       lyricScale: lyricScale,
       motionStyle: motionStyle,
+      appearance: player.lyricAppearance,
       isPageVisible: isPageVisible,
     );
   }

@@ -9,6 +9,9 @@ import 'package:shiyin_music/ui/pages/desktop_lyrics_settings_page.dart';
 
 class _FakePlayerController extends ChangeNotifier
     implements PlayerController {
+  /// 歌词样式设置（issue #42）：本文件用例不验证样式，用默认值即可。
+  @override
+  LyricAppearance lyricAppearance = LyricAppearance.defaults;
   @override
   bool isPersonalFmActive = false;
 

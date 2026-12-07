@@ -6,6 +6,9 @@ import 'package:shiyin_music/ui/player/lyric_line_motion.dart';
 import 'package:shiyin_music/ui/player/mobile_lyric_list.dart';
 
 class _FakePlayerController extends ChangeNotifier implements PlayerController {
+  /// 歌词样式设置（issue #42）：本文件用例不验证样式，用默认值即可。
+  @override
+  LyricAppearance lyricAppearance = LyricAppearance.defaults;
   @override
   bool isPersonalFmActive = false;
 
@@ -594,5 +597,76 @@ void main() {
 
     expect(insideMotion(ImageFiltered), findsNothing);
     expect(insideMotion(Transform), findsNothing);
+  });
+  // 歌词样式（issue #42）：字重 / 对齐 / 行距由 LyricAppearance 驱动，
+  // 默认值必须与改动前观感一致（当前行 900 / 其余行 700、左对齐）。
+  group('歌词样式设置（issue #42）', () {
+    MobileLyricList build(LyricAppearance appearance) => MobileLyricList(
+      player: _FakePlayerController(initialPosition: Duration.zero),
+      songHash: 'hash1',
+      lyrics: testLyrics,
+      activeIndex: 0,
+      showTranslation: true,
+      showRomanization: false,
+      lyricScale: 1.0,
+      isPageVisible: true,
+      appearance: appearance,
+    );
+
+    /// 主歌词行的样式挂在 AnimatedDefaultTextStyle 上（Text 自身不带 style，
+    /// 由外层继承），译文/音译行则是行内 style。
+    TextStyle mainStyleOf(WidgetTester tester, String text) => tester
+        .widget<AnimatedDefaultTextStyle>(
+          find
+              .ancestor(
+                of: find.text(text),
+                matching: find.byType(AnimatedDefaultTextStyle),
+              )
+              .first,
+        )
+        .style;
+
+    TextStyle inlineStyleOf(WidgetTester tester, String text) =>
+        tester.widget<Text>(find.text(text)).style!;
+
+    testWidgets('默认外观：左对齐、当前行 900、其余行 700', (tester) async {
+      await tester.pumpWidget(_wrap(build(LyricAppearance.defaults)));
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.widget<Text>(find.text('First line of lyric')).textAlign,
+        TextAlign.left,
+      );
+      expect(
+        mainStyleOf(tester, 'First line of lyric').fontWeight,
+        FontWeight.w900,
+      );
+      expect(inlineStyleOf(tester, '第二句歌词').fontWeight, FontWeight.w700);
+    });
+
+    testWidgets('居中 + 更细 + 宽松：对齐与字重随设置变化', (tester) async {
+      await tester.pumpWidget(
+        _wrap(
+          build(
+            const LyricAppearance(
+              fontWeight: LyricFontWeight.lightest,
+              alignment: LyricTextAlignment.center,
+              lineSpacing: LyricLineSpacing.loose,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.widget<Text>(find.text('First line of lyric')).textAlign,
+        TextAlign.center,
+      );
+      expect(
+        mainStyleOf(tester, 'First line of lyric').fontWeight,
+        FontWeight.w700,
+      );
+      expect(inlineStyleOf(tester, '第二句歌词').fontWeight, FontWeight.w500);
+    });
   });
 }

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
+import '../../models/music_models.dart';
 import '../../services/music_api.dart';
 import '../form_factor.dart';
 import '../pages/audio_interruption_settings_page.dart';
@@ -15,6 +16,14 @@ import '../widgets/audio_effects_sheet.dart';
 import '../widgets/toast.dart';
 import 'notification_buttons_settings.dart';
 import 'settings_widgets.dart';
+
+/// 「歌词样式」瓦片副标题：字重 · 对齐 · 行距（issue #42）。
+///
+/// 抽成纯函数便于单测（本分节构建一次要拉十几个控制器字段，单测成本过高）。
+String lyricAppearanceSummary(LyricAppearance appearance) =>
+    '${appearance.fontWeight.label} · '
+    '${appearance.alignment.label} · '
+    '行距${appearance.lineSpacing.label}';
 
 /// 设置页「播放」二级页的内容分节。
 ///
@@ -32,6 +41,7 @@ class PlaybackSettingsSection extends StatelessWidget {
     required this.player,
     required this.onSelectDefaultAudioQuality,
     this.onSelectLyricMotionStyle,
+    this.onSelectLyricStyle,
     required this.showLyricPageSkipButtons,
   });
 
@@ -44,6 +54,11 @@ class PlaybackSettingsSection extends StatelessWidget {
   ///
   /// 可选：仅测试里直接构造本分节时允许缺省（该行不可点）。
   final VoidCallback? onSelectLyricMotionStyle;
+
+  /// 打开「歌词样式」弹层（字重 / 对齐 / 行距，issue #42）。
+  ///
+  /// 同样允许缺省：缺省时该行不可点，不影响其余分节。
+  final VoidCallback? onSelectLyricStyle;
 
   /// 是否展示「歌词页切歌键」开关：仅手机/平板形态需要（移动端歌词页
   /// 底栏才有切歌键）；PC 与车机隐藏，避免「看得到但无效」。
@@ -311,6 +326,16 @@ class PlaybackSettingsSection extends StatelessWidget {
             '${player.lyricMotionStyle.label} · '
             '${player.lyricMotionStyle.description}',
         onTap: onSelectLyricMotionStyle,
+      ),
+      // 歌词样式（issue #42）：车机用户反馈字重/行距/对齐都改不了。
+      // 与「歌词动效」并列放在最前，两者都是播放页歌词的观感设置。
+      const SettingsDivider(),
+      SettingsTile(
+        icon: Icons.format_align_left_rounded,
+        iconColor: const Color(0xFF00897B),
+        title: '歌词样式',
+        subtitle: lyricAppearanceSummary(player.lyricAppearance),
+        onTap: onSelectLyricStyle,
       ),
     ];
     if (player.isDesktopLyricsSupported) {
