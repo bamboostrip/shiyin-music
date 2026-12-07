@@ -475,6 +475,9 @@ class _FakeAuth extends ChangeNotifier implements AuthController {
 }
 
 class _FakePlayer extends ChangeNotifier implements PlayerController {
+  /// 车机播放页版式（issue #42）：本文件用例不验证版式，用默认沉浸即可。
+  @override
+  CarPlayerLayout carPlayerLayout = CarPlayerLayout.immersive;
   /// 歌词样式设置（issue #42）：本文件用例不验证样式，用默认值即可。
   @override
   LyricAppearance lyricAppearance = LyricAppearance.defaults;

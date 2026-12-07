@@ -11,6 +11,7 @@ import '../../controllers/theme_controller.dart';
 import '../../models/music_models.dart';
 import '../desktop/desktop_window_controls.dart';
 import '../form_factor.dart';
+import '../player/immersive_car_player.dart';
 import '../player/landscape_player.dart';
 import '../player/lyric_views.dart';
 import '../player/player_backdrops.dart';
@@ -301,10 +302,17 @@ class _PlayerBodyState extends State<_PlayerBody>
     }
     final landscape = size.width > size.height;
     _syncSystemUi(landscape);
-    // PC 桌面端（宽屏）与开启车机模式的横屏场景，均采用双拼分栏大屏布局（左侧封面/操作，右侧全高度歌词面板）
+    // PC 桌面端（宽屏）与开启车机模式的横屏场景，均采用大屏布局：
+    // - PC：双拼分栏（左侧封面/操作，右侧全高度歌词面板）+ 底部常驻播放栏；
+    // - 车机：按「播放页版式」设置走沉浸（默认，issue #42）或分栏。
     final useSplitLayout =
         isDesktopFormFactor ||
         (landscape && ThemeController.instance.carModeEnabled);
+    final useImmersiveLayout = useImmersiveCarPlayerLayout(
+      isDesktopFormFactor: isDesktopFormFactor,
+      carModeEnabled: ThemeController.instance.carModeEnabled,
+      layout: widget.player.carPlayerLayout,
+    );
 
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
@@ -376,14 +384,23 @@ class _PlayerBodyState extends State<_PlayerBody>
                               child: useSplitLayout
                                   ? ExcludeSemantics(
                                       excluding: isDesktopPlatform,
-                                      child: LandscapePlayerContent(
-                                        player: widget.player,
-                                        auth: widget.auth,
-                                        song: widget.song,
-                                        onClose: widget.onClose,
-                                        onQueue: widget.onQueue,
-                                        onArtistTap: _openArtist,
-                                      ),
+                                      child: useImmersiveLayout
+                                          ? ImmersiveCarPlayerContent(
+                                              player: widget.player,
+                                              auth: widget.auth,
+                                              song: widget.song,
+                                              onClose: widget.onClose,
+                                              onQueue: widget.onQueue,
+                                              onArtistTap: _openArtist,
+                                            )
+                                          : LandscapePlayerContent(
+                                              player: widget.player,
+                                              auth: widget.auth,
+                                              song: widget.song,
+                                              onClose: widget.onClose,
+                                              onQueue: widget.onQueue,
+                                              onArtistTap: _openArtist,
+                                            ),
                                     )
                                   : HorizontalWheelPageScroll(
                                       controller: _pageController,
@@ -590,3 +607,4 @@ class _PlayerBodyState extends State<_PlayerBody>
     );
   }
 }
+

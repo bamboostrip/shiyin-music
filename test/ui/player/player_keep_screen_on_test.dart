@@ -22,6 +22,9 @@ import 'package:shiyin_music/ui/pages/player_page.dart';
 /// - 离开播放页必定清 flag，不留悬挂。
 class _FakePlayerController extends ChangeNotifier
     implements PlayerController {
+  /// 车机播放页版式（issue #42）：本文件用例不验证版式，用默认沉浸即可。
+  @override
+  CarPlayerLayout carPlayerLayout = CarPlayerLayout.immersive;
   @override
   bool isPersonalFmActive = false;
 

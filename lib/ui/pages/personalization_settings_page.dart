@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../adaptive_layout.dart';
 import '../background_crop.dart';
@@ -17,9 +18,17 @@ import 'background_crop_page.dart';
 /// 这些选项原先散落在主设置页的「个性化」分节与「车机显示」分节里，
 /// 主页面只保留一个入口，避免一屏堆 5–9 个同类选项。
 class PersonalizationSettingsPage extends StatefulWidget {
-  const PersonalizationSettingsPage({super.key, required this.themeController});
+  const PersonalizationSettingsPage({
+    super.key,
+    required this.themeController,
+    this.player,
+  });
 
   final ThemeController themeController;
+
+  /// 播放控制器：车机显示分节里的「播放页版式」需要它（issue #42）。
+  /// 允许缺省，老调用点与测试不必补一套 fake。
+  final PlayerController? player;
 
   @override
   State<PersonalizationSettingsPage> createState() =>
@@ -218,7 +227,7 @@ class _PersonalizationSettingsPageState
               // 车机显示分节：仅车机模式开启（移动形态）时有意义。
               if (!isDesktopFormFactor && tc.carModeEnabled) ...[
                 const SizedBox(height: 24),
-                CarDisplaySettingsSection(theme: tc),
+                CarDisplaySettingsSection(theme: tc, player: widget.player),
               ],
               // ===== 背景预览区域 =====
               if (tc.backgroundImagePath != null) ...[
@@ -836,3 +845,4 @@ class _FullBackgroundPreview extends StatelessWidget {
     );
   }
 }
+

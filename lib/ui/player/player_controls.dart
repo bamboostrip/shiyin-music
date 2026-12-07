@@ -303,28 +303,38 @@ class Controls extends StatelessWidget {
         final dense = denseOverride;
         // 超大按钮仅在车机模式开启时使用，普通横屏用标准尺寸。
         final isCar = isLandscape && ThemeController.instance.carModeEnabled;
-        final edgeButtonSize = dense
-            ? 34.0
-            : (isCar ? 56.0 : (compact ? 40.0 : 44.0));
-        final edgeIconSize = dense
-            ? 21.0
-            : (isCar ? 34.0 : (compact ? 24.0 : 27.0));
-        final skipButtonSize = dense
-            ? 42.0
-            : (isCar ? 72.0 : (compact ? 50.0 : 56.0));
-        final skipIconSize = dense
-            ? 33.0
-            : (isCar ? 54.0 : (compact ? 40.0 : 46.0));
-        final playButtonSize = dense
-            ? 58.0
-            : (isCar ? 96.0 : (compact ? 72.0 : 82.0));
-        final playIconSize = dense
-            ? 46.0
-            : (isCar ? 72.0 : (compact ? 56.0 : 64.0));
-        final gap = dense ? 3.0 : (isCar ? 24.0 : (compact ? 5.0 : 9.0));
         final likeAuth = this.likeAuth;
         final likeSong = this.likeSong;
         final showLike = isCar && likeAuth != null && likeSong != null;
+        // 车机那一套尺寸是按 1280 宽屏定的：800x480、1024x600 这类窄屏塞不下
+        // 同一排（实测分别溢出 144 / 26dp，黄黑条纹直接糊在控制键上）。
+        // 按可用宽度等比缩一档，保住「一排五个」不换行、也不把播放键缩没。
+        final carNeededWidth = (showLike ? 56.0 : 0.0) +
+            56.0 +
+            72.0 +
+            96.0 +
+            72.0 +
+            56.0 +
+            24.0 * (showLike ? 5 : 4);
+        final carFit = !isCar ||
+                !constraints.maxWidth.isFinite ||
+                constraints.maxWidth >= carNeededWidth
+            ? 1.0
+            : (constraints.maxWidth / carNeededWidth).clamp(.5, 1.0);
+        final edgeButtonSize =
+            (dense ? 34.0 : (isCar ? 56.0 : (compact ? 40.0 : 44.0))) * carFit;
+        final edgeIconSize =
+            (dense ? 21.0 : (isCar ? 34.0 : (compact ? 24.0 : 27.0))) * carFit;
+        final skipButtonSize =
+            (dense ? 42.0 : (isCar ? 72.0 : (compact ? 50.0 : 56.0))) * carFit;
+        final skipIconSize =
+            (dense ? 33.0 : (isCar ? 54.0 : (compact ? 40.0 : 46.0))) * carFit;
+        final playButtonSize =
+            (dense ? 58.0 : (isCar ? 96.0 : (compact ? 72.0 : 82.0))) * carFit;
+        final playIconSize =
+            (dense ? 46.0 : (isCar ? 72.0 : (compact ? 56.0 : 64.0))) * carFit;
+        final gap =
+            (dense ? 3.0 : (isCar ? 24.0 : (compact ? 5.0 : 9.0))) * carFit;
 
         return Row(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -477,3 +487,4 @@ class GlassIconButton extends StatelessWidget {
     );
   }
 }
+

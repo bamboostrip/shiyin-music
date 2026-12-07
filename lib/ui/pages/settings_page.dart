@@ -66,7 +66,8 @@ class SettingsPage extends StatelessWidget {
   void _openPersonalizationSettings(BuildContext context) {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => PersonalizationSettingsPage(themeController: theme),
+        builder: (_) =>
+            PersonalizationSettingsPage(themeController: theme, player: player),
       ),
     );
   }
@@ -255,3 +256,4 @@ class SettingsPage extends StatelessWidget {
     }
   }
 }
+

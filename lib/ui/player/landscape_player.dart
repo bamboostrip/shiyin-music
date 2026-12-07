@@ -29,6 +29,7 @@ import 'lyric_offset_sheet.dart';
 import 'lyric_seek_pointer_button.dart';
 import 'lyric_toggle_controller.dart';
 import 'player_controls.dart';
+import 'square_cover_art.dart';
 import 'song_info_sheet.dart';
 
 /// PC / 车机分栏播放页主体。
@@ -227,6 +228,8 @@ class LandscapeHeader extends StatelessWidget {
     this.hasRomanization = false,
     this.onToggleTranslation,
     this.onToggleRomanization,
+    this.showTitle = true,
+    this.showQualityPill = false,
   });
 
   final PlayerController player;
@@ -235,6 +238,13 @@ class LandscapeHeader extends StatelessWidget {
   final VoidCallback onClose;
   final bool compact;
   final ValueChanged<Song> onArtistTap;
+
+  /// 顶部是否显示歌名/歌手。沉浸版式传 false：歌名已经压在封面下方，
+  /// 顶部再写一遍就是 issue #42 说的「左上角和歌词上方各有一份」。
+  final bool showTitle;
+
+  /// 右上角是否常驻音质胶囊（沉浸版式照 md3Music 放一枚，点开就能切音质）。
+  final bool showQualityPill;
 
   /// 歌词翻译/音译的当前开关（车机形态下「更多」菜单里的两行据此显示状态）。
   final bool showTranslation;
@@ -269,36 +279,44 @@ class LandscapeHeader extends StatelessWidget {
           ),
           SizedBox(width: compact ? 10 : 16),
           Expanded(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                MarqueeText.text(
-                  song.title,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    color: Colors.white.withValues(alpha: .94),
-                    fontSize: compact ? 17 : 21,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: -0.2,
-                  ),
-                ),
-                if (!compact)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 1),
-                    child: Text(
-                      song.artist,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Colors.white.withValues(alpha: .72),
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
+            child: showTitle
+                ? Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      MarqueeText.text(
+                        song.title,
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(
+                              color: Colors.white.withValues(alpha: .94),
+                              fontSize: compact ? 17 : 21,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: -0.2,
+                            ),
                       ),
-                    ),
-                  ),
-              ],
-            ),
+                      if (!compact)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 1),
+                          child: Text(
+                            song.artist,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: Colors.white.withValues(alpha: .72),
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                          ),
+                        ),
+                    ],
+                  )
+                : const SizedBox.shrink(),
           ),
+          if (showQualityPill) ...[
+            PlayerAudioQualityPill(player: player, compact: true),
+            SizedBox(width: compact ? 8 : 12),
+          ],
           if (!isDesktopFormFactor)
             Builder(
               builder: (moreButtonContext) => LandscapeHeaderButton(
@@ -646,36 +664,17 @@ class _LandscapeArtworkShowcaseState extends State<LandscapeArtworkShowcase>
     );
   }
 
-  /// 车机方形封面：圆角与阴影按边长比例取，避免不同车机分辨率下切角忽大忽小。
+  /// 车机方形封面：尺寸与圆角见 [SquareCoverArt]。
   ///
-  /// 上限取 600 = [Artwork] 播放页大图的解码档（2x/600），再大只会把位图拉
-  /// 糊；1920x720 这类超宽车机上 600 已经能吃掉左栏大半高度。
+  /// 上限取 600 = 播放页大图的 2x/600 解码档，再大只会把位图拉糊；
+  /// 1920x720 这类超宽车机上 600 已经能吃掉左栏大半高度。
   Widget _buildSquareCover(double available) {
     final side = (available * (widget.compact ? .92 : 1.0))
         .clamp(140.0, 600.0)
         .toDouble();
-    final radius = side * .045;
     return ExcludeSemantics(
       excluding: isDesktopPlatform,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(radius),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: .34),
-              blurRadius: 28,
-              offset: const Offset(0, 14),
-            ),
-          ],
-        ),
-        child: Artwork(
-          url: widget.song.coverUrl,
-          size: side,
-          borderRadius: radius,
-          // 横屏封面大图：任何形态都保持 2x/600 解码档。
-          highRes: true,
-        ),
-      ),
+      child: SquareCoverArt(coverUrl: widget.song.coverUrl, side: side),
     );
   }
 
@@ -1442,6 +1441,8 @@ LyricStyle landscapeLyricStyleFor(
     activeHighlightColor: Colors.white,
   );
 }
+
+
 
 
 

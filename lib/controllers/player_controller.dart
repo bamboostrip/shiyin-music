@@ -214,6 +214,8 @@ const _lyricPageSkipButtonsSettingKey = 'settings.lyric_page_skip_buttons';
 const _lyricMotionStyleSettingKey = 'settings.lyric_motion_style';
 // 播放页歌词外观（issue #42）：字重|对齐|行距 三合一，默认 = 改动前观感。
 const _lyricAppearanceSettingKey = 'settings.lyric_appearance';
+// 车机播放页版式（issue #42）：默认沉浸（大封面 + 全屏歌词），可切回分栏。
+const _carPlayerLayoutSettingKey = 'settings.car_player_layout';
 // 搜索点歌替换播放队列（issue #6-3）：默认关 = 只把该曲插入当前队列播放
 // （不摧毁正在听的歌单）；打开 = 用搜索结果整体替换队列（旧行为）。
 const _searchPlayReplaceQueueSettingKey = 'settings.search_play_replace_queue';
@@ -1115,6 +1117,12 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   /// 看不到差异。车机/PC 分栏歌词面板与移动端歌词列表共同消费，落盘见
   /// [_lyricAppearanceSettingKey]。
   LyricAppearance lyricAppearance = LyricAppearance.defaults;
+
+  /// 车机播放页版式（issue #42 第三条）：沉浸（md3Music 风）或分栏。
+  ///
+  /// 只影响「车机模式 + 横屏」的播放页；PC 播放页与手机竖屏不受影响。
+  /// 默认 [CarPlayerLayout.immersive] —— issue 里作者贴的就是这套版式。
+  CarPlayerLayout carPlayerLayout = CarPlayerLayout.immersive;
 
   /// 搜索点歌时是否用搜索结果替换整个播放队列（issue #6-3）。
   ///

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
+import '../../models/music_models.dart';
 import '../widgets/toast.dart';
 import 'settings_widgets.dart';
 
@@ -24,9 +26,19 @@ String carDisplayScaleLabel(double scale) {
 /// 提供界面缩放档位、上下安全留白与恢复默认；真正的视口缩放与留白
 /// 由 `CarDisplayViewport` 消费这些设置。
 class CarDisplaySettingsSection extends StatelessWidget {
-  const CarDisplaySettingsSection({super.key, required this.theme});
+  const CarDisplaySettingsSection({
+    super.key,
+    required this.theme,
+    this.player,
+  });
 
   final ThemeController theme;
+
+  /// 播放控制器：仅用于「播放页版式」一项（issue #42）。
+  ///
+  /// 允许缺省：直接构造本分节的老测试不必为此补一套 fake；缺省时该行
+  /// 不渲染，其余车机显示设置照常可用。
+  final PlayerController? player;
 
   @override
   Widget build(BuildContext context) {
@@ -46,6 +58,20 @@ class CarDisplaySettingsSection extends StatelessWidget {
               onTap: () => _selectScale(context),
             ),
             const SettingsDivider(),
+            if (player != null) ...[
+              const SettingsDivider(),
+              // 播放页版式（issue #42）：沉浸（md3Music 风大封面）/ 分栏。
+              // 与界面缩放同属「车机上长什么样」，所以放在这一节。
+              SettingsTile(
+                icon: Icons.fullscreen_rounded,
+                iconColor: const Color(0xFF3949AB),
+                title: '播放页版式',
+                subtitle:
+                    '${player!.carPlayerLayout.label} · '
+                    '${player!.carPlayerLayout.description}',
+                onTap: () => _selectLayout(context),
+              ),
+            ],
             SettingsTile(
               icon: Icons.vertical_align_top_rounded,
               iconColor: const Color(0xFF00897B),
@@ -81,6 +107,83 @@ class CarDisplaySettingsSection extends StatelessWidget {
         const SizedBox(height: 20),
       ],
     );
+  }
+
+  /// 选择播放页版式（沉浸 / 分栏）。先 pop 再落盘：版式切换会重建整页，
+  /// 让弹层活着时被重排会跳变。
+  Future<void> _selectLayout(BuildContext context) async {
+    final current = player?.carPlayerLayout;
+    if (current == null) return;
+    final selected = await showModalBottomSheet<CarPlayerLayout>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (sheetContext) {
+        final colorScheme = Theme.of(sheetContext).colorScheme;
+        return SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '播放页版式',
+                  style: Theme.of(sheetContext).textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '车机横屏进入播放页时的排布',
+                  style: Theme.of(sheetContext).textTheme.bodyMedium?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Material(
+                  color: colorScheme.surfaceContainer,
+                  borderRadius: BorderRadius.circular(16),
+                  clipBehavior: Clip.antiAlias,
+                  child: Column(
+                    children: [
+                      for (final layout in CarPlayerLayout.values) ...[
+                        ListTile(
+                          onTap: () =>
+                              Navigator.of(sheetContext).pop(layout),
+                          leading: Icon(switch (layout) {
+                            CarPlayerLayout.immersive =>
+                              Icons.fullscreen_rounded,
+                            CarPlayerLayout.split => Icons.vertical_split_rounded,
+                          }),
+                          title: Text(
+                            layout.label,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          subtitle: Text(layout.description),
+                          trailing: layout == current
+                              ? Icon(
+                                  Icons.check_rounded,
+                                  color: colorScheme.primary,
+                                )
+                              : null,
+                        ),
+                        if (layout != CarPlayerLayout.values.last)
+                          const Divider(height: 1, indent: 58),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (selected == null || selected == current) return;
+    await player?.setCarPlayerLayout(selected);
   }
 
   /// 留白瓦片副标题：0 时明确「不额外留白」，避免 0 dp 被误解为未生效。
@@ -326,3 +429,5 @@ class _CarMarginSheetState extends State<_CarMarginSheet> {
     );
   }
 }
+
+

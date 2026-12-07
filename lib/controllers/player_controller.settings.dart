@@ -63,6 +63,15 @@ mixin _PlayerSettings on _PlayerControllerBase {
     notifyListeners();
   }
 
+  /// 切换车机播放页版式（沉浸 / 分栏，issue #42）；同值幂等。
+  Future<void> setCarPlayerLayout(CarPlayerLayout layout) async {
+    if (carPlayerLayout == layout) return;
+    carPlayerLayout = layout;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_carPlayerLayoutSettingKey, layout.storageValue);
+    notifyListeners();
+  }
+
   /// 开关「搜索点歌替换播放队列」（issue #6-3：默认关 = 插入当前队列）。
   Future<void> setSearchPlayReplaceQueue(bool enabled) async {
     if (searchPlayReplaceQueue == enabled) return;
@@ -507,6 +516,9 @@ mixin _PlayerSettings on _PlayerControllerBase {
     );
     lyricAppearance = LyricAppearance.decode(
       prefs.getString(_lyricAppearanceSettingKey),
+    );
+    carPlayerLayout = CarPlayerLayout.fromStorageValue(
+      prefs.getString(_carPlayerLayoutSettingKey),
     );
     searchPlayReplaceQueue =
         prefs.getBool(_searchPlayReplaceQueueSettingKey) ??

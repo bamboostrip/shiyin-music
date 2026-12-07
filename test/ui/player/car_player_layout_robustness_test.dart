@@ -12,6 +12,7 @@ import 'package:shiyin_music/controllers/player_controller.dart';
 import 'package:shiyin_music/controllers/theme_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/ui/form_factor.dart';
+import 'package:shiyin_music/ui/player/immersive_car_player.dart';
 import 'package:shiyin_music/ui/player/landscape_player.dart';
 
 const _song = Song(
@@ -46,6 +47,9 @@ class _FakePlayerController extends ChangeNotifier implements PlayerController {
 
   @override
   LyricAppearance lyricAppearance = LyricAppearance.defaults;
+
+  @override
+  CarPlayerLayout carPlayerLayout = CarPlayerLayout.immersive;
 
   @override
   Song? currentSong = _song;
@@ -157,9 +161,11 @@ void main() {
   late _FakePlayerController player;
   late _FakeAuthController auth;
 
-  setUp(() {
+  setUp(() async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     ThemeController();
+    // 车机实机上 carModeEnabled 恒为 true：Controls/缩放都按它选档。
+    await ThemeController.instance.setCarModeEnabled(true);
     player = _FakePlayerController();
     auth = _FakeAuthController();
     debugDesktopFormFactorOverride = false;
@@ -171,6 +177,7 @@ void main() {
     WidgetTester tester, {
     required Size size,
     required double textScale,
+    required bool immersive,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1.0;
@@ -183,14 +190,23 @@ void main() {
         ),
         child: MaterialApp(
           home: Scaffold(
-            body: LandscapePlayerContent(
-              player: player,
-              auth: auth,
-              song: _song,
-              onClose: () {},
-              onQueue: () {},
-              onArtistTap: (_) {},
-            ),
+            body: immersive
+                ? ImmersiveCarPlayerContent(
+                    player: player,
+                    auth: auth,
+                    song: _song,
+                    onClose: () {},
+                    onQueue: () {},
+                    onArtistTap: (_) {},
+                  )
+                : LandscapePlayerContent(
+                    player: player,
+                    auth: auth,
+                    song: _song,
+                    onClose: () {},
+                    onQueue: () {},
+                    onArtistTap: (_) {},
+                  ),
           ),
         ),
       ),
@@ -207,20 +223,36 @@ void main() {
     '矮窗口 1280x340': Size(1280, 340),
   };
 
-  for (final entry in sizes.entries) {
-    for (final scale in const <double>[1.0, 1.3, 1.6, 2.0]) {
-      testWidgets('${entry.key} · 字体缩放 $scale 不溢出、不抛异常', (tester) async {
-        await pumpAt(tester, size: entry.value, textScale: scale);
+  // 两种版式都过一遍：控制行的车机尺寸由 Controls 内部按「横屏 + 车机模式」
+  // 判定（播放键 96dp 等），所以这里必须先真开一次车机模式，否则测到的
+  // 只是普通横屏的小按钮，漏掉车机上的横向溢出。
+  for (final immersive in const <bool>[false, true]) {
+    final label = immersive ? '沉浸' : '分栏';
+    for (final entry in sizes.entries) {
+      for (final scale in const <double>[1.0, 1.3, 1.6, 2.0]) {
+        testWidgets('$label · ${entry.key} · 字体缩放 $scale 不溢出、不抛异常', (
+          tester,
+        ) async {
+          await pumpAt(
+            tester,
+            size: entry.value,
+            textScale: scale,
+            immersive: immersive,
+          );
 
-        expect(
-          tester.takeException(),
-          isNull,
-          reason: '${entry.key} @ $scale 出现布局异常（多为 RenderFlex 溢出）',
-        );
-        // 关键控件都还在：返回、更多、进度、控制行。
-        expect(find.byTooltip('返回'), findsOneWidget);
-        expect(find.byTooltip('更多'), findsOneWidget);
-      });
+          expect(
+            tester.takeException(),
+            isNull,
+            reason: '$label ${entry.key} @ $scale 出现布局异常（多为 RenderFlex 溢出）',
+          );
+          // 关键控件都还在：返回、更多、进度、控制行。
+          expect(find.byTooltip('返回'), findsOneWidget);
+          expect(find.byTooltip('更多'), findsOneWidget);
+        });
+      }
     }
   }
 }
+
+
+
