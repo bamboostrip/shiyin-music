@@ -152,7 +152,6 @@ void main() {
             song: _song,
             onClose: () => closeCalls++,
             onQueue: () {},
-            onArtistTap: (_) {},
           ),
         ),
       ),

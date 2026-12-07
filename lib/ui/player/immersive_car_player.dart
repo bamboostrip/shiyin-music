@@ -32,7 +32,6 @@ class ImmersiveCarPlayerContent extends StatefulWidget {
     required this.song,
     required this.onClose,
     required this.onQueue,
-    required this.onArtistTap,
   });
 
   final PlayerController player;
@@ -40,7 +39,6 @@ class ImmersiveCarPlayerContent extends StatefulWidget {
   final Song song;
   final VoidCallback onClose;
   final VoidCallback onQueue;
-  final ValueChanged<Song> onArtistTap;
 
   @override
   State<ImmersiveCarPlayerContent> createState() =>
@@ -98,7 +96,6 @@ class _ImmersiveCarPlayerContentState extends State<ImmersiveCarPlayerContent> {
                   song: widget.song,
                   onClose: widget.onClose,
                   compact: compact,
-                  onArtistTap: widget.onArtistTap,
                   // 沉浸版式：歌名压在封面下方，顶部只留返回 / 音质 / 更多。
                   showTitle: false,
                   showQualityPill: true,
@@ -111,54 +108,69 @@ class _ImmersiveCarPlayerContentState extends State<ImmersiveCarPlayerContent> {
                 ),
                 SizedBox(height: compact ? 4 : 10),
                 Expanded(
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      // 左：大封面 + 歌名/歌手·专辑（md3Music 的压字位置）
-                      Expanded(
-                        flex: 10,
-                        child: _ImmersiveCoverBlock(
-                          song: widget.song,
-                          compact: compact,
-                          onSwipedNext: player.next,
-                          onSwipedPrevious: player.previous,
-                          onArtistTap: () => widget.onArtistTap(widget.song),
-                        ),
-                      ),
-                      SizedBox(width: compact ? 16 : 30),
-                      // 右：歌词 + 进度 + 控制
-                      Expanded(
-                        flex: 11,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Expanded(
-                              child: LandscapeLyricPanel(
-                                player: player,
-                                songHash: widget.song.hash,
-                                lyrics: lyrics,
-                                compact: compact,
-                                showTranslation: _toggles.showTranslation,
-                                showRomanization: _toggles.showRomanization,
-                                onOpenLyricOffset: _openLyricOffsetMenu,
-                              ),
+                  // 左栏宽度跟着封面走，不用固定 flex：1280/1920 这类超宽车机上
+                  // 封面受高度限制（宽高比 1:1），固定 10:11 会在封面右侧留下
+                  // 一大片空白（1920x720 实测空 365dp），歌词却被挤在右半屏。
+                  child: LayoutBuilder(
+                    builder: (context, rowConstraints) {
+                      final coverSide = immersiveCoverSide(
+                        availableWidth: rowConstraints.maxWidth,
+                        availableHeight: rowConstraints.maxHeight,
+                        compact: compact,
+                      );
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          // 左：大封面 + 歌名/歌手·专辑（md3Music 的压字位置）
+                          SizedBox(
+                            width: coverSide,
+                            child: _ImmersiveCoverBlock(
+                              song: widget.song,
+                              maxSide: coverSide,
+                              compact: compact,
+                              onSwipedNext: player.next,
+                              onSwipedPrevious: player.previous,
                             ),
-                            SizedBox(height: compact ? 2 : 6),
-                            Progress(player: player, bright: true, compact: true),
-                            SizedBox(height: compact ? 0 : 2),
-                            Controls(
-                              player: player,
-                              bright: true,
-                              onQueue: widget.onQueue,
-                              compactOverride: true,
-                              denseOverride: compact,
-                              likeAuth: widget.auth,
-                              likeSong: widget.song,
+                          ),
+                          SizedBox(width: compact ? 16 : 30),
+                          // 右：歌词 + 进度 + 控制
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Expanded(
+                                  child: LandscapeLyricPanel(
+                                    player: player,
+                                    songHash: widget.song.hash,
+                                    lyrics: lyrics,
+                                    compact: compact,
+                                    showTranslation: _toggles.showTranslation,
+                                    showRomanization: _toggles.showRomanization,
+                                    onOpenLyricOffset: _openLyricOffsetMenu,
+                                  ),
+                                ),
+                                SizedBox(height: compact ? 2 : 6),
+                                Progress(
+                                  player: player,
+                                  bright: true,
+                                  compact: true,
+                                ),
+                                SizedBox(height: compact ? 0 : 2),
+                                Controls(
+                                  player: player,
+                                  bright: true,
+                                  onQueue: widget.onQueue,
+                                  compactOverride: true,
+                                  denseOverride: compact,
+                                  likeAuth: widget.auth,
+                                  likeSong: widget.song,
+                                ),
+                              ],
                             ),
-                          ],
-                        ),
-                      ),
-                    ],
+                          ),
+                        ],
+                      );
+                    },
                   ),
                 ),
               ],
@@ -170,21 +182,44 @@ class _ImmersiveCarPlayerContentState extends State<ImmersiveCarPlayerContent> {
   }
 }
 
+/// 沉浸版式左栏宽度（= 封面边长，issue #42）。
+///
+/// 三条约束取最小：
+/// - 跟随高度：封面是 1:1 方图，高度定死边长（非紧凑 .86、紧凑 .92）；
+/// - 让出歌词：宽屏上最多占可用宽度的 46%，右栏永远拿到剩下的；
+/// - 解码档：上限 600（与播放页大图 2x/600 对齐，再大只会把位图拉糊）。
+///
+/// 抽成纯函数便于单测：这里错了就是「封面旁边一大片空白」或「歌词被压没」，
+/// 1280x720 肉眼看不出问题，1920x720 却能空出 365dp。
+double immersiveCoverSide({
+  required double availableWidth,
+  required double availableHeight,
+  required bool compact,
+}) {
+  final heightBound = availableHeight * (compact ? .92 : .86);
+  final widthBound = availableWidth * .46;
+  return math
+      .min(math.min(heightBound, widthBound), 600.0)
+      .clamp(120.0, 600.0)
+      .toDouble();
+}
 /// 沉浸版式左栏：方形大封面 + 左下歌名/歌手·专辑，支持左右滑动切歌。
 class _ImmersiveCoverBlock extends StatelessWidget {
   const _ImmersiveCoverBlock({
     required this.song,
+    required this.maxSide,
     required this.compact,
     required this.onSwipedNext,
     required this.onSwipedPrevious,
-    required this.onArtistTap,
   });
 
   final Song song;
+
+  /// 封面边长上限（= 左栏宽度，由 [immersiveCoverSide] 算出）。
+  final double maxSide;
   final bool compact;
   final VoidCallback onSwipedNext;
   final VoidCallback onSwipedPrevious;
-  final VoidCallback onArtistTap;
 
   @override
   Widget build(BuildContext context) {
@@ -211,17 +246,13 @@ class _ImmersiveCoverBlock extends StatelessWidget {
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) {
+                // 大字号（系统 2.0 倍）时文字块会长高，这里是最后一道退让：
+                // 封面按实际剩余高度再收一次，绝不把歌名挤出屏幕。
                 final available = math.min(
                   constraints.maxWidth,
                   constraints.maxHeight,
                 );
-                // 上限 600 = 播放页大图 2x/600 解码档，再大只会把位图拉糊。
-                // 系数 .86：封面占左栏约八成高，剩下的留白给歌名/歌手，
-                // 否则 1280x720 上封面会把文字挤到贴底（对照 md3Music 截
-                // 图，封面下方还有一截留白）。
-                final side = (available * (compact ? .92 : .86))
-                    .clamp(120.0, 600.0)
-                    .toDouble();
+                final side = math.min(available, maxSide);
                 return Align(
                   alignment: Alignment.centerLeft,
                   child: SquareCoverArt(
@@ -245,18 +276,16 @@ class _ImmersiveCoverBlock extends StatelessWidget {
             ),
           ),
           SizedBox(height: compact ? 2 : 6),
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onArtistTap,
-            child: Text(
-              subtitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: Colors.white.withValues(alpha: .70),
-                fontSize: compact ? 12 : 15,
-                fontWeight: FontWeight.w600,
-              ),
+          // 纯展示，不做点击：车机的歌曲/歌手详情页是桌面版式，
+          // 分栏版式同样只显示不跳转（见 LandscapeHeader 同一取舍）。
+          Text(
+            subtitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: Colors.white.withValues(alpha: .70),
+              fontSize: compact ? 12 : 15,
+              fontWeight: FontWeight.w600,
             ),
           ),
         ],
@@ -264,5 +293,3 @@ class _ImmersiveCoverBlock extends StatelessWidget {
     );
   }
 }
-
-

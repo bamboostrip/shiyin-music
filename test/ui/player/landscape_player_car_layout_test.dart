@@ -168,7 +168,6 @@ void main() {
             song: _song,
             onClose: () {},
             onQueue: () {},
-            onArtistTap: (_) {},
           ),
         ),
       ),

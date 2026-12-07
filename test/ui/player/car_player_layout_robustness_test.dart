@@ -197,7 +197,6 @@ void main() {
                     song: _song,
                     onClose: () {},
                     onQueue: () {},
-                    onArtistTap: (_) {},
                   )
                 : LandscapePlayerContent(
                     player: player,
@@ -205,7 +204,6 @@ void main() {
                     song: _song,
                     onClose: () {},
                     onQueue: () {},
-                    onArtistTap: (_) {},
                   ),
           ),
         ),
@@ -253,6 +251,3 @@ void main() {
     }
   }
 }
-
-
-

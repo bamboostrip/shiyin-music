@@ -10,6 +10,7 @@ import 'package:shiyin_music/ui/pages/player_page.dart';
 import 'package:shiyin_music/ui/player/lyric_views.dart';
 import 'package:shiyin_music/ui/player/player_controls.dart';
 import 'package:shiyin_music/ui/player/player_top_bar.dart';
+import 'package:shiyin_music/ui/player/immersive_car_player.dart';
 import 'package:shiyin_music/ui/player/poster_player.dart';
 
 class _FakePlayerController extends ChangeNotifier
@@ -365,6 +366,9 @@ void main() {
 
       // 验证默认处于封面页 (PosterPlayerPage)，且位于可见区域
       expect(find.byType(PosterPlayerPage), findsOneWidget);
+      // 车机沉浸版式（issue #42）只在车机横屏出现：竖屏即便把
+      // carPlayerLayout 设成沉浸，也仍走原来的海报/歌词翻页。
+      expect(find.byType(ImmersiveCarPlayerContent), findsNothing);
 
       // 验证底部原 _PageDots 不复存在（由顶栏指示器替代）
       final allAnimatedContainers = tester.widgetList<AnimatedContainer>(
@@ -424,3 +428,4 @@ void main() {
     });
   });
 }
+

@@ -38,7 +38,6 @@ void main() {
           song: song,
           onClose: () {},
           compact: false,
-          onArtistTap: (_) {},
         ),
       ),
     );

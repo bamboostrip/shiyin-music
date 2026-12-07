@@ -9,6 +9,7 @@ import 'package:shiyin_music/ui/desktop/desktop_player_bar.dart';
 import 'package:shiyin_music/ui/form_factor.dart';
 import 'package:shiyin_music/ui/pages/player_page.dart';
 
+import 'package:shiyin_music/ui/player/immersive_car_player.dart';
 import 'package:shiyin_music/ui/player/landscape_player.dart';
 import 'package:shiyin_music/ui/player/player_controls.dart';
 
@@ -246,6 +247,10 @@ void main() {
 
       // 验证不出现手机翻页小圆点 PageView dots
       expect(find.byType(PageView), findsNothing);
+      // 车机沉浸版式（issue #42）只在车机横屏出现：本文件的 fake 把
+      // carPlayerLayout 设成 immersive，桌面形态也必须仍走分栏版式。
+      expect(find.byType(ImmersiveCarPlayerContent), findsNothing);
+      expect(find.byType(LandscapePlayerContent), findsOneWidget);
     });
 
     testWidgets('车机横屏与桌面模式下顶栏保持极简通透，不展示突兀的音质 Capsule Pill',
@@ -641,3 +646,4 @@ void main() {
     });
   });
 }
+

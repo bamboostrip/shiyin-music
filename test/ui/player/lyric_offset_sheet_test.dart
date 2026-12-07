@@ -482,8 +482,7 @@ void main() {
             song: song,
             onClose: () {},
             compact: false,
-            onArtistTap: (_) {},
-          ),
+            ),
         ),
       );
 
@@ -532,8 +531,7 @@ void main() {
             song: song,
             onClose: () {},
             compact: false,
-            onArtistTap: (_) {},
-          ),
+            ),
         ),
       );
 

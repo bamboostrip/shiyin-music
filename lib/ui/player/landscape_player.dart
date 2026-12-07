@@ -45,7 +45,6 @@ class LandscapePlayerContent extends StatefulWidget {
     required this.song,
     required this.onClose,
     required this.onQueue,
-    required this.onArtistTap,
   });
 
   final PlayerController player;
@@ -53,7 +52,6 @@ class LandscapePlayerContent extends StatefulWidget {
   final Song song;
   final VoidCallback onClose;
   final VoidCallback onQueue;
-  final ValueChanged<Song> onArtistTap;
 
   @override
   State<LandscapePlayerContent> createState() => _LandscapePlayerContentState();
@@ -106,7 +104,6 @@ class _LandscapePlayerContentState extends State<LandscapePlayerContent> {
                 song: widget.song,
                 onClose: widget.onClose,
                 compact: compact,
-                onArtistTap: widget.onArtistTap,
                 // 车机形态下封面不再挂 译/音 按钮列（issue #42），开关下沉到
                 // 右上「更多」菜单：这里把状态与回调透传过去。
                 showTranslation: _toggles.showTranslation,
@@ -221,7 +218,6 @@ class LandscapeHeader extends StatelessWidget {
     required this.song,
     required this.onClose,
     required this.compact,
-    required this.onArtistTap,
     this.showTranslation = true,
     this.showRomanization = false,
     this.hasTranslation = false,
@@ -237,7 +233,6 @@ class LandscapeHeader extends StatelessWidget {
   final Song song;
   final VoidCallback onClose;
   final bool compact;
-  final ValueChanged<Song> onArtistTap;
 
   /// 顶部是否显示歌名/歌手。沉浸版式传 false：歌名已经压在封面下方，
   /// 顶部再写一遍就是 issue #42 说的「左上角和歌词上方各有一份」。
@@ -1441,8 +1436,3 @@ LyricStyle landscapeLyricStyleFor(
     activeHighlightColor: Colors.white,
   );
 }
-
-
-
-
-

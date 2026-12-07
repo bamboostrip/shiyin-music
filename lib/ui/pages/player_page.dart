@@ -210,9 +210,16 @@ class _PlayerBodyState extends State<_PlayerBody>
 
   bool get _lyricPageVisible => _page == 1 || _pageScrolling;
 
+  /// 车机模式的自动判定可能晚于本页构建（原生通道晚于 Dart 入口就绪时会发生）。
+  /// 版式选择依赖它：这里盯一次翻边，翻了就重排一次，别停在不该出现的那套
+  /// 版式上等下一次偶然重建。
+  bool? _lastCarModeEnabled;
+
   @override
   void initState() {
     super.initState();
+    _lastCarModeEnabled = ThemeController.instance.carModeEnabled;
+    ThemeController.instance.addListener(_onThemeChanged);
     _dismissAnimation = const AlwaysStoppedAnimation(0.0);
     _dismissController =
         AnimationController(
@@ -225,8 +232,17 @@ class _PlayerBodyState extends State<_PlayerBody>
         });
   }
 
+  void _onThemeChanged() {
+    // 只关心车机模式这一位：主题色/字号等变更不归本页管，重排整页没意义。
+    final enabled = ThemeController.instance.carModeEnabled;
+    if (enabled == _lastCarModeEnabled) return;
+    _lastCarModeEnabled = enabled;
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
+    ThemeController.instance.removeListener(_onThemeChanged);
     _dismissController.dispose();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _pageController.dispose();
@@ -391,7 +407,6 @@ class _PlayerBodyState extends State<_PlayerBody>
                                               song: widget.song,
                                               onClose: widget.onClose,
                                               onQueue: widget.onQueue,
-                                              onArtistTap: _openArtist,
                                             )
                                           : LandscapePlayerContent(
                                               player: widget.player,
@@ -399,7 +414,6 @@ class _PlayerBodyState extends State<_PlayerBody>
                                               song: widget.song,
                                               onClose: widget.onClose,
                                               onQueue: widget.onQueue,
-                                              onArtistTap: _openArtist,
                                             ),
                                     )
                                   : HorizontalWheelPageScroll(
@@ -607,4 +621,3 @@ class _PlayerBodyState extends State<_PlayerBody>
     );
   }
 }
-
