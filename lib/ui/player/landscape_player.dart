@@ -657,9 +657,12 @@ class _LandscapeArtworkShowcaseState extends State<LandscapeArtworkShowcase>
   }
 
   /// 车机方形封面：圆角与阴影按边长比例取，避免不同车机分辨率下切角忽大忽小。
+  ///
+  /// 上限取 600 = [Artwork] 播放页大图的解码档（2x/600），再大只会把位图拉
+  /// 糊；1920x720 这类超宽车机上 600 已经能吃掉左栏大半高度。
   Widget _buildSquareCover(double available) {
     final side = (available * (widget.compact ? .92 : 1.0))
-        .clamp(140.0, 520.0)
+        .clamp(140.0, 600.0)
         .toDouble();
     final radius = side * .045;
     return ExcludeSemantics(
