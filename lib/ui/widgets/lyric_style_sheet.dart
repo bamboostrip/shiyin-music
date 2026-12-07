@@ -102,7 +102,11 @@ class _LyricStyleFormState extends State<_LyricStyleForm> {
           ],
         ),
         Text(
-          '播放页歌词的字重、对齐与行距；车机分栏与手机歌词页同样生效',
+          // 灵动样式走 Apple 歌词渲染器，字重/行距/对齐由它自己那套动效参数
+          // 决定（LyricPreferences，本 App 未开放入口）；这里写清边界，
+          // 免得用户切到灵动后以为设置失效。
+          '播放页歌词的字重、对齐与行距；标准/景深样式下车机分栏与手机歌词页生效，'
+          '灵动样式沿用其动效参数',
           style: Theme.of(
             context,
           ).textTheme.bodyMedium?.copyWith(color: colorScheme.onSurfaceVariant),

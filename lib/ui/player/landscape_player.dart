@@ -264,10 +264,14 @@ class LandscapeHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      // issue #42：歌名/歌手原先 14/16dp，车机上远看偏小；抬到 17/21dp
-      // 后行高也要同步放开，否则标题会被 SizedBox 裁掉。
-      height: compact ? 44 : 58,
+    return ConstrainedBox(
+      // issue #42：歌名/歌手原先 14/16dp，车机上远看偏小；抬到 17/21dp。
+      //
+      // 高度只给**下限**而不是固定值：系统字体放大（车机常开无障碍大字，
+      // textScaler 可到 1.6~2.0）时两行文字会长过 58dp，固定高度就是
+      // 黄黑溢出条纹（改动前固定 48dp 在 1.3 倍时就已溢出 4px）。这里让
+      // 标题栏按内容长高，下面的封面/歌词区是 Expanded，会自动让位。
+      constraints: BoxConstraints(minHeight: compact ? 44 : 58),
       child: Row(
         children: [
           LandscapeHeaderButton(
@@ -1209,15 +1213,16 @@ class _LandscapeLyricPanelState extends State<LandscapeLyricPanel> {
   }
 }
 
-/// 封面左下角的译/音显示切换 + 歌词进度调整按钮列。
+/// 封面左下角的译/音显示切换 + 歌词进度调整按钮列（**仅桌面形态**）。
 ///
 /// 视觉对齐移动端歌词页的开关语义（同一份持久化设置），按钮为竖排
 /// 圆角方形描边样式：开启时主题色描边 + 淡色衬底高亮，关闭时灰色
 /// 无高亮；仅在当前歌词确有翻译/音译内容时渲染对应按钮。
-/// `调`（歌词进度）由 [onOpenLyricOffset] 决定是否渲染：桌面形态常驻
-/// （鼠标场景下它是主要入口），触屏形态由调用点传 null 隐去——车机横屏
-/// 封面左下角一枚无说明的单字方块易被误读成倍速，入口改在「更多」菜单
-/// 与长按歌词行（issue #41）。
+///
+/// `调`（歌词进度）由 [onOpenLyricOffset] 决定是否渲染（桌面常驻）。
+/// 车机/触屏形态整列都不渲染（issue #42）：封面左下角几枚无说明的小方块
+/// 既挡封面又难认，译/音与 `调` 全部下沉到右上「更多」菜单（有标题、有
+/// 开关状态），长按歌词行同样能调进度。
 class LandscapeLyricToggleColumn extends StatelessWidget {
   const LandscapeLyricToggleColumn({
     super.key,
