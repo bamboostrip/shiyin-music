@@ -100,6 +100,9 @@ void main() {
     test('移动端默认左对齐：split 在原生悬浮窗归一化为 left', () {
       final mobile = DesktopLyricsSettings.platformDefault(isDesktop: false);
       expect(mobile.alignment, DesktopLyricsAlignment.left);
+      // 新安装默认锁定（issue #45）：先只显示歌词，解锁后才出现操作按钮。
+      expect(mobile.locked, isTrue);
+      expect(DesktopLyricsSettings.platformDefault(isDesktop: true).locked, isTrue);
       expect(mobile.opacity, DesktopLyricsSettings.defaultMobileOpacity);
       expect(
         const DesktopLyricsSettings()

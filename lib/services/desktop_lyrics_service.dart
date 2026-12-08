@@ -148,13 +148,18 @@ class DesktopLyricsSettings {
       : withDefaultMobileAppearance();
 
   /// 平台出厂默认实例：新安装尚无持久化时用它（桌面透明双行 / 移动半透双行）。
+  ///
+  /// 默认锁定（issue #45）：锁定态只显示歌词、不显示操作按钮，用户主动
+  /// 解锁后才出现播控/缩放等控件。桌面悬停歌词会出现「🔒 解锁」胶囊，托盘
+  /// 与设置页也有解锁入口；存量用户已持久化的选择不受影响。
   static DesktopLyricsSettings platformDefault({required bool isDesktop}) =>
       isDesktop
-          ? const DesktopLyricsSettings()
+          ? const DesktopLyricsSettings(locked: true)
           : const DesktopLyricsSettings(
               opacity: defaultMobileOpacity,
               singleLine: defaultMobileSingleLine,
               alignment: defaultMobileAlignment,
+              locked: true,
             );
 
   final double opacity;
