@@ -318,6 +318,16 @@ class _DesktopLyricsSettingsPageState
                   ? (v) => _update((s) => s.copyWith(locked: v))
                   : null,
             ),
+            _SettingsDivider(),
+            // 暂停自动隐藏（issue #45）：缓冲/加载不算暂停，继续播放恢复。
+            _SwitchTile(
+              icon: Icons.pause_circle_outline_rounded,
+              iconColor: colorScheme.primary,
+              title: '暂停时隐藏',
+              subtitle: '暂停播放后收起歌词悬浮窗，继续播放时自动恢复',
+              value: _settings.hideOnPause,
+              onChanged: (v) => _update((s) => s.copyWith(hideOnPause: v)),
+            ),
             // PC：锁定语义 = QQ 音乐式全穿透，"触摸穿透"已被锁定吸收，
             // 不再提供独立开关（旧持久化字段仍兼容解析）。
             // 移动端（Android 悬浮窗）locked 与 passthrough 是两个独立

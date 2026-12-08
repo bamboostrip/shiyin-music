@@ -89,6 +89,8 @@ void main() {
       expect(settings.backgroundColor, 0xFF1A1A2E);
       // 显示翻译默认关闭（issue #36）：存量用户升级后悬浮窗观感不变。
       expect(settings.showTranslation, isFalse);
+      // 暂停隐藏默认关闭（issue #45）：不改变存量用户的悬浮窗行为。
+      expect(settings.hideOnPause, isFalse);
       expect(
         DesktopLyricsSettings.platformDefault(isDesktop: false).showTranslation,
         isFalse,
@@ -134,6 +136,7 @@ void main() {
         playedTextColor: 0xFFFF0000,
         unplayedTextColor: 0xFF00FF00,
         showTranslation: true,
+        hideOnPause: true,
       );
 
       final map = original.toMap();
@@ -144,6 +147,7 @@ void main() {
       expect(map['unplayedTextColor'], 0xFF00FF00);
       expect(map['textColor'], 0xFF00FF00);
       expect(map['showTranslation'], isTrue);
+      expect(map['hideOnPause'], isTrue);
 
       final restored = DesktopLyricsSettings.fromMap(map);
 
@@ -159,6 +163,7 @@ void main() {
       expect(restored.unplayedTextColor, original.unplayedTextColor);
       expect(restored.textColor, original.unplayedTextColor);
       expect(restored.showTranslation, isTrue);
+      expect(restored.hideOnPause, isTrue);
       expect(restored, original);
     });
 
@@ -183,6 +188,8 @@ void main() {
         expect(legacy.unplayedTextColor, 0xFF00BFFF);
         // 旧持久化没有 showTranslation 键：按默认关闭解析（issue #36）。
         expect(legacy.showTranslation, isFalse);
+        // 旧持久化没有 hideOnPause 键：按默认关闭解析（issue #45）。
+        expect(legacy.hideOnPause, isFalse);
 
         // 旧配置仅含 textColor：unplayedTextColor 自动回退并同步 textColor
         final legacyTextColor = DesktopLyricsSettings.fromMap(const {

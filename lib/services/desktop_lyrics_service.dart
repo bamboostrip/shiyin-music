@@ -102,6 +102,7 @@ class DesktopLyricsSettings {
     this.playedTextColor = defaultPlayedTextColor,
     int? unplayedTextColor,
     this.showTranslation = defaultShowTranslation,
+    this.hideOnPause = false,
   }) : unplayedTextColor =
            unplayedTextColor ?? textColor ?? defaultUnplayedTextColor;
 
@@ -171,6 +172,10 @@ class DesktopLyricsSettings {
   /// [defaultShowTranslation]）。
   final bool showTranslation;
 
+  /// 暂停时是否自动隐藏桌面歌词（issue #45）。默认关闭：存量用户升级后
+  /// 行为不变。缓冲/加载不算暂停，继续播放时自动恢复显示。
+  final bool hideOnPause;
+
   /// 向下兼容别名，映射至 [unplayedTextColor]
   int get textColor => unplayedTextColor;
 
@@ -187,6 +192,7 @@ class DesktopLyricsSettings {
     int? playedTextColor,
     int? unplayedTextColor,
     bool? showTranslation,
+    bool? hideOnPause,
   }) {
     return DesktopLyricsSettings(
       opacity: opacity ?? this.opacity,
@@ -201,6 +207,7 @@ class DesktopLyricsSettings {
       unplayedTextColor:
           unplayedTextColor ?? textColor ?? this.unplayedTextColor,
       showTranslation: showTranslation ?? this.showTranslation,
+      hideOnPause: hideOnPause ?? this.hideOnPause,
     );
   }
 
@@ -217,6 +224,7 @@ class DesktopLyricsSettings {
     'playedTextColor': playedTextColor,
     'unplayedTextColor': unplayedTextColor,
     'showTranslation': showTranslation,
+    'hideOnPause': hideOnPause,
   };
 
   @override
@@ -232,7 +240,8 @@ class DesktopLyricsSettings {
       other.textOpacity == textOpacity &&
       other.playedTextColor == playedTextColor &&
       other.unplayedTextColor == unplayedTextColor &&
-      other.showTranslation == showTranslation;
+      other.showTranslation == showTranslation &&
+      other.hideOnPause == hideOnPause;
 
   @override
   int get hashCode => Object.hash(
@@ -247,6 +256,7 @@ class DesktopLyricsSettings {
     playedTextColor,
     unplayedTextColor,
     showTranslation,
+    hideOnPause,
   );
 
   factory DesktopLyricsSettings.fromMap(Map<String, dynamic> map) {
@@ -266,7 +276,8 @@ class DesktopLyricsSettings {
           (map['unplayedTextColor'] as num?)?.toInt() ??
           (map['textColor'] as num?)?.toInt() ??
           defaultUnplayedTextColor,
-      // 旧版持久化没有该键：按默认关闭解析，存量用户升级后观感不变。
+      // 旧版持久化没有该键：按默认关闭解析，存量用户升级后行为不变。
+      hideOnPause: map['hideOnPause'] as bool? ?? false,
       showTranslation:
           map['showTranslation'] as bool? ?? defaultShowTranslation,
     );
