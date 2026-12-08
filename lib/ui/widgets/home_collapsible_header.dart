@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show FloatingHeaderSnapConfiguration;
-import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
@@ -220,7 +219,7 @@ class HomeCollapsibleHeaderDelegate extends SliverPersistentHeaderDelegate {
                         ),
                       ),
                       const SizedBox(width: 14),
-                      HomeBrandHeader(
+                      HomeIdentifyButton(
                         onTap: IdentifyService.isSupported
                             ? () => _openIdentify(context)
                             : null,
@@ -252,12 +251,13 @@ class HomeCollapsibleHeaderDelegate extends SliverPersistentHeaderDelegate {
   }
 }
 
-/// 首页顶部品牌线稿 Logo（参考 QQ 音乐：无底色、无阴影，随主题变色；可点击进入听歌识曲）。
+/// 首页顶部识曲入口（issue #43：与搜索页/桌面顶栏统一为波形图标）。
 ///
-/// SVG 全部描边使用 currentColor，通过 colorFilter 整体着色：
-/// 浅色模式下为深灰墨色，深色模式下为高亮白色。
-class HomeBrandHeader extends StatelessWidget {
-  const HomeBrandHeader({
+/// 原先是可点击的品牌线稿 Logo，同一功能在首页与搜索栏却是两种图标。
+/// 现统一为 [Icons.graphic_eq_rounded]，颜色随主题（深色高亮白、
+/// 浅色深灰墨色）。
+class HomeIdentifyButton extends StatelessWidget {
+  const HomeIdentifyButton({
     super.key,
     this.size = 26.0,
     this.onTap,
@@ -272,25 +272,15 @@ class HomeBrandHeader extends StatelessWidget {
     final isDark = theme.brightness == Brightness.dark;
     final colorScheme = theme.colorScheme;
 
-    final lineColor = isDark
+    final color = isDark
         ? Colors.white.withValues(alpha: 0.92)
         : colorScheme.onSurface.withValues(alpha: 0.82);
 
-    Widget icon = SizedBox(
-      width: size,
-      height: size,
-      child: SvgPicture.asset(
-        'lib/assets/logo_line.svg',
-        width: size,
-        height: size,
-        colorFilter: ColorFilter.mode(lineColor, BlendMode.srcIn),
-        semanticsLabel: '时音',
-        placeholderBuilder: (_) => Icon(
-          Icons.music_note_rounded,
-          size: size,
-          color: lineColor,
-        ),
-      ),
+    final icon = Icon(
+      Icons.graphic_eq_rounded,
+      size: size,
+      color: color,
+      semanticLabel: '听歌识曲',
     );
 
     if (onTap != null) {

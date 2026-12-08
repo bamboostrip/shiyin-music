@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shiyin_music/controllers/auth_controller.dart';
@@ -149,18 +148,18 @@ void main() {
     });
   });
 
-  group('HomeBrandHeader Widget', () {
-    testWidgets('renders line-art svg logo', (tester) async {
+  group('HomeIdentifyButton Widget', () {
+    testWidgets('renders waveform identify icon', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
-            body: HomeBrandHeader(),
+            body: HomeIdentifyButton(),
           ),
         ),
       );
       await tester.pump();
 
-      expect(find.byType(SvgPicture), findsOneWidget);
+      expect(find.byIcon(Icons.graphic_eq_rounded), findsOneWidget);
     });
   });
 

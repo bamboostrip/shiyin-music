@@ -37,19 +37,20 @@ class _FakeAuthController extends ChangeNotifier implements AuthController {
 }
 
 void main() {
-  group('HomeBrandHeader 顶栏 Logo 识曲入口', () {
-    testWidgets('设置 onTap 时渲染 tooltip 且点击触发回调', (tester) async {
+  group('HomeIdentifyButton 顶栏识曲入口', () {
+    testWidgets('设置 onTap 时渲染统一的波形图标与 tooltip，点击触发回调', (tester) async {
       var identifyTapped = false;
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: HomeBrandHeader(
+            body: HomeIdentifyButton(
               onTap: () => identifyTapped = true,
             ),
           ),
         ),
       );
 
+      expect(find.byIcon(Icons.graphic_eq_rounded), findsOneWidget);
       final identifyBtn = find.byTooltip('听歌识曲');
       expect(identifyBtn, findsOneWidget);
 
@@ -63,7 +64,7 @@ void main() {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
-            body: HomeBrandHeader(),
+            body: HomeIdentifyButton(),
           ),
         ),
       );
@@ -87,7 +88,7 @@ void main() {
       expect(find.byIcon(Icons.search_rounded), findsOneWidget);
     });
 
-    testWidgets('HomeCollapsibleHeaderDelegate 顶栏点击品牌 Logo 触发识曲', (tester) async {
+    testWidgets('HomeCollapsibleHeaderDelegate 顶栏点击识曲按钮触发识曲', (tester) async {
       if (!IdentifyService.isSupported) return;
 
       var identifyTapped = false;
