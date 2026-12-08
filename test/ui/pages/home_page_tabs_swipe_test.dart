@@ -170,6 +170,7 @@ void main() {
   Future<void> pumpHomePage(
     WidgetTester tester, {
     Size size = const Size(400, 1100),
+    List<Song>? dailySongs,
   }) async {
     debugDesktopFormFactorOverride = false;
     addTearDown(() => debugDesktopFormFactorOverride = null);
@@ -180,7 +181,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final api = _FakeMusicApi()
-      ..dailySongs = List.generate(8, (i) => _song(i))
+      ..dailySongs = dailySongs ?? List.generate(8, (i) => _song(i))
       ..topSongsData = List.generate(8, (i) => _song(100 + i))
       ..playlists = List.generate(
         6,
@@ -277,5 +278,26 @@ void main() {
     // PageView must still remain on page 0: 推荐
     expect(pageView.controller?.page, 0.0);
     expect(find.text('大家都在听'), findsOneWidget);
+  });
+
+  testWidgets('每日推荐悬浮按钮：点开列表弹窗并可进完整歌单（issue #45）', (tester) async {
+    await pumpHomePage(tester);
+
+    // 独立悬浮入口：星形图标按钮。
+    final fab = find.byIcon(Icons.auto_awesome_rounded);
+    expect(fab, findsOneWidget);
+
+    await tester.tap(fab);
+    await tester.pumpAndSettle();
+
+    // 弹窗内直接列出当日歌曲，并保留完整歌单入口。
+    expect(find.text('查看完整歌单（8 首）'), findsOneWidget);
+    expect(find.text('歌曲_3'), findsWidgets);
+  });
+
+  testWidgets('每日推荐为空：不显示悬浮按钮', (tester) async {
+    await pumpHomePage(tester, dailySongs: const []);
+
+    expect(find.byIcon(Icons.auto_awesome_rounded), findsNothing);
   });
 }
