@@ -151,7 +151,9 @@ internal object AudioCaptureHandler {
         synchronized(buffer) {
             var acc = 0
             val want = BYTES_PER_MS * durationMs.coerceAtLeast(0)
-            for (c in buffer.reversed()) {
+            val it = buffer.descendingIterator()
+            while (it.hasNext()) {
+                val c = it.next()
                 chunks.add(c)
                 acc += c.size
                 if (acc >= want) break
