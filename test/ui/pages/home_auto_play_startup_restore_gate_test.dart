@@ -24,10 +24,21 @@ import 'package:shiyin_music/ui/form_factor.dart';
 import 'package:shiyin_music/ui/pages/home_page.dart';
 
 class _FakeMusicApi implements MusicApi {
+  /// 非空时每日推荐请求挂起，模拟「今天的推荐还没加载出来」。
+  Completer<DailyRecommend>? dailyGate;
+
   @override
   Future<DailyRecommend> dailyRecommend() async {
-    return DailyRecommend(title: '每日推荐', songs: [_song(1), _song(2)]);
+    final gate = dailyGate;
+    if (gate != null) return gate.future;
+    return freshDaily();
   }
+
+  static DailyRecommend freshDaily() => DailyRecommend(
+    title: '每日推荐',
+    songs: [_song(1), _song(2)],
+    fetchedAtMs: DateTime.now().millisecondsSinceEpoch,
+  );
 
   List<Song> playlistResult = const [];
   Object? playlistError;
@@ -174,13 +185,20 @@ class _FakeAuthController extends ChangeNotifier implements AuthController {
 }
 
 class _FakeCache implements CacheService {
+  _FakeCache({this.cachedJson});
+
+  /// 非空时模拟冷启动命中磁盘缓存（SWR 先上屏旧数据，再静默刷新）。
+  Map<String, dynamic>? cachedJson;
+
   @override
   Future<CacheResult<T>?> read<T>(
     String key, {
     required T Function(Map<String, dynamic> json) decode,
     Duration ttl = const Duration(hours: 24),
   }) async {
-    return null;
+    final data = cachedJson;
+    if (data == null) return null;
+    return CacheResult<T>(data: decode(data), isStale: false);
   }
 
   @override
@@ -342,10 +360,52 @@ void main() {
     expect(player.playedQueues, isEmpty, reason: '用户已经在播，不得整队替换');
     expect(player.resumeCalls, 0, reason: '回退分支同样不得顶掉用户操作');
   });
+
+  testWidgets('每日推荐来源：缓存过期时不播旧数据，等今天的推荐到达再播', (tester) async {
+    _setUpTestView(tester);
+    final player = _FakePlayerController()
+      ..startupPlaySelection = const StartupPlaySelection(
+        source: StartupPlaySource.dailyRecommend,
+      );
+    final api = _FakeMusicApi()..dailyGate = Completer<DailyRecommend>();
+    final yesterday = DateTime.now().subtract(const Duration(days: 1));
+    final cache = _FakeCache(
+      cachedJson: <String, dynamic>{
+        // 与 _FakeAuthController.currentUserId 一致，通过归属校验。
+        'ownerUid': 'test_uid',
+        'daily': DailyRecommend(
+          title: '每日推荐',
+          songs: [_song(900)],
+          fetchedAtMs: yesterday.millisecondsSinceEpoch,
+        ).toCache(),
+        'playlists': <Object>[],
+      },
+    );
+
+    await _pumpHome(tester, player: player, api: api, cache: cache, settle: false);
+    await _passStartupGate(tester, player);
+
+    expect(
+      player.playedQueues,
+      isEmpty,
+      reason: '磁盘里昨天的每日推荐不能被当成今天的播放',
+    );
+
+    // 今天的推荐到达：同一个自启机会此时才被消费。
+    api.dailyGate!.complete(_FakeMusicApi.freshDaily());
+    await tester.pump();
+    tester.binding.scheduleFrame();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+
+    expect(player.playedQueues, hasLength(1));
+    expect(player.playedQueues.single.first.hash, 'hash_1');
+  });
 }
 
 void _setUpTestView(WidgetTester tester) {
-  HomePageState.resetAutoPlayForTest();
+  HomePageState.resetForTest();
   debugDesktopFormFactorOverride = false;
   addTearDown(() => debugDesktopFormFactorOverride = null);
   tester.view.physicalSize = const Size(800, 900);
@@ -358,15 +418,20 @@ Future<void> _pumpHome(
   WidgetTester tester, {
   required _FakePlayerController player,
   required _FakeMusicApi api,
+  _FakeCache? cache,
+  bool settle = true,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
         body: HomePage(
+          // 测试间树会被复用：唯一 Key 强制每次用例拿到全新的 State
+          // （否则上一条用例的 _latestHomeData 等实例状态会泄漏进来）。
+          key: UniqueKey(),
           api: api,
           auth: _FakeAuthController(),
           player: player,
-          cache: _FakeCache(),
+          cache: cache ?? _FakeCache(),
           theme: ThemeController(),
           downloads: _FakeDownloadController(),
           localMusic: _FakeLocalMusicController(),
@@ -374,7 +439,13 @@ Future<void> _pumpHome(
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  if (settle) {
+    await tester.pumpAndSettle();
+  } else {
+    // 网络请求被刻意挂起时不能 pumpAndSettle：刷新均衡器动画会一直调度帧。
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+  }
 }
 
 /// 放行启动恢复门，并把「postFrame → delayed → 来源解析」的异步推到底。

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shiyin_music/controllers/auth_controller.dart';
@@ -160,6 +161,22 @@ void main() {
       await tester.pump();
 
       expect(find.byIcon(Icons.graphic_eq_rounded), findsOneWidget);
+    });
+
+    testWidgets('品牌 Logo 样式渲染线稿 SVG', (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: HomeIdentifyButton(
+              style: HomeIdentifyIconStyle.brandLogo,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byType(SvgPicture), findsOneWidget);
+      expect(find.byIcon(Icons.graphic_eq_rounded), findsNothing);
     });
   });
 

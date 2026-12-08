@@ -84,12 +84,22 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
 
   static bool _hasAutoPlayed = false;
 
-  /// 测试专用：重置开机自启的一次性机会。
+  /// 测试专用：复位进程级状态（开机自启一次性机会 + SWR 内存缓存）。
   ///
-  /// [_hasAutoPlayed] 是进程级一次性格子（首页可能因版式切换重建），
-  /// 同一测试进程里的多个用例必须显式复位，否则只有第一个用例能走到自启。
+  /// 两者都是进程级（首页可能因版式切换重建），同一测试进程里的多个用例
+  /// 必须显式复位：否则只有第一个用例能走到自启，后续用例还会读到上一条
+  /// 用例留下的内存缓存。
   @visibleForTesting
-  static void resetAutoPlayForTest() => _hasAutoPlayed = false;
+  static void resetForTest() {
+    _hasAutoPlayed = false;
+    _cachedData = null;
+  }
+
+  /// 最近一次到达的首页数据（磁盘缓存或网络刷新）。
+  ///
+  /// 自启消费要等启动恢复，期间可能先到缓存、后到网络：消费时必须用
+  /// 最新数据判断，否则会把昨天的缓存每日推荐当成今天的播出去。
+  HomeData? _latestHomeData;
 
   /// 上一次看到的账号身份（null = 未登录/匿名）。
   ///
@@ -949,7 +959,7 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
     await reloadForIdentityChange(skipDisk: !wiped);
   }
 
-  Future<void> _checkAndAutoPlay(HomeData data) async {
+  Future<void> _checkAndAutoPlay() async {
     if (!widget.player.autoPlayOnStartupEnabled || _hasAutoPlayed) return;
     // 重入闸：await 期间首页数据可能再次到达（静默刷新/手动刷新）而再次
     // 触发本方法，两路都会消费掉这次自启机会并重复起播。
@@ -973,11 +983,23 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
       // 等待期间用户可能已关掉开关、或上一次机会已被别的路径消费。
       if (!widget.player.autoPlayOnStartupEnabled || _hasAutoPlayed) return;
 
+      // 用**最新**到达的数据判断：等启动恢复期间可能先到磁盘缓存、后到
+      // 网络刷新；拿旧缓存里的每日推荐去起播就会播成昨天的。
+      final data = _latestHomeData;
+      if (data == null) return;
+
       // 启动播放来源（issue #43）：默认上次播放，保持旧行为；用户也可
       // 指定歌单/榜单/每日推荐/猜你喜欢。
       final selection = widget.player.startupPlaySelection;
       final hasRestored = widget.player.hasRestoredPlaybackState;
       final songs = data.daily.songs;
+      // 「每日推荐」来源只认今天拉取的数据：缓存里昨天的推荐不能当成
+      // 今天的播。不消费本次机会，等网络刷新后的 onDataArrived 再触发。
+      if (selection.source == StartupPlaySource.dailyRecommend &&
+          !data.daily.isForToday) {
+        debugPrint('[时音][home] 开机自启待今日每日推荐：当前数据非今日拉取');
+        return;
+      }
       // 数据未就绪（无恢复状态且每日推荐为空，如上次会话接口失败留下的
       // 缓存）时不消费本次机会，等后续网络数据到达再触发。
       // 只有「上次播放」依赖这份数据；指定了具体来源时等接口即可。
@@ -1286,7 +1308,10 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
   }
 
   @override
-  void onDataArrived(HomeData data) => unawaited(_checkAndAutoPlay(data));
+  void onDataArrived(HomeData data) {
+    _latestHomeData = data;
+    unawaited(_checkAndAutoPlay());
+  }
 
   Future<void> _checkForUpdates() async {
     try {
@@ -1683,6 +1708,7 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
               }
             },
             onRefresh: isDesktop ? _refreshCurrentSection : null,
+            identifyIconStyle: widget.theme.homeIdentifyIconStyle,
             topPadding: topPadding,
           );
           final headerMaxExtent = headerDelegate.maxExtent;

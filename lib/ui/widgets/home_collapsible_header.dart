@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show FloatingHeaderSnapConfiguration;
+import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
+import '../../models/home_identify_icon.dart';
 import '../../services/identify_service.dart';
 import '../../services/music_api.dart';
 import '../pages/identify_page.dart';
@@ -52,6 +54,7 @@ class HomeCollapsibleHeaderDelegate extends SliverPersistentHeaderDelegate {
     this.pageTracker,
     this.onRefresh,
     this.onIdentifyTap,
+    this.identifyIconStyle = HomeIdentifyIconStyle.waveform,
     this.vsync,
     this.topPadding = 0.0,
     this.topMargin = 8.0,
@@ -68,6 +71,9 @@ class HomeCollapsibleHeaderDelegate extends SliverPersistentHeaderDelegate {
   final int sectionIndex;
   final ValueChanged<int> onSectionChanged;
   final VoidCallback? onIdentifyTap;
+
+  /// 识曲入口图标样式（波形 / 品牌 Logo，issue #43）。
+  final HomeIdentifyIconStyle identifyIconStyle;
 
   /// 首页 PageView 的控制器：胶囊指示器直接监听它逐帧联动，
   /// 避免外部为每个像素触发整页 setState。
@@ -133,6 +139,7 @@ class HomeCollapsibleHeaderDelegate extends SliverPersistentHeaderDelegate {
         oldDelegate.pinnedTopOffset != pinnedTopOffset ||
         oldDelegate.onRefresh != onRefresh ||
         oldDelegate.onIdentifyTap != onIdentifyTap ||
+        oldDelegate.identifyIconStyle != identifyIconStyle ||
         oldDelegate.searchBarHeight != searchBarHeight ||
         oldDelegate.tabBarHeight != tabBarHeight ||
         oldDelegate.bottomPadding != bottomPadding ||
@@ -220,6 +227,7 @@ class HomeCollapsibleHeaderDelegate extends SliverPersistentHeaderDelegate {
                       ),
                       const SizedBox(width: 14),
                       HomeIdentifyButton(
+                        style: identifyIconStyle,
                         onTap: IdentifyService.isSupported
                             ? () => _openIdentify(context)
                             : null,
@@ -251,19 +259,21 @@ class HomeCollapsibleHeaderDelegate extends SliverPersistentHeaderDelegate {
   }
 }
 
-/// 首页顶部识曲入口（issue #43：与搜索页/桌面顶栏统一为波形图标）。
+/// 首页顶部识曲入口（issue #43）。
 ///
-/// 原先是可点击的品牌线稿 Logo，同一功能在首页与搜索栏却是两种图标。
-/// 现统一为 [Icons.graphic_eq_rounded]，颜色随主题（深色高亮白、
+/// 默认波形图标，与搜索页/桌面顶栏统一；[HomeIdentifyIconStyle.brandLogo]
+/// 可切回原来的品牌线稿 Logo（用户偏好）。颜色随主题（深色高亮白、
 /// 浅色深灰墨色）。
 class HomeIdentifyButton extends StatelessWidget {
   const HomeIdentifyButton({
     super.key,
     this.size = 26.0,
+    this.style = HomeIdentifyIconStyle.waveform,
     this.onTap,
   });
 
   final double size;
+  final HomeIdentifyIconStyle style;
   final VoidCallback? onTap;
 
   @override
@@ -276,11 +286,29 @@ class HomeIdentifyButton extends StatelessWidget {
         ? Colors.white.withValues(alpha: 0.92)
         : colorScheme.onSurface.withValues(alpha: 0.82);
 
-    final icon = Icon(
-      Icons.graphic_eq_rounded,
-      size: size,
-      color: color,
-    );
+    final Widget icon = switch (style) {
+      HomeIdentifyIconStyle.waveform => Icon(
+        Icons.graphic_eq_rounded,
+        size: size,
+        color: color,
+      ),
+      HomeIdentifyIconStyle.brandLogo => SizedBox(
+        width: size,
+        height: size,
+        child: SvgPicture.asset(
+          'lib/assets/logo_line.svg',
+          width: size,
+          height: size,
+          colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
+          semanticsLabel: '时音',
+          placeholderBuilder: (_) => Icon(
+            Icons.music_note_rounded,
+            size: size,
+            color: color,
+          ),
+        ),
+      ),
+    };
 
     if (onTap != null) {
       return InkResponse(

@@ -456,12 +456,28 @@ class DailyRecommend {
     this.subtitle,
     this.coverUrl,
     required this.songs,
+    this.fetchedAtMs,
   });
 
   final String title;
   final String? subtitle;
   final String? coverUrl;
   final List<Song> songs;
+
+  /// 从网络拉取的时刻（毫秒）。缓存恢复后用来判断这份每日推荐是不是
+  /// 今天的：启动自播选中「每日推荐」时，绝不能把昨天的缓存当今天的播。
+  final int? fetchedAtMs;
+
+  /// 是否今天拉取的。旧缓存没有时间戳，无法确认，一律按过期处理。
+  bool get isForToday {
+    final ms = fetchedAtMs;
+    if (ms == null) return false;
+    final fetched = DateTime.fromMillisecondsSinceEpoch(ms);
+    final now = DateTime.now();
+    return fetched.year == now.year &&
+        fetched.month == now.month &&
+        fetched.day == now.day;
+  }
 
   factory DailyRecommend.fromJson(Map<String, dynamic> json) {
     final date = asString(json['creation_date']);
@@ -474,6 +490,9 @@ class DailyRecommend {
           .map(Song.fromDaily)
           .where((song) => song.hash.isNotEmpty)
           .toList(),
+      // 网络响应即拉取时刻：与 API 自己给的 creation_date 解耦，
+      // 日期格式变化也不会让新鲜度判断失效。
+      fetchedAtMs: DateTime.now().millisecondsSinceEpoch,
     );
   }
 
@@ -482,6 +501,7 @@ class DailyRecommend {
     'subtitle': subtitle,
     'coverUrl': coverUrl,
     'songs': songs.map((s) => s.toCache()).toList(),
+    'fetchedAtMs': fetchedAtMs,
   };
 
   factory DailyRecommend.fromCache(Map<String, dynamic> json) {
@@ -494,6 +514,7 @@ class DailyRecommend {
           .map(Song.fromCache)
           .where((song) => song.hash.isNotEmpty)
           .toList(),
+      fetchedAtMs: asInt(json['fetchedAtMs']),
     );
   }
 }

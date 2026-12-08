@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../models/home_identify_icon.dart';
 import '../services/device_info_service.dart';
 import '../ui/adaptive_layout.dart';
 import '../ui/background_crop.dart';
@@ -89,6 +90,7 @@ class ThemeController extends ChangeNotifier {
   static const _bgOpacityKey = 'theme.bg_opacity';
   static const _bgCropKey = 'theme.bg_crop';
   static const _landscapeEnabledKey = 'theme.landscape_enabled';
+  static const _homeIdentifyIconKey = 'theme.home_identify_icon';
 
   /// 用户**显式**选择的车机模式（设置页开关写入；键不存在 = 用户从未选择）。
   static const _carModeEnabledKey = 'theme.car_mode_enabled';
@@ -152,6 +154,9 @@ class ThemeController extends ChangeNotifier {
   BackgroundCrop _backgroundCrop = BackgroundCrop.center;
   bool _landscapeEnabled = false;
 
+  /// 首页识曲入口图标：默认波形（与搜索页统一），可切回品牌 Logo。
+  HomeIdentifyIconStyle _homeIdentifyIconStyle = HomeIdentifyIconStyle.waveform;
+
   /// 用户显式选择的车机模式；null 表示从未手动选择过（走自动判定）。
   bool? _carModeExplicit;
 
@@ -200,6 +205,8 @@ class ThemeController extends ChangeNotifier {
   BackgroundCrop get backgroundCrop => _backgroundCrop;
 
   bool get landscapeEnabled => _landscapeEnabled;
+
+  HomeIdentifyIconStyle get homeIdentifyIconStyle => _homeIdentifyIconStyle;
 
   /// 车机模式开关（仅移动形态生效：桌面恒 false）。
   ///
@@ -379,6 +386,9 @@ class ThemeController extends ChangeNotifier {
       _backgroundCrop = BackgroundCrop.center;
     }
     _landscapeEnabled = prefs.getBool(_landscapeEnabledKey) ?? false;
+    _homeIdentifyIconStyle = HomeIdentifyIconStyle.fromStorageValue(
+      prefs.getString(_homeIdentifyIconKey),
+    );
     // 车机模式：显式选择优先，其次自动判定。
     //
     // 老键 `theme.car_mode_enabled` 存在 = 用户手动开关过，语义不变；
@@ -489,6 +499,19 @@ class ThemeController extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_landscapeEnabledKey, enabled);
     applyOrientations(isTablet);
+    notifyListeners();
+  }
+
+  /// 设置首页识曲入口图标样式（波形 / 品牌 Logo）；同值幂等。
+  Future<void> setHomeIdentifyIconStyle(HomeIdentifyIconStyle style) async {
+    if (_homeIdentifyIconStyle == style) return;
+    _homeIdentifyIconStyle = style;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_homeIdentifyIconKey, style.storageValue);
+    } catch (_) {
+      // 写盘失败不阻断本次会话生效。
+    }
     notifyListeners();
   }
 

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
+import '../../models/music_models.dart';
 import '../adaptive_layout.dart';
 import '../background_crop.dart';
 import '../form_factor.dart';
@@ -180,6 +181,14 @@ class _PersonalizationSettingsPageState
                     subtitle: fontScaleLabel(tc.fontScale),
                     onTap: () => _selectFontScale(context),
                   ),
+                  const SettingsDivider(),
+                  SettingsTile(
+                    icon: Icons.music_note_rounded,
+                    iconColor: const Color(0xFF5E35B1),
+                    title: '首页识曲图标',
+                    subtitle: tc.homeIdentifyIconStyle.label,
+                    onTap: () => _selectIdentifyIconStyle(context),
+                  ),
                   if (!isDesktopFormFactor) ...[
                     const SettingsDivider(),
                     SettingsSwitchTile(
@@ -247,6 +256,58 @@ class _PersonalizationSettingsPageState
     );
   }
 
+
+  /// 选择首页识曲入口图标：波形（默认，与搜索页统一）或品牌 Logo。
+  Future<void> _selectIdentifyIconStyle(BuildContext context) async {
+    final tc = widget.themeController;
+    final selected = await showDialog<HomeIdentifyIconStyle>(
+      context: context,
+      builder: (dialogContext) {
+        final colorScheme = Theme.of(dialogContext).colorScheme;
+        return SimpleDialog(
+          title: const Text('首页识曲图标'),
+          children: [
+            for (final style in HomeIdentifyIconStyle.values)
+              SimpleDialogOption(
+                onPressed: () => Navigator.of(dialogContext).pop(style),
+                child: Row(
+                  children: [
+                    Icon(
+                      style == tc.homeIdentifyIconStyle
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_off,
+                      size: 20,
+                      color: style == tc.homeIdentifyIconStyle
+                          ? colorScheme.primary
+                          : colorScheme.outline,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(style.label),
+                          Text(
+                            style.description,
+                            style: Theme.of(dialogContext).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        );
+      },
+    );
+    if (selected != null) {
+      await tc.setHomeIdentifyIconStyle(selected);
+    }
+  }
 
   /// 选择字体大小：桌面端居中 Dialog，移动端 BottomSheet。
   Future<void> _selectFontScale(BuildContext context) async {
