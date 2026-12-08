@@ -29,6 +29,20 @@ class _FakeMusicApi implements MusicApi {
     return DailyRecommend(title: '每日推荐', songs: [_song(1), _song(2)]);
   }
 
+  List<Song> playlistResult = const [];
+  Object? playlistError;
+
+  @override
+  Future<List<Song>> playlistSongs(
+    String id, {
+    int page = 1,
+    int pageSize = 80,
+    bool fetchAll = false,
+  }) async {
+    if (playlistError != null) throw playlistError!;
+    return playlistResult;
+  }
+
   @override
   Future<List<PlaylistSummary>> recommendedPlaylists({
     int categoryId = 0,
@@ -71,8 +85,13 @@ class _FakePlayerController extends ChangeNotifier
   @override
   bool isLoadingPersonalFm = false;
 
+  int personalFmCalls = 0;
+
   @override
-  Future<bool> startPersonalFm({List<Song>? initialSongs}) async => false;
+  Future<bool> startPersonalFm({List<Song>? initialSongs}) async {
+    personalFmCalls++;
+    return true;
+  }
 
   @override
   Song? currentSong;
@@ -98,6 +117,9 @@ class _FakePlayerController extends ChangeNotifier
   // 开机自启已开启、恢复尚未落地：正是竞态窗口内的状态。
   @override
   bool autoPlayOnStartupEnabled = true;
+
+  @override
+  StartupPlaySelection startupPlaySelection = const StartupPlaySelection();
 
   @override
   bool hasRestoredPlaybackState = false;
@@ -250,4 +272,107 @@ void main() {
     expect(player.playedQueues.single.length, 2, reason: '每日推荐应整队替换');
     expect(player.resumeCalls, 0, reason: '无恢复状态应走每日推荐分支，而非续播');
   });
+
+  testWidgets('指定歌单来源：起播歌单整队，而不是上次会话/每日推荐', (tester) async {
+    _setUpTestView(tester);
+    final player = _FakePlayerController()
+      ..startupPlaySelection = const StartupPlaySelection(
+        source: StartupPlaySource.playlist,
+        targetId: 'pl_1',
+        targetName: '测试歌单',
+      );
+    final api = _FakeMusicApi()..playlistResult = [_song(101), _song(102)];
+
+    await _pumpHome(tester, player: player, api: api);
+    await _passStartupGate(tester, player);
+
+    expect(player.playedQueues.length, 1);
+    expect(player.playedQueues.single.first.hash, 'hash_101');
+    expect(
+      player.playedQueues.single.length,
+      2,
+      reason: '指定歌单应整队替换，保留续播能力',
+    );
+    expect(player.resumeCalls, 0, reason: '指定来源优先于续播上次会话');
+  });
+
+  testWidgets('指定歌单拉取失败：回退续播上次会话', (tester) async {
+    _setUpTestView(tester);
+    final player = _FakePlayerController()
+      ..hasRestoredPlaybackState = true
+      ..startupPlaySelection = const StartupPlaySelection(
+        source: StartupPlaySource.playlist,
+        targetId: 'pl_1',
+        targetName: '测试歌单',
+      );
+    final api = _FakeMusicApi()..playlistError = Exception('network');
+
+    await _pumpHome(tester, player: player, api: api);
+    await _passStartupGate(tester, player);
+
+    expect(player.resumeCalls, 1, reason: '来源失败必须回退旧行为，不能静默不播');
+    expect(player.playedQueues, isEmpty);
+  });
+
+  testWidgets('猜你喜欢来源：调用私人 FM 启动', (tester) async {
+    _setUpTestView(tester);
+    final player = _FakePlayerController()
+      ..startupPlaySelection = const StartupPlaySelection(
+        source: StartupPlaySource.personalFm,
+      );
+
+    await _pumpHome(tester, player: player, api: _FakeMusicApi());
+    await _passStartupGate(tester, player);
+
+    expect(player.personalFmCalls, 1);
+    expect(player.playedQueues, isEmpty);
+  });
+}
+
+void _setUpTestView(WidgetTester tester) {
+  HomePageState.resetAutoPlayForTest();
+  debugDesktopFormFactorOverride = false;
+  addTearDown(() => debugDesktopFormFactorOverride = null);
+  tester.view.physicalSize = const Size(800, 900);
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+}
+
+Future<void> _pumpHome(
+  WidgetTester tester, {
+  required _FakePlayerController player,
+  required _FakeMusicApi api,
+}) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: HomePage(
+          api: api,
+          auth: _FakeAuthController(),
+          player: player,
+          cache: _FakeCache(),
+          theme: ThemeController(),
+          downloads: _FakeDownloadController(),
+          localMusic: _FakeLocalMusicController(),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+/// 放行启动恢复门，并把「postFrame → delayed → 来源解析」的异步推到底。
+Future<void> _passStartupGate(
+  WidgetTester tester,
+  _FakePlayerController player,
+) async {
+  player.gate.complete();
+  await tester.pump();
+  tester.binding.scheduleFrame();
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 500));
+  // 指定来源还要 await 歌单/榜单/FM：多推几帧让微任务链跑完。
+  await tester.pump();
+  await tester.pump();
 }

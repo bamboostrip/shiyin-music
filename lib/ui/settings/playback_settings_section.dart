@@ -16,6 +16,7 @@ import '../widgets/audio_effects_sheet.dart';
 import '../widgets/toast.dart';
 import 'notification_buttons_settings.dart';
 import 'settings_widgets.dart';
+import 'startup_play_picker.dart';
 
 /// 「歌词样式」瓦片副标题：字重 · 对齐 · 行距（issue #42）。
 ///
@@ -216,10 +217,26 @@ class PlaybackSettingsSection extends StatelessWidget {
         icon: Icons.power_settings_new_rounded,
         iconColor: const Color(0xFF00897B),
         title: '启动时自动播放',
-        subtitle: '打开应用时自动播放上次的歌曲',
+        subtitle: '打开应用时自动播放',
         value: player.autoPlayOnStartupEnabled,
         onChanged: player.setAutoPlayOnStartupEnabled,
       ),
+      // 来源选择只在开关打开时出现（issue #43）：关着时调来源没有意义。
+      if (player.autoPlayOnStartupEnabled) ...[
+        const SettingsDivider(),
+        SettingsTile(
+          icon: Icons.playlist_play_rounded,
+          iconColor: const Color(0xFF00897B),
+          title: '启动播放内容',
+          subtitle: player.startupPlaySelection.summary,
+          onTap: () => showStartupPlayPicker(
+            context,
+            player: player,
+            auth: auth,
+            api: api,
+          ),
+        ),
+      ],
     ];
     if (!isDesktopFormFactor) {
       behaviorTiles.add(const SettingsDivider());

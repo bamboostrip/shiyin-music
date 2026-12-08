@@ -72,6 +72,18 @@ mixin _PlayerSettings on _PlayerControllerBase {
     notifyListeners();
   }
 
+  /// 设置启动播放来源（issue #43）；同值幂等。
+  Future<void> setStartupPlaySelection(StartupPlaySelection selection) async {
+    if (startupPlaySelection == selection) return;
+    startupPlaySelection = selection;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _startupPlaySelectionKey,
+      jsonEncode(selection.toJson()),
+    );
+    notifyListeners();
+  }
+
   /// 开关「搜索点歌替换播放队列」（issue #6-3：默认关 = 插入当前队列）。
   Future<void> setSearchPlayReplaceQueue(bool enabled) async {
     if (searchPlayReplaceQueue == enabled) return;
@@ -520,6 +532,18 @@ mixin _PlayerSettings on _PlayerControllerBase {
     carPlayerLayout = CarPlayerLayout.fromStorageValue(
       prefs.getString(_carPlayerLayoutSettingKey),
     );
+    try {
+      final rawSelection = prefs.getString(_startupPlaySelectionKey);
+      if (rawSelection != null && rawSelection.isNotEmpty) {
+        final decoded = jsonDecode(rawSelection);
+        if (decoded is Map<String, dynamic>) {
+          startupPlaySelection = StartupPlaySelection.fromJson(decoded);
+        }
+      }
+    } catch (_) {
+      // 脏数据回退上次播放：不阻断其余设置恢复。
+      startupPlaySelection = const StartupPlaySelection();
+    }
     searchPlayReplaceQueue =
         prefs.getBool(_searchPlayReplaceQueueSettingKey) ??
         searchPlayReplaceQueue;

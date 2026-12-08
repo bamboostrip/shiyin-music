@@ -152,7 +152,7 @@ void main() {
     });
   });
 
-  group('PlayerController 播放页版式设置', () {
+  group('PlayerController 播放页版式与启动来源设置', () {
     late _FakeAudioPlayer fakeAudioPlayer;
     late _FakeAudioHandler handler;
     late List<PlayerController> controllers;
@@ -229,6 +229,47 @@ void main() {
 
       await controller.setCarPlayerLayout(CarPlayerLayout.split);
       expect(notifications, 1, reason: '同值不重复通知');
+    });
+
+    test('启动播放来源（issue #43）：默认上次播放，设置后落盘并可恢复', () async {
+      final first = buildController();
+      await settle();
+      expect(first.startupPlaySelection, const StartupPlaySelection());
+
+      await first.setStartupPlaySelection(
+        const StartupPlaySelection(
+          source: StartupPlaySource.rank,
+          targetId: '6666',
+          targetName: '飙升榜',
+        ),
+      );
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getString('settings.startup_play_selection'),
+        contains('6666'),
+      );
+
+      // 第二个实例模拟重启：读盘恢复同一选择。
+      final second = buildController();
+      await settle();
+      expect(
+        second.startupPlaySelection,
+        const StartupPlaySelection(
+          source: StartupPlaySource.rank,
+          targetId: '6666',
+          targetName: '飙升榜',
+        ),
+      );
+    });
+
+    test('启动播放来源：脏值回退上次播放，不中断其余设置恢复', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'settings.startup_play_selection': '{"source":"nope"}',
+      });
+      final controller = buildController();
+      await settle();
+
+      expect(controller.startupPlaySelection, const StartupPlaySelection());
     });
   });
 }

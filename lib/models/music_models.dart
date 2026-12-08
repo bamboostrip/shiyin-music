@@ -13,4 +13,5 @@ export 'recommend_card.dart';
 export 'saved_account.dart';
 export 'search_rank.dart';
 export 'song.dart';
+export 'startup_play_selection.dart';
 export 'user_vip.dart';

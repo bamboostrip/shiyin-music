@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform, visibleForTesting;
 import 'package:flutter/material.dart';
 
 import '../widgets/app_feedback.dart' show friendlyServiceErrorMessage;
@@ -82,6 +83,13 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
   String? _loadedDataOwnerUid;
 
   static bool _hasAutoPlayed = false;
+
+  /// 测试专用：重置开机自启的一次性机会。
+  ///
+  /// [_hasAutoPlayed] 是进程级一次性格子（首页可能因版式切换重建），
+  /// 同一测试进程里的多个用例必须显式复位，否则只有第一个用例能走到自启。
+  @visibleForTesting
+  static void resetAutoPlayForTest() => _hasAutoPlayed = false;
 
   /// 上一次看到的账号身份（null = 未登录/匿名）。
   ///
@@ -965,11 +973,17 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
       // 等待期间用户可能已关掉开关、或上一次机会已被别的路径消费。
       if (!widget.player.autoPlayOnStartupEnabled || _hasAutoPlayed) return;
 
+      // 启动播放来源（issue #43）：默认上次播放，保持旧行为；用户也可
+      // 指定歌单/榜单/每日推荐/猜你喜欢。
+      final selection = widget.player.startupPlaySelection;
       final hasRestored = widget.player.hasRestoredPlaybackState;
       final songs = data.daily.songs;
       // 数据未就绪（无恢复状态且每日推荐为空，如上次会话接口失败留下的
       // 缓存）时不消费本次机会，等后续网络数据到达再触发。
-      if (!hasRestored && songs.isEmpty) {
+      // 只有「上次播放」依赖这份数据；指定了具体来源时等接口即可。
+      if (selection.source == StartupPlaySource.lastSession &&
+          !hasRestored &&
+          songs.isEmpty) {
         // 只在启动窗口打几次：实机排查「自启不播」时，必须先能分清
         // 「自启没触发」和「触发了但起播被状态机拒绝」（后者见 player 的
         // 「起播被拒绝: …」日志）。
@@ -977,10 +991,7 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
         return;
       }
       _hasAutoPlayed = true;
-      debugPrint(
-        '[时音][home] 开机自启消费本次机会: '
-        '${hasRestored ? '续播上次会话' : '播放每日推荐 ${songs.first.title}'}',
-      );
+      debugPrint('[时音][home] 开机自启消费本次机会: ${selection.summary}');
 
       // 必须推迟到首帧构建完成后执行：_checkAndAutoPlay 会在 initState
       // 阶段被同步调用，此时直接调用 playSong 会触发 notifyListeners()，
@@ -1000,24 +1011,130 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
             : Duration.zero;
         Future<void>.delayed(delay, () {
           if (!mounted) return;
-          if (hasRestored) {
-            // 启动自播不是用户意图：不能借它解除「蓝牙断开停止播放」的保护
-            // （上游 3.3.0 `c7ba1e6`：蓝牙没连上时开机自播会直接外放）。
-            widget.player.resumePlayback(userInitiated: false);
-          } else {
-            // 防御拷贝（对齐上游 PR #156）：songs 取自 data.daily，是首页模型
-            // 持有的可复用列表；playSong 会接管并持有队列引用，拷贝一份再交给
-            // 播放器，避免后续刷新/重置首页数据时与播放队列共用同一 List。
-            widget.player.playSong(
-              songs.first,
-              queue: List<Song>.of(songs),
-              userInitiated: false,
-            );
-          }
+          unawaited(
+            _startStartupPlayback(
+              selection: selection,
+              hasRestored: hasRestored,
+              dailySongs: songs,
+            ),
+          );
         });
       });
     } finally {
       _autoPlayPending = false;
+    }
+  }
+
+  /// 按用户选择解析启动播放来源（issue #43），失败回退旧行为。
+  ///
+  /// 回退顺序与改动前一致：有恢复快照就续播上次会话，否则播每日推荐。
+  /// 任何来源拉取失败/为空/未登录都不让启动静默失败。
+  Future<void> _startStartupPlayback({
+    required StartupPlaySelection selection,
+    required bool hasRestored,
+    required List<Song> dailySongs,
+  }) async {
+    var started = false;
+    try {
+      switch (selection.source) {
+        case StartupPlaySource.lastSession:
+          break;
+        case StartupPlaySource.dailyRecommend:
+          started = _playStartupSongs(dailySongs);
+          break;
+        case StartupPlaySource.liked:
+          await _waitAuthRestored();
+          final liked = widget.auth.isLoggedIn
+              ? widget.auth.likedPlaylist
+              : null;
+          if (liked != null) {
+            started = _playStartupSongs(
+              await widget.api.playlistSongs(liked.id, fetchAll: true),
+            );
+          }
+          break;
+        case StartupPlaySource.playlist:
+          await _waitAuthRestored();
+          final id = selection.targetId;
+          if (widget.auth.isLoggedIn && id != null) {
+            started = _playStartupSongs(
+              await widget.api.playlistSongs(id, fetchAll: true),
+            );
+          }
+          break;
+        case StartupPlaySource.rank:
+          final rankId = int.tryParse(selection.targetId ?? '');
+          if (rankId != null) {
+            started = _playStartupSongs(
+              await widget.api.rankAudioAll(rankId: rankId),
+            );
+          }
+          break;
+        case StartupPlaySource.personalFm:
+          await _waitAuthRestored();
+          if (widget.auth.isLoggedIn) {
+            started = await widget.player.startPersonalFm();
+          }
+          break;
+      }
+    } catch (error) {
+      debugPrint('[时音][home] 启动播放来源失败，回退: $error');
+    }
+    if (started) return;
+
+    if (hasRestored) {
+      // 启动自播不是用户意图：不能借它解除「蓝牙断开停止播放」的保护
+      // （上游 3.3.0 `c7ba1e6`：蓝牙没连上时开机自播会直接外放）。
+      unawaited(widget.player.resumePlayback(userInitiated: false));
+    } else if (dailySongs.isNotEmpty) {
+      // 防御拷贝（对齐上游 PR #156）：songs 取自 data.daily，是首页模型
+      // 持有的可复用列表；playSong 会接管并持有队列引用，拷贝一份再交给
+      // 播放器，避免后续刷新/重置首页数据时与播放队列共用同一 List。
+      unawaited(
+        widget.player.playSong(
+          dailySongs.first,
+          queue: List<Song>.of(dailySongs),
+          userInitiated: false,
+        ),
+      );
+    }
+  }
+
+  /// 起播一整队；空列表返回 false 交给调用方回退。
+  bool _playStartupSongs(List<Song> songs) {
+    if (songs.isEmpty) return false;
+    unawaited(
+      widget.player.playSong(
+        songs.first,
+        queue: List<Song>.of(songs),
+        userInitiated: false,
+      ),
+    );
+    return true;
+  }
+
+  /// 等身份恢复落地（最多 3s）：歌单/红心/猜你喜欢来源依赖登录态与账号数据。
+  ///
+  /// AuthController 只有 [AuthController.isRestoring] 标志、没有完成信号：
+  /// 这里监听一次变化，超时按未就绪处理（随后按未登录/空数据回退）。
+  Future<void> _waitAuthRestored() async {
+    final auth = widget.auth;
+    if (!auth.isRestoring) return;
+    final completer = Completer<void>();
+    void listener() {
+      if (!auth.isRestoring && !completer.isCompleted) {
+        completer.complete();
+      }
+    }
+
+    auth.addListener(listener);
+    try {
+      await completer.future.timeout(
+        const Duration(seconds: 3),
+        onTimeout: () {},
+      );
+    } finally {
+      auth.removeListener(listener);
     }
   }
 

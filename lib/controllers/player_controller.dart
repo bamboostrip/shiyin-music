@@ -216,6 +216,8 @@ const _lyricMotionStyleSettingKey = 'settings.lyric_motion_style';
 const _lyricAppearanceSettingKey = 'settings.lyric_appearance';
 // 车机播放页版式（issue #42）：默认沉浸（大封面 + 全屏歌词），可切回分栏。
 const _carPlayerLayoutSettingKey = 'settings.car_player_layout';
+// 启动播放来源（issue #43）：默认上次播放，可指定歌单/榜单/每日推荐/猜你喜欢。
+const _startupPlaySelectionKey = 'settings.startup_play_selection';
 // 搜索点歌替换播放队列（issue #6-3）：默认关 = 只把该曲插入当前队列播放
 // （不摧毁正在听的歌单）；打开 = 用搜索结果整体替换队列（旧行为）。
 const _searchPlayReplaceQueueSettingKey = 'settings.search_play_replace_queue';
@@ -1124,6 +1126,10 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   /// 默认 [CarPlayerLayout.immersive] —— issue 里作者贴的就是这套版式。
   CarPlayerLayout carPlayerLayout = CarPlayerLayout.immersive;
 
+  /// 启动播放来源（issue #43）：默认 [StartupPlaySource.lastSession]
+  /// 保持旧行为（有上次快照就续播，否则播每日推荐）。
+  StartupPlaySelection startupPlaySelection = const StartupPlaySelection();
+
   /// 搜索点歌时是否用搜索结果替换整个播放队列（issue #6-3）。
   ///
   /// 默认 false = 只把点中的歌插入当前播放队列并立即起播（不打断正在听的
@@ -1863,6 +1869,7 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   /// 用户已暂停/断连/打断结束（企图代次前进），则只预载队列与音源、等用户
   /// 显式播放；若其间用户已重新开始播放，则放弃本次启动、不打扰当前音频。
   /// 以上两种「被更晚动作接管」都不返回错误。
+  ///
   Future<bool> startPersonalFm({List<Song>? initialSongs});
 
   /// 私人 FM 会话内队列播到末尾时续拉下一批（自然播完/手动下一首共用）。
