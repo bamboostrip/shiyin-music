@@ -491,6 +491,17 @@ class LibraryPageState extends State<LibraryPage> {
                             ),
                           ),
                         ),
+                        // 云盘与本地/下载同为「我拥有的音乐资产」高频入口，
+                        // 从页面底部折叠分组前移到快捷网格（issue #45）。
+                        onOpenCloud: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => CloudDrivePage(
+                              api: widget.api,
+                              auth: widget.auth,
+                              player: widget.player,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -598,32 +609,6 @@ class LibraryPageState extends State<LibraryPage> {
                       ),
                     ),
                   ],
-
-                  const SliverToBoxAdapter(child: SizedBox(height: 16)),
-
-                  // 7. 折叠分组 4：我的云盘（独立放到最下面）
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 18),
-                      child: _CollapsibleSection(
-                        title: '我的云盘',
-                        isExpanded: _sections.cloudExpanded,
-                        onToggle: () =>
-                            _sections.setCloudExpanded(!_sections.cloudExpanded),
-                        child: _CloudDriveSectionItem(
-                          onTap: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => CloudDrivePage(
-                                api: widget.api,
-                                auth: widget.auth,
-                                player: widget.player,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
 
                   // 底部安全留白，避免内容被悬浮黑胶底栏遮挡
                   const SliverToBoxAdapter(child: SizedBox(height: 120)),
@@ -844,6 +829,7 @@ class _LibraryQuickGrid extends StatelessWidget {
     required this.onOpenRecent,
     required this.onOpenLocal,
     required this.onOpenDownloads,
+    required this.onOpenCloud,
   });
 
   final AuthController auth;
@@ -853,6 +839,7 @@ class _LibraryQuickGrid extends StatelessWidget {
   final VoidCallback onOpenRecent;
   final VoidCallback onOpenLocal;
   final VoidCallback onOpenDownloads;
+  final VoidCallback onOpenCloud;
 
   @override
   Widget build(BuildContext context) {
@@ -882,12 +869,16 @@ class _LibraryQuickGrid extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 12),
+        // 本地 / 下载 / 云盘一排（issue #45）：三者都是「我拥有的音乐」，
+        // 云盘不再藏在页面最底部的折叠分组里。三列在手机宽度下用 compact
+        // 竖排卡片（横排 44px 图标 + 文字每格只剩约 30px，必溢出）。
         Row(
           children: [
             Expanded(
               child: AnimatedBuilder(
                 animation: localMusic,
                 builder: (context, _) => _QuickHubTile(
+                  compact: true,
                   icon: Icons.computer_rounded,
                   title: '本地',
                   subtitle: '${localMusic.songs.length} 首',
@@ -896,17 +887,29 @@ class _LibraryQuickGrid extends StatelessWidget {
                 ),
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 10),
             Expanded(
               child: AnimatedBuilder(
                 animation: downloads,
                 builder: (context, _) => _QuickHubTile(
+                  compact: true,
                   icon: Icons.download_done_rounded,
                   title: '已下载',
                   subtitle: '${downloads.downloadedSongs.length} 首',
                   gradientColors: const [Color(0xFF81D4FA), Color(0xFF0288D1)],
                   onTap: onOpenDownloads,
                 ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _QuickHubTile(
+                compact: true,
+                icon: Icons.cloud_rounded,
+                title: '云盘',
+                subtitle: '云端音乐',
+                gradientColors: const [Color(0xFF68B0FB), Color(0xFF3378FF)],
+                onTap: onOpenCloud,
               ),
             ),
           ],
@@ -923,6 +926,7 @@ class _QuickHubTile extends StatefulWidget {
     required this.subtitle,
     required this.gradientColors,
     required this.onTap,
+    this.compact = false,
   });
 
   final IconData icon;
@@ -930,6 +934,10 @@ class _QuickHubTile extends StatefulWidget {
   final String subtitle;
   final List<Color> gradientColors;
   final VoidCallback? onTap;
+
+  /// 三列紧凑形态（issue #45）：图标在上、文字在下。
+  /// 默认的横向形态在 1/3 屏宽下放不下 44px 图标 + 标题 + 副标题。
+  final bool compact;
 
   @override
   State<_QuickHubTile> createState() => _QuickHubTileState();
@@ -980,11 +988,19 @@ class _QuickHubTileState extends State<_QuickHubTile> {
             // 两行文字（标题 15 + 副标题 11.5）在大字号下会超过写死的 68：
             // 「特大」(1.2) 实测溢出 3.2px，车机模式补档后同样会撞上。
             // 42 × 字号 + 20 内边距在 1.0 时仍取 68，字号变大才真正长高。
-            height: math.max(
-              68.0,
-              42.0 * MediaQuery.textScalerOf(context).scale(1.0) + 20.0,
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            // 紧凑形态多一个图标行，基准高度另算（同理随字号增长）。
+            height: widget.compact
+                ? math.max(
+                    96.0,
+                    52.0 * MediaQuery.textScalerOf(context).scale(1.0) + 44.0,
+                  )
+                : math.max(
+                    68.0,
+                    42.0 * MediaQuery.textScalerOf(context).scale(1.0) + 20.0,
+                  ),
+            padding: widget.compact
+                ? const EdgeInsets.symmetric(horizontal: 10, vertical: 8)
+                : const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
               color: cardBgColor,
               borderRadius: BorderRadius.circular(16),
@@ -1004,67 +1020,137 @@ class _QuickHubTileState extends State<_QuickHubTile> {
                 ),
               ],
             ),
-            child: Row(
-              children: [
-                Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: widget.gradientColors,
-                    ),
-                    borderRadius: BorderRadius.circular(14),
-                    boxShadow: [
-                      BoxShadow(
-                        color: primaryColor.withValues(
-                          alpha: _isHovered
-                              ? (isDark ? .55 : .40)
-                              : (isDark ? .40 : .30),
-                        ),
-                        blurRadius: _isHovered ? 10 : 8,
-                        offset: const Offset(0, 3),
-                      ),
-                    ],
-                  ),
-                  child: Icon(widget.icon, color: Colors.white, size: 22),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        widget.title,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w900,
-                          fontSize: 15,
-                          letterSpacing: -0.2,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        widget.subtitle,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: colorScheme.onSurfaceVariant,
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w500,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
+            child: widget.compact
+                ? _buildCompactContent(theme, colorScheme, isDark, primaryColor)
+                : _buildWideContent(theme, colorScheme, isDark, primaryColor),
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildIcon({
+    required double size,
+    required double radius,
+    required double iconSize,
+    required bool isDark,
+    required Color primaryColor,
+  }) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: widget.gradientColors,
+        ),
+        borderRadius: BorderRadius.circular(radius),
+        boxShadow: [
+          BoxShadow(
+            color: primaryColor.withValues(
+              alpha: _isHovered
+                  ? (isDark ? .55 : .40)
+                  : (isDark ? .40 : .30),
+            ),
+            blurRadius: _isHovered ? 10 : 8,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Icon(widget.icon, color: Colors.white, size: iconSize),
+    );
+  }
+
+  Widget _buildWideContent(
+    ThemeData theme,
+    ColorScheme colorScheme,
+    bool isDark,
+    Color primaryColor,
+  ) {
+    return Row(
+      children: [
+        _buildIcon(
+          size: 44,
+          radius: 14,
+          iconSize: 22,
+          isDark: isDark,
+          primaryColor: primaryColor,
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                widget.title,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w900,
+                  fontSize: 15,
+                  letterSpacing: -0.2,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                widget.subtitle,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCompactContent(
+    ThemeData theme,
+    ColorScheme colorScheme,
+    bool isDark,
+    Color primaryColor,
+  ) {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildIcon(
+          size: 34,
+          radius: 11,
+          iconSize: 18,
+          isDark: isDark,
+          primaryColor: primaryColor,
+        ),
+        const SizedBox(height: 6),
+        Text(
+          widget.title,
+          style: theme.textTheme.titleSmall?.copyWith(
+            fontWeight: FontWeight.w900,
+            fontSize: 13,
+            letterSpacing: -0.2,
+          ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        const SizedBox(height: 1),
+        Text(
+          widget.subtitle,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: colorScheme.onSurfaceVariant,
+            fontSize: 10.5,
+            fontWeight: FontWeight.w500,
+          ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ],
     );
   }
 }
@@ -1162,91 +1248,7 @@ class _CollapsibleSection extends StatelessWidget {
   }
 }
 
-// --- 4. 云盘独立列表项组件 (Cloud Drive Section Item) ---
-
-class _CloudDriveSectionItem extends StatelessWidget {
-  const _CloudDriveSectionItem({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
-
-    return LiquidGlassCard(
-      borderRadius: AppRadius.lg,
-      padding: EdgeInsets.zero,
-      enableTouchFlex: false,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          mouseCursor: SystemMouseCursors.click,
-          borderRadius: BorderRadius.circular(AppRadius.lg),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            child: Row(
-              children: [
-                Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [Color(0xFF68B0FB), Color(0xFF3378FF)],
-                    ),
-                    borderRadius: BorderRadius.circular(12),
-                    boxShadow: [
-                      BoxShadow(
-                        color: const Color(0xFF3378FF).withValues(alpha: isDark ? .40 : .30),
-                        blurRadius: 8,
-                        offset: const Offset(0, 3),
-                      ),
-                    ],
-                  ),
-                  child: const Icon(Icons.cloud_rounded, color: Colors.white, size: 22),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '云盘音乐',
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w800,
-                          fontSize: 15,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '随时随地，同步云端音乐资产',
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: colorScheme.onSurfaceVariant,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  size: 20,
-                  color: colorScheme.outline,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// --- 5. 排序选项条目 (Sort Option Tile) ---
+// --- 4. 排序选项条目 (Sort Option Tile) ---
 
 class _SortOptionTile extends StatelessWidget {
   const _SortOptionTile({
