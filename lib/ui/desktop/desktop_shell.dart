@@ -6,6 +6,7 @@ import '../../controllers/download_controller.dart';
 import '../../controllers/local_music_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
+import '../../models/startup_page.dart';
 import '../../services/cache_service.dart';
 import '../../services/identify_service.dart';
 import '../../services/music_api.dart';
@@ -51,6 +52,7 @@ class DesktopShell extends StatefulWidget {
     required this.theme,
     required this.localMusic,
     this.windowRestorer,
+    this.initialPage = StartupPage.recommended,
   });
 
   final MusicApi api;
@@ -62,15 +64,18 @@ class DesktopShell extends StatefulWidget {
   final LocalMusicController localMusic;
   final Future<void> Function()? windowRestorer;
 
+  /// 冷启动首个分区（设置 → 外观与个性化 → 启动页面，issue #45）。
+  final StartupPage initialPage;
+
   @override
   State<DesktopShell> createState() => _DesktopShellState();
 }
 
 class _DesktopShellState extends State<DesktopShell> {
-  _DesktopSection _section = _DesktopSection.home;
+  late _DesktopSection _section;
 
   /// HomePage 子 tab（0=推荐, 1=排行榜, 2=电台），HomePage.sectionIndex 语义。
-  var _homeTab = 0;
+  late int _homeTab;
 
   /// 内容区内嵌导航：歌单/搜索/歌手等详情只覆盖中间内容区，
   /// 侧栏与底部播放栏常驻（PC 软件逻辑）。内层页面的
@@ -112,6 +117,12 @@ class _DesktopShellState extends State<DesktopShell> {
   @override
   void initState() {
     super.initState();
+    // 启动页面（issue #45）：我的 → library 分区；推荐/排行/电台 →
+    // 首页对应子 tab。默认推荐，与历史行为一致。
+    _section = widget.initialPage == StartupPage.mine
+        ? _DesktopSection.library
+        : _DesktopSection.home;
+    _homeTab = widget.initialPage.desktopHomeTab;
     try {
       widget.player.openLyricsSettingsRequest
           .addListener(_onOpenLyricsSettingsRequested);

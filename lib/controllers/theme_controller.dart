@@ -8,6 +8,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/home_identify_icon.dart';
+import '../models/startup_page.dart';
 import '../services/device_info_service.dart';
 import '../ui/adaptive_layout.dart';
 import '../ui/background_crop.dart';
@@ -91,6 +92,7 @@ class ThemeController extends ChangeNotifier {
   static const _bgCropKey = 'theme.bg_crop';
   static const _landscapeEnabledKey = 'theme.landscape_enabled';
   static const _homeIdentifyIconKey = 'theme.home_identify_icon';
+  static const _startupPageKey = 'theme.startup_page';
 
   /// 用户**显式**选择的车机模式（设置页开关写入；键不存在 = 用户从未选择）。
   static const _carModeEnabledKey = 'theme.car_mode_enabled';
@@ -157,6 +159,9 @@ class ThemeController extends ChangeNotifier {
   /// 首页识曲入口图标：默认波形（与搜索页统一），可切回品牌 Logo。
   HomeIdentifyIconStyle _homeIdentifyIconStyle = HomeIdentifyIconStyle.waveform;
 
+  /// 启动打开页面：默认推荐，保持升级前行为（issue #45）。
+  StartupPage _startupPage = StartupPage.recommended;
+
   /// 用户显式选择的车机模式；null 表示从未手动选择过（走自动判定）。
   bool? _carModeExplicit;
 
@@ -207,6 +212,8 @@ class ThemeController extends ChangeNotifier {
   bool get landscapeEnabled => _landscapeEnabled;
 
   HomeIdentifyIconStyle get homeIdentifyIconStyle => _homeIdentifyIconStyle;
+
+  StartupPage get startupPage => _startupPage;
 
   /// 车机模式开关（仅移动形态生效：桌面恒 false）。
   ///
@@ -394,6 +401,14 @@ class ThemeController extends ChangeNotifier {
       // 同名键被手改成非 String 时 getString 自身会抛：回落默认，不中断恢复。
       _homeIdentifyIconStyle = HomeIdentifyIconStyle.waveform;
     }
+    try {
+      _startupPage = StartupPage.fromStorageValue(
+        prefs.getString(_startupPageKey),
+      );
+    } catch (_) {
+      // 同上：坏类型只丢这一项，默认打开推荐。
+      _startupPage = StartupPage.recommended;
+    }
     // 车机模式：显式选择优先，其次自动判定。
     //
     // 老键 `theme.car_mode_enabled` 存在 = 用户手动开关过，语义不变；
@@ -514,6 +529,22 @@ class ThemeController extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_homeIdentifyIconKey, style.storageValue);
+    } catch (_) {
+      // 写盘失败不阻断本次会话生效。
+    }
+    notifyListeners();
+  }
+
+  /// 设置启动打开页面（issue #45）；同值幂等。
+  ///
+  /// 只影响下次冷启动：当前 shell 不跳页，避免设置完立刻把用户从设置页
+  /// 弹回首页。
+  Future<void> setStartupPage(StartupPage page) async {
+    if (_startupPage == page) return;
+    _startupPage = page;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_startupPageKey, page.storageValue);
     } catch (_) {
       // 写盘失败不阻断本次会话生效。
     }
