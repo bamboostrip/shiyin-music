@@ -982,47 +982,65 @@ class _QuickHubTileState extends State<_QuickHubTile> {
           scale: _isPressed ? 0.95 : (_isHovered ? 1.015 : 1.0),
           duration: const Duration(milliseconds: 140),
           curve: Curves.easeOutCubic,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
-            curve: Curves.easeOutCubic,
-            // 两行文字（标题 15 + 副标题 11.5）在大字号下会超过写死的 68：
-            // 「特大」(1.2) 实测溢出 3.2px，车机模式补档后同样会撞上。
-            // 42 × 字号 + 20 内边距在 1.0 时仍取 68，字号变大才真正长高。
-            // 紧凑形态多一个图标行，基准高度另算（同理随字号增长）。
-            height: widget.compact
-                ? math.max(
-                    96.0,
-                    52.0 * MediaQuery.textScalerOf(context).scale(1.0) + 44.0,
-                  )
-                : math.max(
-                    68.0,
-                    42.0 * MediaQuery.textScalerOf(context).scale(1.0) + 20.0,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // 紧凑三列只在小宽度下竖排；宽窗（桌面「我的」页）每格仍有
+              // 200px+，继续竖排会显得空，回退横向布局。
+              final useCompactLayout =
+                  widget.compact && constraints.maxWidth < 200;
+              final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+              return AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                curve: Curves.easeOutCubic,
+                // 两行文字（标题 15 + 副标题 11.5）在大字号下会超过写死的 68：
+                // 「特大」(1.2) 实测溢出 3.2px，车机模式补档后同样会撞上。
+                // 42 × 字号 + 20 内边距在 1.0 时仍取 68，字号变大才真正长高。
+                // 紧凑形态多一个图标行，基准高度另算（同理随字号增长）。
+                height: useCompactLayout
+                    ? math.max(96.0, 52.0 * textScale + 44.0)
+                    : math.max(68.0, 42.0 * textScale + 20.0),
+                padding: useCompactLayout
+                    ? const EdgeInsets.symmetric(horizontal: 10, vertical: 8)
+                    : const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                decoration: BoxDecoration(
+                  color: cardBgColor,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: cardBorderColor,
+                    width: _isHovered ? 1.3 : 1.1,
                   ),
-            padding: widget.compact
-                ? const EdgeInsets.symmetric(horizontal: 10, vertical: 8)
-                : const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              color: cardBgColor,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: cardBorderColor,
-                width: _isHovered ? 1.3 : 1.1,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: isDark
-                      ? Colors.black.withValues(alpha: _isHovered ? .35 : .20)
-                      : (_isHovered
-                          ? const Color(0x18000000)
-                          : const Color(0x0C000000)),
-                  blurRadius: _isHovered ? 14 : 10,
-                  offset: Offset(0, _isHovered ? 4 : 3),
+                  boxShadow: [
+                    BoxShadow(
+                      color: isDark
+                          ? Colors.black.withValues(
+                              alpha: _isHovered ? .35 : .20,
+                            )
+                          : (_isHovered
+                              ? const Color(0x18000000)
+                              : const Color(0x0C000000)),
+                      blurRadius: _isHovered ? 14 : 10,
+                      offset: Offset(0, _isHovered ? 4 : 3),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-            child: widget.compact
-                ? _buildCompactContent(theme, colorScheme, isDark, primaryColor)
-                : _buildWideContent(theme, colorScheme, isDark, primaryColor),
+                child: useCompactLayout
+                    ? _buildCompactContent(
+                        theme,
+                        colorScheme,
+                        isDark,
+                        primaryColor,
+                      )
+                    : _buildWideContent(
+                        theme,
+                        colorScheme,
+                        isDark,
+                        primaryColor,
+                      ),
+              );
+            },
           ),
         ),
       ),
