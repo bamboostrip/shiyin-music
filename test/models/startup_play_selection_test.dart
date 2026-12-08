@@ -41,6 +41,14 @@ void main() {
     expect(restored.targetId, isNull);
   });
 
+  test('来源不是字符串时也回退上次播放，不抛类型错误', () {
+    final restored = StartupPlaySelection.fromJson(<String, dynamic>{
+      'source': 42,
+    });
+
+    expect(restored.source, StartupPlaySource.lastSession);
+  });
+
   test('需要目标却缺目标时回退上次播放', () {
     final restored = StartupPlaySelection.fromJson(<String, dynamic>{
       'source': 'rank',

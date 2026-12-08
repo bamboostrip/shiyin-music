@@ -280,7 +280,6 @@ class HomeIdentifyButton extends StatelessWidget {
       Icons.graphic_eq_rounded,
       size: size,
       color: color,
-      semanticLabel: '听歌识曲',
     );
 
     if (onTap != null) {

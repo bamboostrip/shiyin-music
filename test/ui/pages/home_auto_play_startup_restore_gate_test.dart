@@ -327,6 +327,21 @@ void main() {
     expect(player.personalFmCalls, 1);
     expect(player.playedQueues, isEmpty);
   });
+
+  testWidgets('指定来源等待期间用户已手动起播：不顶掉用户操作', (tester) async {
+    _setUpTestView(tester);
+    final player = _FakePlayerController()
+      ..isPlaying = true
+      ..startupPlaySelection = const StartupPlaySelection(
+        source: StartupPlaySource.dailyRecommend,
+      );
+
+    await _pumpHome(tester, player: player, api: _FakeMusicApi());
+    await _passStartupGate(tester, player);
+
+    expect(player.playedQueues, isEmpty, reason: '用户已经在播，不得整队替换');
+    expect(player.resumeCalls, 0, reason: '回退分支同样不得顶掉用户操作');
+  });
 }
 
 void _setUpTestView(WidgetTester tester) {

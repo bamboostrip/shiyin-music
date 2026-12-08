@@ -1082,6 +1082,12 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
     }
     if (started) return;
 
+    // 等待接口期间用户可能已经手动起播：回退分支同样不能顶掉用户操作。
+    if (widget.player.isPlaying) {
+      debugPrint('[时音][home] 用户已起播，放弃启动来源回退');
+      return;
+    }
+
     if (hasRestored) {
       // 启动自播不是用户意图：不能借它解除「蓝牙断开停止播放」的保护
       // （上游 3.3.0 `c7ba1e6`：蓝牙没连上时开机自播会直接外放）。
@@ -1103,6 +1109,8 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
   /// 起播一整队；空列表返回 false 交给调用方回退。
   bool _playStartupSongs(List<Song> songs) {
     if (songs.isEmpty) return false;
+    // 等接口期间用户可能已手动起播：不要用启动来源顶掉用户的操作。
+    if (widget.player.isPlaying) return false;
     unawaited(
       widget.player.playSong(
         songs.first,

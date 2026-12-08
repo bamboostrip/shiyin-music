@@ -90,8 +90,9 @@ class StartupPlaySelection {
   /// 读盘容错：未知来源、需要目标却缺目标，一律回退「上次播放」，
   /// 不信任半截数据（否则启动时会静默不播）。
   factory StartupPlaySelection.fromJson(Map<String, dynamic> json) {
+    final rawSource = json['source'];
     final source = StartupPlaySource.fromStorageValue(
-      json['source'] as String?,
+      rawSource is String ? rawSource : null,
     );
     if (!source.needsTarget) {
       return StartupPlaySelection(source: source);
