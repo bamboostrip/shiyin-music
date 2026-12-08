@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -16,6 +17,7 @@ import '../widgets/artwork.dart';
 import '../widgets/toast.dart';
 import 'cloud_drive_page.dart';
 import 'downloaded_songs_page.dart';
+import 'library_section_controller.dart';
 import 'playback_history_page.dart';
 import 'playlist_detail_page.dart';
 import 'settings_page.dart';
@@ -75,18 +77,29 @@ class LibraryPageState extends State<LibraryPage> {
   /// 当前账号身份（null = 未登录）：只用于识别「换人了」。
   String? _accountUid;
 
+  /// 分组折叠状态的记忆（issue #43）：设备级持久化，冷启动读回上次状态。
+  late final LibrarySectionController _sections;
+
   @override
   void initState() {
     super.initState();
     _accountUid = widget.auth.currentUserId;
     widget.auth.addListener(_handleAuthIdentityChanged);
+    _sections = LibrarySectionController()..addListener(_handleSectionsChanged);
+    unawaited(_sections.load());
   }
 
   @override
   void dispose() {
     widget.auth.removeListener(_handleAuthIdentityChanged);
+    _sections.removeListener(_handleSectionsChanged);
+    _sections.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _handleSectionsChanged() {
+    if (mounted) setState(() {});
   }
 
   /// 切号/登出后退出多选。
@@ -107,12 +120,6 @@ class LibraryPageState extends State<LibraryPage> {
     }
     _exitMultiSelect();
   }
-  // 折叠状态管理（改 tab 为折叠）
-  bool _expandedCreated = true;
-  bool _expandedCollected = true;
-  bool _expandedAlbums = false;
-  bool _expandedCloud = true;
-
   // 歌单排序模式
   _PlaylistSortMode _sortMode = _PlaylistSortMode.defaultOrder;
 
@@ -497,9 +504,9 @@ class LibraryPageState extends State<LibraryPage> {
                       child: _CollapsibleSection(
                         title: '我创建的歌单',
                         count: created.length,
-                        isExpanded: _expandedCreated,
-                        onToggle: () =>
-                            setState(() => _expandedCreated = !_expandedCreated),
+                        isExpanded: _sections.createdExpanded,
+                        onToggle: () => _sections.setCreatedExpanded(
+                            !_sections.createdExpanded),
                         trailingActions: [
                           IconButton(
                             icon: const Icon(Icons.add_rounded, size: 20),
@@ -556,9 +563,9 @@ class LibraryPageState extends State<LibraryPage> {
                       child: _CollapsibleSection(
                         title: '我收藏的歌单',
                         count: collected.length,
-                        isExpanded: _expandedCollected,
-                        onToggle: () => setState(
-                            () => _expandedCollected = !_expandedCollected),
+                        isExpanded: _sections.collectedExpanded,
+                        onToggle: () => _sections.setCollectedExpanded(
+                            !_sections.collectedExpanded),
                         child: sortedCollected.isEmpty
                             ? const _EmptyGroup()
                             : _PlaylistGroup(
@@ -578,9 +585,9 @@ class LibraryPageState extends State<LibraryPage> {
                         child: _CollapsibleSection(
                           title: '收藏的专辑',
                           count: albums.length,
-                          isExpanded: _expandedAlbums,
-                          onToggle: () => setState(
-                              () => _expandedAlbums = !_expandedAlbums),
+                          isExpanded: _sections.albumsExpanded,
+                          onToggle: () => _sections.setAlbumsExpanded(
+                              !_sections.albumsExpanded),
                           child: sortedAlbums.isEmpty
                               ? const _EmptyGroup()
                               : _PlaylistGroup(
@@ -600,9 +607,9 @@ class LibraryPageState extends State<LibraryPage> {
                       padding: const EdgeInsets.symmetric(horizontal: 18),
                       child: _CollapsibleSection(
                         title: '我的云盘',
-                        isExpanded: _expandedCloud,
+                        isExpanded: _sections.cloudExpanded,
                         onToggle: () =>
-                            setState(() => _expandedCloud = !_expandedCloud),
+                            _sections.setCloudExpanded(!_sections.cloudExpanded),
                         child: _CloudDriveSectionItem(
                           onTap: () => Navigator.of(context).push(
                             MaterialPageRoute(
