@@ -45,7 +45,7 @@ class MobileLyricList extends StatefulWidget {
   /// 歌词动效样式（issue #26）。列表只消费标准/景深；灵动由页面层替换为整页 Apple 歌词组件。
   final LyricMotionStyle motionStyle;
 
-  /// 歌词外观：字重 / 对齐 / 行距（issue #42）。默认 = 改动前观感。
+  /// 歌词外观：字重 / 对齐 / 行距（issue #42）。默认 = 标准档。
   final LyricAppearance appearance;
 
   /// 长按歌词行（打开「调整歌词进度」弹层；与详情弹层入口同一个）。

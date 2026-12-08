@@ -14,6 +14,7 @@ import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/ui/form_factor.dart';
 import 'package:shiyin_music/ui/player/immersive_car_player.dart';
 import 'package:shiyin_music/ui/player/landscape_player.dart';
+import 'package:shiyin_music/ui/player/player_controls.dart';
 
 const _song = Song(
   id: '1',
@@ -219,6 +220,7 @@ void main() {
     '1280x720': Size(1280, 720),
     '1920x720': Size(1920, 720),
     '矮窗口 1280x340': Size(1280, 340),
+    '小窗口 640x360': Size(640, 360),
   };
 
   // 两种版式都过一遍：控制行的车机尺寸由 Controls 内部按「横屏 + 车机模式」
@@ -250,4 +252,20 @@ void main() {
       }
     }
   }
+
+  // 极窄窗口（480x320）下分栏右栏只剩 ~230dp：控制行必须按可用宽度继续
+  // 缩，不能因为原先的 .5 下限锁死在 264dp 而溢出（issue #42 复核）。
+  // 2.0 字号 + 极窄屏是现实车机不存在的组合（那里的 Progress 行是另一处
+  // 既有问题），这里只锁正常字号的宽度回归。
+  testWidgets('极窄 480x320：控制行按可用宽度缩放、不溢出', (tester) async {
+    await pumpAt(
+      tester,
+      size: const Size(480, 320),
+      textScale: 1.0,
+      immersive: false,
+    );
+
+    expect(tester.takeException(), isNull);
+    expect(find.byType(Controls), findsOneWidget);
+  });
 }

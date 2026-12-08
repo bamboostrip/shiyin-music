@@ -11,6 +11,7 @@ import 'package:shiyin_music/controllers/auth_controller.dart';
 import 'package:shiyin_music/controllers/player_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/services/music_api.dart';
+import 'package:shiyin_music/ui/form_factor.dart';
 import 'package:shiyin_music/ui/settings/playback_settings_section.dart';
 import 'package:shiyin_music/ui/settings/settings_widgets.dart';
 
@@ -92,6 +93,27 @@ class _FakePlayerController extends Fake implements PlayerController {
   bool get lyricPageSkipButtonsEnabled => false;
 
   @override
+  bool get keepScreenOnEnabled => true;
+
+  @override
+  Future<void> setKeepScreenOnEnabled(bool enabled) async {}
+
+  @override
+  bool get audioInterruptionEnabled => true;
+
+  @override
+  bool get autoResumeAfterInterruption => false;
+
+  @override
+  bool get autoPauseOnDeviceDisconnect => false;
+
+  @override
+  bool get addListeningTimeEnabled => false;
+
+  @override
+  Future<void> setAddListeningTimeEnabled(bool enabled) async {}
+
+  @override
   LyricMotionStyle get lyricMotionStyle => LyricMotionStyle.standard;
 
   @override
@@ -162,5 +184,29 @@ void main() {
     await tester.pump();
 
     expect(player.titleSyncToggles, [true]);
+  });
+
+  testWidgets('非桌面形态显示「歌词样式」入口', (tester) async {
+    debugDesktopFormFactorOverride = false;
+    try {
+      await _pumpSection(tester, _FakePlayerController());
+      expect(find.text('歌词样式'), findsOneWidget);
+    } finally {
+      debugDesktopFormFactorOverride = null;
+    }
+  });
+
+  testWidgets('桌面形态隐藏「歌词样式」入口（PC 分栏歌词不消费该设置）', (tester) async {
+    debugDesktopFormFactorOverride = true;
+    try {
+      await _pumpSection(tester, _FakePlayerController());
+      expect(
+        find.text('歌词样式'),
+        findsNothing,
+        reason: 'PC 分栏歌词走 DesktopLyricList，改了也看不到效果，入口应隐藏',
+      );
+    } finally {
+      debugDesktopFormFactorOverride = null;
+    }
   });
 }

@@ -59,18 +59,24 @@ class CarDisplaySettingsSection extends StatelessWidget {
             ),
             const SettingsDivider(),
             if (player != null) ...[
-              const SettingsDivider(),
               // 播放页版式（issue #42）：沉浸（md3Music 风大封面）/ 分栏。
               // 与界面缩放同属「车机上长什么样」，所以放在这一节。
-              SettingsTile(
-                icon: Icons.fullscreen_rounded,
-                iconColor: const Color(0xFF3949AB),
-                title: '播放页版式',
-                subtitle:
-                    '${player!.carPlayerLayout.label} · '
-                    '${player!.carPlayerLayout.description}',
-                onTap: () => _selectLayout(context),
+              //
+              // 自己订阅 player：宿主路由只监听了 ThemeController，选完版式
+              // 若不在这里刷新，副标题会停在旧值，用户会以为没生效。
+              AnimatedBuilder(
+                animation: player!,
+                builder: (context, _) => SettingsTile(
+                  icon: Icons.fullscreen_rounded,
+                  iconColor: const Color(0xFF3949AB),
+                  title: '播放页版式',
+                  subtitle:
+                      '${player!.carPlayerLayout.label} · '
+                      '${player!.carPlayerLayout.description}',
+                  onTap: () => _selectLayout(context),
+                ),
               ),
+              const SettingsDivider(),
             ],
             SettingsTile(
               icon: Icons.vertical_align_top_rounded,

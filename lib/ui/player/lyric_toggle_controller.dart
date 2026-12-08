@@ -26,6 +26,16 @@ class LyricToggleController extends ChangeNotifier {
   bool _showTranslation;
   bool _showRomanization;
 
+  /// 宿主可能在 [load] 的 prefs future 完成前就退出播放页；迟到的读盘结果
+  /// 不能再改状态或 notifyListeners（会命中 used-after-disposed 断言）。
+  bool _disposed = false;
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
   /// 是否显示歌词翻译（默认开，与移动端歌词页一致）。
   bool get showTranslation => _showTranslation;
 
@@ -36,6 +46,7 @@ class LyricToggleController extends ChangeNotifier {
   Future<void> load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (_disposed) return;
       final translation = prefs.getBool(kLyricShowTranslationPrefKey);
       final romanization = prefs.getBool(kLyricShowRomanizationPrefKey);
       var changed = false;
@@ -54,17 +65,20 @@ class LyricToggleController extends ChangeNotifier {
   }
 
   /// 同值幂等：不写盘、不通知，避免菜单连点造成空重建。
+  ///
+  /// 已销毁时只落盘不通知：回调可能比宿主晚一拍（弹层关闭动画期间），
+  /// 用户这次选择仍该保存，但不能对已 dispose 的 notifier 发通知。
   Future<void> setShowTranslation(bool show) async {
     if (_showTranslation == show) return;
     _showTranslation = show;
-    notifyListeners();
+    if (!_disposed) notifyListeners();
     await _persist(kLyricShowTranslationPrefKey, show);
   }
 
   Future<void> setShowRomanization(bool show) async {
     if (_showRomanization == show) return;
     _showRomanization = show;
-    notifyListeners();
+    if (!_disposed) notifyListeners();
     await _persist(kLyricShowRomanizationPrefKey, show);
   }
 

@@ -599,7 +599,7 @@ void main() {
     expect(insideMotion(Transform), findsNothing);
   });
   // 歌词样式（issue #42）：字重 / 对齐 / 行距由 LyricAppearance 驱动，
-  // 默认值必须与改动前观感一致（当前行 900 / 其余行 700、左对齐）。
+  // 默认档：当前行 900 / 其余行 700、左对齐。
   group('歌词样式设置（issue #42）', () {
     MobileLyricList build(LyricAppearance appearance) => MobileLyricList(
       player: _FakePlayerController(initialPosition: Duration.zero),

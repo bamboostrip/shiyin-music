@@ -306,25 +306,45 @@ class Controls extends StatelessWidget {
         final likeAuth = this.likeAuth;
         final likeSong = this.likeSong;
         final showLike = isCar && likeAuth != null && likeSong != null;
+        // 车机播放页（沉浸/分栏）：常用三键（上一首/播放暂停/下一首）居中，
+        // 播放模式、收藏、队列收小一档放两边（issue #42 复核）。
+        final centeredTransport = isCar;
+        final sideScale = centeredTransport ? .8 : 1.0;
+
         // 车机那一套尺寸是按 1280 宽屏定的：800x480、1024x600 这类窄屏塞不下
         // 同一排（实测分别溢出 144 / 26dp，黄黑条纹直接糊在控制键上）。
-        // 按可用宽度等比缩一档，保住「一排五个」不换行、也不把播放键缩没。
-        final carNeededWidth = (showLike ? 56.0 : 0.0) +
-            56.0 +
-            72.0 +
-            96.0 +
-            72.0 +
-            56.0 +
-            24.0 * (showLike ? 5 : 4);
+        // 按可用宽度等比缩一档，保住一排不换行、也不把播放键缩没。
+        //
+        // 不设下限：分栏版式在 480x320 这类极窄车机窗口里右栏只有 ~230dp，
+        // 原先的 .5 下限会把这一排锁在 264dp，反而制造 34dp 溢出。宁可极端
+        // 窄屏上按钮更小，也不能溢出。
+        final carNeededWidth = centeredTransport
+            // 中间：上一首 + 间隙 + 播放 + 间隙 + 下一首。
+            ? (72.0 + 24.0 + 96.0 + 24.0 + 72.0) +
+                  // 两侧各分一半剩余宽度，取更宽的一侧（右侧多了收藏）。
+                  2.0 *
+                      ((showLike ? 56.0 * sideScale + 24.0 : 0.0) +
+                          56.0 * sideScale)
+            : (showLike ? 56.0 : 0.0) +
+                  56.0 +
+                  72.0 +
+                  96.0 +
+                  72.0 +
+                  56.0 +
+                  24.0 * (showLike ? 5 : 4);
         final carFit = !isCar ||
                 !constraints.maxWidth.isFinite ||
                 constraints.maxWidth >= carNeededWidth
             ? 1.0
-            : (constraints.maxWidth / carNeededWidth).clamp(.5, 1.0);
+            : (constraints.maxWidth / carNeededWidth).clamp(0.0, 1.0);
         final edgeButtonSize =
-            (dense ? 34.0 : (isCar ? 56.0 : (compact ? 40.0 : 44.0))) * carFit;
+            (dense ? 34.0 : (isCar ? 56.0 : (compact ? 40.0 : 44.0))) *
+            carFit *
+            sideScale;
         final edgeIconSize =
-            (dense ? 21.0 : (isCar ? 34.0 : (compact ? 24.0 : 27.0))) * carFit;
+            (dense ? 21.0 : (isCar ? 34.0 : (compact ? 24.0 : 27.0))) *
+            carFit *
+            sideScale;
         final skipButtonSize =
             (dense ? 42.0 : (isCar ? 72.0 : (compact ? 50.0 : 56.0))) * carFit;
         final skipIconSize =
@@ -336,113 +356,162 @@ class Controls extends StatelessWidget {
         final gap =
             (dense ? 3.0 : (isCar ? 24.0 : (compact ? 5.0 : 9.0))) * carFit;
 
+        // ---- 各按钮 ----
+        final modeButton = SizedBox.square(
+          dimension: edgeButtonSize,
+          child: IconButton(
+            tooltip: player.playbackModeLabel,
+            color: color,
+            iconSize: edgeIconSize,
+            padding: EdgeInsets.zero,
+            onPressed: () {
+              player.cyclePlaybackMode();
+              Toast.show(
+                '已切换到${player.playbackModeLabel}',
+                duration: const Duration(milliseconds: 1100),
+              );
+            },
+            icon: Icon(_playbackModeIcon(player.playbackMode)),
+          ),
+        );
+        final previousButton = SizedBox.square(
+          dimension: skipButtonSize,
+          child: IconButton(
+            tooltip: '上一首',
+            color: color,
+            iconSize: skipIconSize,
+            padding: EdgeInsets.zero,
+            onPressed: player.previous,
+            icon: const Icon(Icons.skip_previous_rounded),
+          ),
+        );
+        final playButton = SizedBox.square(
+          dimension: playButtonSize,
+          child: IconButton(
+            tooltip: player.isPlaying ? '暂停' : '播放',
+            color: color,
+            padding: EdgeInsets.zero,
+            onPressed: player.isPreparing ? null : player.togglePlay,
+            iconSize: playIconSize,
+            icon: player.isPreparing
+                ? SizedBox.square(
+                    dimension: isCar ? 36 : (compact ? 24 : 28),
+                    child: const CircularProgressIndicator(
+                      strokeWidth: 3,
+                      color: Colors.white,
+                    ),
+                  )
+                : Icon(
+                    player.isPlaying
+                        ? Icons.pause_rounded
+                        : Icons.play_arrow_rounded,
+                  ),
+          ),
+        );
+        final nextButton = SizedBox.square(
+          dimension: skipButtonSize,
+          child: IconButton(
+            tooltip: '下一首',
+            color: color,
+            iconSize: skipIconSize,
+            padding: EdgeInsets.zero,
+            onPressed: player.next,
+            icon: const Icon(Icons.skip_next_rounded),
+          ),
+        );
+        final queueButton = SizedBox.square(
+          dimension: edgeButtonSize,
+          child: IconButton(
+            tooltip: '播放列表',
+            color: color,
+            iconSize: edgeIconSize,
+            padding: EdgeInsets.zero,
+            onPressed: onQueue,
+            icon: const Icon(Icons.queue_music_rounded),
+          ),
+        );
+        // 收藏只在车机模式、且有歌曲/登录态时出现（与原先同一门槛）。
+        Widget? buildLikeButton() {
+          final auth = likeAuth;
+          final song = likeSong;
+          if (!showLike || auth == null || song == null) return null;
+          return AnimatedBuilder(
+            animation: auth,
+            builder: (context, _) {
+              final liked = auth.isLiked(song);
+              return SizedBox.square(
+                dimension: edgeButtonSize,
+                child: IconButton(
+                  tooltip: liked ? '取消喜欢' : '喜欢',
+                  color: color,
+                  iconSize: edgeIconSize,
+                  padding: EdgeInsets.zero,
+                  onPressed: song.source == SongSource.kugou
+                      ? () => toggleLikeWithFeedback(auth, song)
+                      : null,
+                  icon: Icon(
+                    liked
+                        ? Icons.favorite_rounded
+                        : Icons.favorite_border_rounded,
+                  ),
+                ),
+              );
+            },
+          );
+        }
+
+        final likeButton = buildLikeButton();
+
+        if (centeredTransport) {
+          // 常用三键居中：两侧各一个等宽 Expanded，主控组永远落在整行正中。
+          return Row(
+            children: [
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: modeButton,
+                ),
+              ),
+              previousButton,
+              SizedBox(width: gap),
+              playButton,
+              SizedBox(width: gap),
+              nextButton,
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (likeButton != null) ...[
+                        likeButton,
+                        SizedBox(width: gap),
+                      ],
+                      queueButton,
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
+
         return Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            // 车机模式：爱心放在播放模式按钮左侧，方便近距离触控。
-            if (showLike) ...[
-              AnimatedBuilder(
-                animation: likeAuth,
-                builder: (context, _) {
-                  final liked = likeAuth.isLiked(likeSong);
-                  return SizedBox.square(
-                    dimension: edgeButtonSize,
-                    child: IconButton(
-                      tooltip: liked ? '取消喜欢' : '喜欢',
-                      color: color,
-                      iconSize: edgeIconSize,
-                      padding: EdgeInsets.zero,
-                      onPressed: likeSong.source == SongSource.kugou
-                          ? () => toggleLikeWithFeedback(likeAuth, likeSong)
-                          : null,
-                      icon: Icon(
-                        liked
-                            ? Icons.favorite_rounded
-                            : Icons.favorite_border_rounded,
-                      ),
-                    ),
-                  );
-                },
-              ),
+            if (likeButton != null) ...[
+              likeButton,
               SizedBox(width: gap),
             ],
-            SizedBox.square(
-              dimension: edgeButtonSize,
-              child: IconButton(
-                tooltip: player.playbackModeLabel,
-                color: color,
-                iconSize: edgeIconSize,
-                padding: EdgeInsets.zero,
-                onPressed: () {
-                  player.cyclePlaybackMode();
-                  Toast.show(
-                    '已切换到${player.playbackModeLabel}',
-                    duration: const Duration(milliseconds: 1100),
-                  );
-                },
-                icon: Icon(_playbackModeIcon(player.playbackMode)),
-              ),
-            ),
+            modeButton,
             SizedBox(width: gap),
-            SizedBox.square(
-              dimension: skipButtonSize,
-              child: IconButton(
-                tooltip: '上一首',
-                color: color,
-                iconSize: skipIconSize,
-                padding: EdgeInsets.zero,
-                onPressed: player.previous,
-                icon: const Icon(Icons.skip_previous_rounded),
-              ),
-            ),
+            previousButton,
             SizedBox(width: gap),
-            SizedBox.square(
-              dimension: playButtonSize,
-              child: IconButton(
-                tooltip: player.isPlaying ? '暂停' : '播放',
-                color: color,
-                padding: EdgeInsets.zero,
-                onPressed: player.isPreparing ? null : player.togglePlay,
-                iconSize: playIconSize,
-                icon: player.isPreparing
-                    ? SizedBox.square(
-                        dimension: isCar ? 36 : (compact ? 24 : 28),
-                        child: const CircularProgressIndicator(
-                          strokeWidth: 3,
-                          color: Colors.white,
-                        ),
-                      )
-                    : Icon(
-                        player.isPlaying
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                      ),
-              ),
-            ),
+            playButton,
             SizedBox(width: gap),
-            SizedBox.square(
-              dimension: skipButtonSize,
-              child: IconButton(
-                tooltip: '下一首',
-                color: color,
-                iconSize: skipIconSize,
-                padding: EdgeInsets.zero,
-                onPressed: player.next,
-                icon: const Icon(Icons.skip_next_rounded),
-              ),
-            ),
+            nextButton,
             SizedBox(width: gap),
-            SizedBox.square(
-              dimension: edgeButtonSize,
-              child: IconButton(
-                tooltip: '播放列表',
-                color: color,
-                iconSize: edgeIconSize,
-                padding: EdgeInsets.zero,
-                onPressed: onQueue,
-                icon: const Icon(Icons.queue_music_rounded),
-              ),
-            ),
+            queueButton,
           ],
         );
       },

@@ -57,7 +57,8 @@ class PlaybackSettingsSection extends StatelessWidget {
 
   /// 打开「歌词样式」弹层（字重 / 对齐 / 行距，issue #42）。
   ///
-  /// 同样允许缺省：缺省时该行不可点，不影响其余分节。
+  /// 同样允许缺省：缺省时该行不可点，不影响其余分节。桌面形态整行隐藏
+  /// （PC 分栏歌词走 DesktopLyricList，不消费 LyricAppearance）。
   final VoidCallback? onSelectLyricStyle;
 
   /// 是否展示「歌词页切歌键」开关：仅手机/平板形态需要（移动端歌词页
@@ -329,14 +330,19 @@ class PlaybackSettingsSection extends StatelessWidget {
       ),
       // 歌词样式（issue #42）：车机用户反馈字重/行距/对齐都改不了。
       // 与「歌词动效」并列放在最前，两者都是播放页歌词的观感设置。
-      const SettingsDivider(),
-      SettingsTile(
-        icon: Icons.format_align_left_rounded,
-        iconColor: const Color(0xFF00897B),
-        title: '歌词样式',
-        subtitle: lyricAppearanceSummary(player.lyricAppearance),
-        onTap: onSelectLyricStyle,
-      ),
+      //
+      // 仅非桌面形态提供：PC 分栏歌词走 DesktopLyricList，不消费
+      // LyricAppearance，桌面显示会变成「看得到但无效」。
+      if (!isDesktopFormFactor) ...[
+        const SettingsDivider(),
+        SettingsTile(
+          icon: Icons.format_align_left_rounded,
+          iconColor: const Color(0xFF00897B),
+          title: '歌词样式',
+          subtitle: lyricAppearanceSummary(player.lyricAppearance),
+          onTap: onSelectLyricStyle,
+        ),
+      ],
     ];
     if (player.isDesktopLyricsSupported) {
       if (lyricTiles.isNotEmpty) lyricTiles.add(const SettingsDivider());

@@ -9,6 +9,7 @@ import 'package:shiyin_music/controllers/player_controller.dart';
 import 'package:shiyin_music/controllers/theme_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/ui/settings/car_display_settings_section.dart';
+import 'package:shiyin_music/ui/settings/settings_widgets.dart';
 
 class _FakePlayerController extends ChangeNotifier implements PlayerController {
   @override
@@ -81,6 +82,69 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(player.applied, <CarPlayerLayout>[CarPlayerLayout.split]);
+  });
+
+  testWidgets('选中分栏后，瓦片副标题立即刷新（不等重开页面）', (tester) async {
+    await tester.pumpWidget(
+      _host(
+        SingleChildScrollView(
+          child: CarDisplaySettingsSection(
+            theme: ThemeController.instance,
+            player: player,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('播放页版式'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('分栏'));
+    await tester.pumpAndSettle();
+
+    // 设置页路由只监听了 ThemeController；瓦片必须自己订阅 player，
+    // 否则选完仍是旧副标题，用户会以为没生效。
+    expect(find.text('分栏 · 左封面右歌词，歌名压在歌词上方'), findsOneWidget);
+  });
+
+  testWidgets('分隔线不重复，且版式行与顶部留白行之间有分隔', (tester) async {
+    await tester.pumpWidget(
+      _host(
+        SingleChildScrollView(
+          child: CarDisplaySettingsSection(
+            theme: ThemeController.instance,
+            player: player,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    double topOf(String text) => tester.getTopLeft(find.text(text)).dy;
+    double bottomOf(String text) => tester.getBottomLeft(find.text(text)).dy;
+    final dividerYs = <double>[
+      for (
+        var i = 0;
+        i < tester.widgetList<SettingsDivider>(find.byType(SettingsDivider)).length;
+        i++
+      )
+        tester.getTopLeft(find.byType(SettingsDivider).at(i)).dy,
+    ];
+
+    // 「界面缩放」与「播放页版式」之间只应有一条分隔线（修复前是连续两条）。
+    expect(
+      dividerYs
+          .where((y) => y > bottomOf('界面缩放') && y < topOf('播放页版式'))
+          .length,
+      1,
+    );
+    // 「播放页版式」与「顶部安全留白」之间应有一条（修复前没有）。
+    expect(
+      dividerYs
+          .where((y) => y > bottomOf('播放页版式') && y < topOf('顶部安全留白'))
+          .length,
+      1,
+    );
   });
 
   testWidgets('没传 player 时不渲染该行（老调用点/测试不受影响）', (tester) async {

@@ -1,5 +1,5 @@
 // 歌词样式设置（issue #42）的持久化链路：
-//   1. 默认 = 改动前观感（标准字重 / 左对齐 / 标准行距）；
+//   1. 默认 = 标准档（900/700 / 左对齐 / 行距系数 1.0）；
 //   2. 读盘：单键 `字重|对齐|行距` 解析，任一段损坏只回落该段；
 //   3. 落盘 + 通知：set 后写 prefs 并 notifyListeners，同值幂等。
 import 'dart:async';
@@ -139,7 +139,7 @@ void main() {
       expect(appearance.fontWeight, LyricFontWeight.standard);
       expect(appearance.alignment, LyricTextAlignment.left);
       expect(appearance.lineSpacing, LyricLineSpacing.standard);
-      // 默认档必须等于改动前的字重，老用户不动设置观感不变。
+      // 默认档为统一的 900/700（沿用移动端主歌词原值）。
       expect(appearance.fontWeight.active, FontWeight.w900);
       expect(appearance.fontWeight.inactive, FontWeight.w700);
     });

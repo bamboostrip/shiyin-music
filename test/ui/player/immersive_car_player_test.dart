@@ -171,9 +171,11 @@ void main() {
   late _FakePlayerController player;
   late _FakeAuthController auth;
 
-  setUp(() {
+  setUp(() async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     ThemeController();
+    // 沉浸版式只在车机模式 + 横屏出现；打开车机模式让控制行按真实尺寸渲染。
+    await ThemeController.instance.setCarModeEnabled(true);
     player = _FakePlayerController();
     auth = _FakeAuthController();
     debugDesktopFormFactorOverride = false;
@@ -219,16 +221,63 @@ void main() {
       expect(find.text('Tank · Fighting!生存之道'), findsOneWidget);
     });
 
-    testWidgets('封面是方形大图，右栏下方有进度与控制', (tester) async {
+    testWidgets('封面是方形大图，进度与控制压在封面下方（左栏）', (tester) async {
       await pumpPlayer(tester);
 
-      final size = tester.getSize(find.byType(Artwork));
-      expect(size.width, size.height);
-      expect(size.width, greaterThan(400), reason: '沉浸版封面应明显大于旧圆盘');
-      expect(find.byType(Progress), findsOneWidget);
-      expect(find.byType(Controls), findsOneWidget);
+      final cover = tester.getRect(find.byType(Artwork));
+      expect(cover.width, cover.height);
+      expect(cover.width, greaterThan(250), reason: '沉浸版封面应明显大于旧圆盘');
+
+      final title = tester.getRect(find.text('眼泪为你唱歌'));
+      final progress = tester.getRect(find.byType(Progress));
+      final controls = tester.getRect(find.byType(Controls));
+
+      // 自上而下：封面 → 歌名 → 进度 → 控制（issue #42 复核的截图布局）。
+      expect(title.top, greaterThan(cover.bottom - 1));
+      expect(progress.top, greaterThan(title.bottom));
+      expect(controls.top, greaterThan(progress.bottom));
+
+      // 进度与控制都在左栏：右边缘不超过歌词面板的左边缘。
+      final lyrics = tester.getRect(find.byType(LandscapeLyricPanel));
+      expect(progress.right, lessThanOrEqualTo(lyrics.left));
+      expect(controls.right, lessThanOrEqualTo(lyrics.left));
+
       // 歌词面板复用分栏版式那一套。
       expect(find.byType(LandscapeLyricPanel), findsOneWidget);
+    });
+
+    testWidgets('控制行：上一首/播放/下一首居中，其余缩小放两边', (tester) async {
+      await pumpPlayer(tester);
+
+      final controls = tester.getRect(find.byType(Controls));
+      final play = tester.getRect(find.byTooltip('播放'));
+      final prev = tester.getRect(find.byTooltip('上一首'));
+      final next = tester.getRect(find.byTooltip('下一首'));
+      final mode = tester.getRect(find.byTooltip('列表循环'));
+      final like = tester.getRect(find.byTooltip('喜欢'));
+      final queue = tester.getRect(find.byTooltip('播放列表'));
+
+      // 常用三键在正中间：播放键中心与整行中心重合，上一首/下一首分列两侧。
+      expect(play.center.dx, closeTo(controls.center.dx, 1.0));
+      expect(prev.center.dx, lessThan(play.center.dx));
+      expect(next.center.dx, greaterThan(play.center.dx));
+
+      // 其余按钮收在两边：模式居左，收藏/队列居右。
+      expect(mode.center.dx, lessThan(prev.center.dx));
+      expect(like.center.dx, greaterThan(next.center.dx));
+      expect(queue.center.dx, greaterThan(like.center.dx));
+
+      // 侧键比主控键小一档（不是和播放键同尺寸）。
+      expect(like.width, lessThan(50));
+      expect(like.width, lessThan(next.width));
+    });
+
+    testWidgets('封面不再吃掉大半屏高：让位给下方控制区', (tester) async {
+      await pumpPlayer(tester);
+
+      final cover = tester.getSize(find.byType(Artwork));
+      // 720 高的车机屏：旧版封面 ~600（83%），新版控制在下面，封面应明显更小。
+      expect(cover.height, lessThan(720 * .72));
     });
 
     testWidgets('右上角常驻音质胶囊，点开能用', (tester) async {
@@ -294,65 +343,21 @@ void main() {
     });
   });
 
-  group('左栏宽度（封面边长）', () {
-    test('1280x720 / 1920x720 都跟高度走，封面不留空白', () {
-      // 内容区高度 = 视口 - 顶栏(58) - 上下留白(10+24) - 间隙(10)。
-      const h720 = 720.0 - 58 - 10 - 24 - 10;
+  group('左栏宽度（播放卡）', () {
+    test('按可用宽度的 46% 取，超宽屏封顶 640', () {
       expect(
-        immersiveCoverSide(
-          availableWidth: 1238,
-          availableHeight: h720,
-          compact: false,
-        ),
-        closeTo(h720 * .86, .01),
+        immersiveLeftColumnWidth(availableWidth: 1000),
+        closeTo(460, .01),
       );
-      // 超宽 1920 时同样跟高度走（不是把宽度全吃掉，也不是固定 10:11）。
-      expect(
-        immersiveCoverSide(
-          availableWidth: 1878,
-          availableHeight: h720,
-          compact: false,
-        ),
-        closeTo(h720 * .86, .01),
-      );
+      // 1920 级车机：640 已够放车机控制行，剩余全给歌词。
+      expect(immersiveLeftColumnWidth(availableWidth: 4000), 640);
     });
 
-    test('窄而高的屏先让出歌词：最多占可用宽度 46%', () {
-      final side = immersiveCoverSide(
-        availableWidth: 500,
-        availableHeight: 700,
-        compact: false,
-      );
-      expect(side, closeTo(230, .01), reason: '500 * .46 = 230');
-    });
-
-    test('上限 600 解码档，下限 120 不至于缩没', () {
+    test('窄屏仍给歌词留过半宽度', () {
+      const width = 800.0;
       expect(
-        immersiveCoverSide(
-          availableWidth: 4000,
-          availableHeight: 4000,
-          compact: false,
-        ),
-        600,
-      );
-      expect(
-        immersiveCoverSide(
-          availableWidth: 100,
-          availableHeight: 100,
-          compact: true,
-        ),
-        120,
-      );
-    });
-
-    test('紧凑高度档用 .92 系数，给文字留空间', () {
-      expect(
-        immersiveCoverSide(
-          availableWidth: 1234,
-          availableHeight: 258,
-          compact: true,
-        ),
-        closeTo(258 * .92, .01),
+        immersiveLeftColumnWidth(availableWidth: width),
+        lessThan(width / 2),
       );
     });
   });

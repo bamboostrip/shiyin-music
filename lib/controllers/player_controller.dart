@@ -212,7 +212,7 @@ const _lyricPageSkipButtonsSettingKey = 'settings.lyric_page_skip_buttons';
 // 播放页歌词动效样式（issue #26）：默认 standard（现有样式，性能最好）；
 // lively = Apple Music 风（当前句弹性放大 + 上下行模糊渐隐）。
 const _lyricMotionStyleSettingKey = 'settings.lyric_motion_style';
-// 播放页歌词外观（issue #42）：字重|对齐|行距 三合一，默认 = 改动前观感。
+// 播放页歌词外观（issue #42）：字重|对齐|行距 三合一，默认 = 标准档。
 const _lyricAppearanceSettingKey = 'settings.lyric_appearance';
 // 车机播放页版式（issue #42）：默认沉浸（大封面 + 全屏歌词），可切回分栏。
 const _carPlayerLayoutSettingKey = 'settings.car_player_layout';
@@ -1113,9 +1113,9 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
 
   /// 播放页歌词外观：字重 / 对齐 / 行距（issue #42）。
   ///
-  /// 默认 [LyricAppearance.defaults] = 改动前的观感，没动过设置的用户
-  /// 看不到差异。车机/PC 分栏歌词面板与移动端歌词列表共同消费，落盘见
-  /// [_lyricAppearanceSettingKey]。
+  /// 默认 [LyricAppearance.defaults] = 标准档（900/700），与改动前不完全
+  /// 相同：车机分栏非当前行 800→700，译文/音译跟随非当前行字重。车机分栏
+  /// 歌词面板与移动端歌词列表共同消费，落盘见 [_lyricAppearanceSettingKey]。
   LyricAppearance lyricAppearance = LyricAppearance.defaults;
 
   /// 车机播放页版式（issue #42 第三条）：沉浸（md3Music 风）或分栏。

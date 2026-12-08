@@ -4,9 +4,10 @@ import 'package:flutter/widgets.dart'
 
 /// 播放页歌词的字重档位（issue #42：歌词可自行设置粗细）。
 ///
-/// 只给三档，且**默认档就是改动前的观感**（当前行 900 / 其余行 700）——
-/// 老用户不动设置不会看到任何变化。往下两档都更细：车机远看嫌糊的人常常
-/// 是嫌重影，而不是嫌不够粗（当前行本来就已经是 w900 天花板）。
+/// 只给三档。默认档统一为 900/700（沿用移动端主歌词原值）：车机分栏的
+/// 非当前行由改动前的 800 收敛到 700，译文/音译也跟随非当前行字重
+/// （原先各自是 600/500）。往下两档更细：车机远看嫌糊的人常常是嫌重影，
+/// 而不是嫌不够粗（当前行本来就已经是 w900 天花板）。
 ///
 /// 每档同时决定当前播放行与其余行的字重，保持两者始终相差两档的层级关系。
 enum LyricFontWeight {
@@ -167,7 +168,7 @@ class LyricAppearance {
   final LyricTextAlignment alignment;
   final LyricLineSpacing lineSpacing;
 
-  /// 默认外观 = 现状（加粗 / 左对齐 / 标准行距），未动过设置的用户观感不变。
+  /// 默认外观 = 标准档（900/700 / 左对齐 / 行距系数 1.0）。
   static const defaults = LyricAppearance();
 
   LyricAppearance copyWith({

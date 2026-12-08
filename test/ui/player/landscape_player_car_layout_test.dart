@@ -199,6 +199,27 @@ void main() {
       expect(side, greaterThan(330));
     });
 
+    testWidgets('桌面形态：分栏比例仍是 9:12，不为方形封面白窄歌词区', (tester) async {
+      await pumpContent(tester, desktop: true);
+
+      final artworkWidth = tester
+          .getSize(find.byType(LandscapeArtworkShowcase))
+          .width;
+      final panelWidth = tester.getSize(find.byType(LandscapeRightPanel)).width;
+      // 桌面封面是硬限 330dp 的唱片：放宽左栏不会让封面更大，只会压缩歌词。
+      expect(artworkWidth / panelWidth, closeTo(9 / 12, 0.01));
+    });
+
+    testWidgets('车机形态：分栏比例 10:11，把宽度让给方形封面', (tester) async {
+      await pumpContent(tester, desktop: false);
+
+      final artworkWidth = tester
+          .getSize(find.byType(LandscapeArtworkShowcase))
+          .width;
+      final panelWidth = tester.getSize(find.byType(LandscapeRightPanel)).width;
+      expect(artworkWidth / panelWidth, closeTo(10 / 11, 0.01));
+    });
+
     testWidgets('桌面形态：仍保留旋转唱片', (tester) async {
       await pumpContent(tester, desktop: true);
 

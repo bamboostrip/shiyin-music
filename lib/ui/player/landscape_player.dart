@@ -96,6 +96,11 @@ class _LandscapePlayerContentState extends State<LandscapePlayerContent> {
       builder: (context, _) => LayoutBuilder(
         builder: (context, constraints) {
           final compact = constraints.maxHeight < 350;
+          // 车机/移动形态是方形封面（可等比放大），左栏放宽才有收益；
+          // 桌面是硬限 330dp 的旋转唱片，放宽左栏不会让封面变大，只会白窄
+          // 歌词区，所以桌面保持改动前的 9:12（issue #42 复核）。
+          final splitArtworkFlex = isDesktopFormFactor ? 9 : 10;
+          final splitPanelFlex = isDesktopFormFactor ? 12 : 11;
           final content = Column(
             children: [
               LandscapeHeader(
@@ -118,9 +123,9 @@ class _LandscapePlayerContentState extends State<LandscapePlayerContent> {
                 child: Row(
                   children: [
                     // 车机封面改方形后可等比放大到左栏极限（issue #42），
-                    // 9:12 会让右栏白占宽度，这里收成 10:11。
+                    // 9:12 会让右栏白占宽度，非桌面形态收成 10:11。
                     Expanded(
-                      flex: 10,
+                      flex: splitArtworkFlex,
                       child: LandscapeArtworkShowcase(
                         player: widget.player,
                         song: widget.song,
@@ -136,7 +141,7 @@ class _LandscapePlayerContentState extends State<LandscapePlayerContent> {
                     ),
                     SizedBox(width: compact ? 14 : 24),
                     Expanded(
-                      flex: 11,
+                      flex: splitPanelFlex,
                       child: LandscapeRightPanel(
                         player: widget.player,
                         auth: widget.auth,
