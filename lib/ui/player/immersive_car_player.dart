@@ -7,10 +7,12 @@ import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../models/music_models.dart';
 import '../widgets/marquee_text.dart' show MarqueeText;
+import '../widgets/queue_sheet.dart' show QueueTile;
 import 'landscape_player.dart' show LandscapeHeader, LandscapeLyricPanel;
 import 'lyric_offset_sheet.dart';
 import 'lyric_toggle_controller.dart';
 import 'player_controls.dart';
+import 'song_tap_handler.dart' show isSameSong;
 import 'square_cover_art.dart';
 
 /// 车机「沉浸」播放页（issue #42 第三条：照 md3Music 的全屏样式）。
@@ -49,6 +51,12 @@ class ImmersiveCarPlayerContent extends StatefulWidget {
 
 class _ImmersiveCarPlayerContentState extends State<ImmersiveCarPlayerContent> {
   final _toggles = LyricToggleController();
+
+  /// Zen 沉浸模式：长按封面收起顶栏与左栏 chrome，只留封面 + 歌词。
+  /// 车机行驶中想少点视觉噪声时用，再长按一次恢复。
+  bool _zenMode = false;
+
+  void _toggleZen() => setState(() => _zenMode = !_zenMode);
 
   @override
   void initState() {
@@ -92,23 +100,36 @@ class _ImmersiveCarPlayerContentState extends State<ImmersiveCarPlayerContent> {
             ),
             child: Column(
               children: [
-                LandscapeHeader(
-                  player: player,
-                  auth: widget.auth,
-                  song: widget.song,
-                  onClose: widget.onClose,
-                  compact: compact,
-                  // 沉浸版式：歌名压在封面下方，顶部只留返回 / 音质 / 更多。
-                  showTitle: false,
-                  showQualityPill: true,
-                  showTranslation: _toggles.showTranslation,
-                  showRomanization: _toggles.showRomanization,
-                  hasTranslation: hasTranslation,
-                  hasRomanization: hasRomanization,
-                  onToggleTranslation: _toggles.setShowTranslation,
-                  onToggleRomanization: _toggles.setShowRomanization,
+                // Zen 下顶栏折成 0 高：AnimatedSize 让封面在折叠过程中平滑长高。
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 260),
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment.topCenter,
+                  child: _zenMode
+                      ? const SizedBox(width: double.infinity)
+                      : Column(
+                          children: [
+                            LandscapeHeader(
+                              player: player,
+                              auth: widget.auth,
+                              song: widget.song,
+                              onClose: widget.onClose,
+                              compact: compact,
+                              // 沉浸版式：歌名压在封面下方，顶部只留返回 / 音质 / 更多。
+                              showTitle: false,
+                              showQualityPill: true,
+                              showTranslation: _toggles.showTranslation,
+                              showRomanization: _toggles.showRomanization,
+                              hasTranslation: hasTranslation,
+                              hasRomanization: hasRomanization,
+                              onToggleTranslation: _toggles.setShowTranslation,
+                              onToggleRomanization:
+                                  _toggles.setShowRomanization,
+                            ),
+                            SizedBox(height: compact ? 4 : 10),
+                          ],
+                        ),
                 ),
-                SizedBox(height: compact ? 4 : 10),
                 Expanded(
                   child: LayoutBuilder(
                     builder: (context, rowConstraints) {
@@ -128,15 +149,18 @@ class _ImmersiveCarPlayerContentState extends State<ImmersiveCarPlayerContent> {
                               player: player,
                               auth: widget.auth,
                               compact: compact,
+                              zenMode: _zenMode,
+                              onToggleZen: _toggleZen,
                               onQueue: widget.onQueue,
                               onSwipedNext: player.next,
                               onSwipedPrevious: player.previous,
                             ),
                           ),
                           SizedBox(width: compact ? 16 : 30),
-                          // 右：歌词独占整列高度
+                          // 右：歌词 / 播放队列 两页（页签在底部，参考
+                          // md3Music 的右栏结构；两页保活，切回来不丢滚动位置）
                           Expanded(
-                            child: LandscapeLyricPanel(
+                            child: _ImmersiveRightPane(
                               player: player,
                               songHash: widget.song.hash,
                               lyrics: lyrics,
@@ -182,6 +206,8 @@ class _ImmersivePlayerColumn extends StatelessWidget {
     required this.player,
     required this.auth,
     required this.compact,
+    required this.zenMode,
+    required this.onToggleZen,
     required this.onQueue,
     required this.onSwipedNext,
     required this.onSwipedPrevious,
@@ -191,6 +217,10 @@ class _ImmersivePlayerColumn extends StatelessWidget {
   final PlayerController player;
   final AuthController auth;
   final bool compact;
+
+  /// Zen 沉浸模式：只留封面，歌名/进度/控制折叠为 0。
+  final bool zenMode;
+  final VoidCallback onToggleZen;
   final VoidCallback onQueue;
   final VoidCallback onSwipedNext;
   final VoidCallback onSwipedPrevious;
@@ -204,6 +234,8 @@ class _ImmersivePlayerColumn extends StatelessWidget {
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
+      // Zen 沉浸：长按封面收起/恢复 chrome（再长按一次退出）。
+      onLongPress: onToggleZen,
       // 与分栏版式一致：封面横向滑动切歌（车机触屏肌肉记忆）。
       onHorizontalDragEnd: (details) {
         final velocity = details.primaryVelocity ?? 0.0;
@@ -236,58 +268,264 @@ class _ImmersivePlayerColumn extends StatelessWidget {
                       600.0,
                     );
                     return Center(
-                      child: SquareCoverArt(
-                        coverUrl: song.coverUrl,
-                        side: side,
-                        // 压在模糊封面上，投影要重一点才压得住。
-                        shadowAlpha: .42,
+                      // 暂停时轻收一档（md3Music 同款节奏）：车机远看也能
+                      // 感知播放态，但不至于像手机播放页缩得那么多。
+                      child: AnimatedScale(
+                        scale: player.isPlaying ? 1.0 : .92,
+                        duration: const Duration(milliseconds: 400),
+                        curve: Curves.easeOutBack,
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 320),
+                          switchInCurve: Curves.easeOut,
+                          switchOutCurve: Curves.easeIn,
+                          child: KeyedSubtree(
+                            key: ValueKey('cover-${song.hash}'),
+                            child: SquareCoverArt(
+                              coverUrl: song.coverUrl,
+                              side: side,
+                              // 压在模糊封面上，投影要重一点才压得住。
+                              shadowAlpha: .42,
+                            ),
+                          ),
+                        ),
                       ),
                     );
                   },
                 ),
               ),
-              SizedBox(height: tight ? 8 : 18),
-              Center(
-                child: MarqueeText.text(
-                  song.title,
-                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                    color: Colors.white,
-                    fontSize: tight ? 20 : 30,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: -0.4,
-                  ),
-                ),
-              ),
-              SizedBox(height: tight ? 2 : 6),
-              // 纯展示，不做点击：车机的歌曲/歌手详情页是桌面版式，
-              // 分栏版式同样只显示不跳转（见 LandscapeHeader 同一取舍）。
-              Text(
-                subtitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: Colors.white.withValues(alpha: .70),
-                  fontSize: tight ? 12 : 15,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              SizedBox(height: tight ? 6 : 12),
-              Progress(player: player, bright: true, compact: true),
-              SizedBox(height: tight ? 0 : 2),
-              Controls(
-                player: player,
-                bright: true,
-                onQueue: onQueue,
-                compactOverride: true,
-                denseOverride: tight,
-                likeAuth: auth,
-                likeSong: song,
+              // Zen 下整块 chrome 折成 0 高：封面在 AnimatedSize 的折叠
+              // 过程中平滑吃满左栏，而不是先跳一下再长。
+              AnimatedSize(
+                duration: const Duration(milliseconds: 260),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.bottomCenter,
+                child: zenMode
+                    ? const SizedBox(width: double.infinity)
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          SizedBox(height: tight ? 8 : 18),
+                          Center(
+                            child: MarqueeText.text(
+                              song.title,
+                              style: Theme.of(context).textTheme.headlineSmall
+                                  ?.copyWith(
+                                    color: Colors.white,
+                                    fontSize: tight ? 20 : 30,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: -0.4,
+                                  ),
+                            ),
+                          ),
+                          SizedBox(height: tight ? 2 : 6),
+                          // 纯展示，不做点击：车机的歌曲/歌手详情页是桌面版式，
+                          // 分栏版式同样只显示不跳转（见 LandscapeHeader 同一取舍）。
+                          Text(
+                            subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(
+                                  color: Colors.white.withValues(alpha: .70),
+                                  fontSize: tight ? 12 : 15,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                          SizedBox(height: tight ? 6 : 12),
+                          Progress(
+                            player: player,
+                            bright: true,
+                            compact: true,
+                          ),
+                          SizedBox(height: tight ? 0 : 2),
+                          Controls(
+                            player: player,
+                            bright: true,
+                            onQueue: onQueue,
+                            compactOverride: true,
+                            denseOverride: tight,
+                            likeAuth: auth,
+                            likeSong: song,
+                          ),
+                        ],
+                      ),
               ),
             ],
           );
         },
       ),
+    );
+  }
+}
+
+/// 沉浸版式右栏：歌词 / 播放队列 两页 + 底部页签。
+///
+/// 两页都用 [Visibility] 保活（`maintainState`）：切到队列再切回歌词，
+/// 歌词滚动位置和 flutter_lyric 的控制器状态都还在。隐藏页是 Offstage，
+/// 不参与命中测试与 finder 查找。
+class _ImmersiveRightPane extends StatefulWidget {
+  const _ImmersiveRightPane({
+    required this.player,
+    required this.songHash,
+    required this.lyrics,
+    required this.compact,
+    required this.showTranslation,
+    required this.showRomanization,
+    required this.onOpenLyricOffset,
+  });
+
+  final PlayerController player;
+  final String songHash;
+  final List<LyricLine> lyrics;
+  final bool compact;
+  final bool showTranslation;
+  final bool showRomanization;
+  final ValueChanged<Offset> onOpenLyricOffset;
+
+  @override
+  State<_ImmersiveRightPane> createState() => _ImmersiveRightPaneState();
+}
+
+class _ImmersiveRightPaneState extends State<_ImmersiveRightPane> {
+  int _tab = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Expanded(
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: Visibility(
+                  visible: _tab == 0,
+                  maintainState: true,
+                  child: LandscapeLyricPanel(
+                    player: widget.player,
+                    songHash: widget.songHash,
+                    lyrics: widget.lyrics,
+                    compact: widget.compact,
+                    showTranslation: widget.showTranslation,
+                    showRomanization: widget.showRomanization,
+                    onOpenLyricOffset: widget.onOpenLyricOffset,
+                  ),
+                ),
+              ),
+              Positioned.fill(
+                child: Visibility(
+                  visible: _tab == 1,
+                  maintainState: true,
+                  child: _ImmersiveQueuePage(player: widget.player),
+                ),
+              ),
+            ],
+          ),
+        ),
+        SizedBox(height: widget.compact ? 2 : 6),
+        _buildTabStrip(),
+      ],
+    );
+  }
+
+  Widget _buildTabStrip() {
+    Widget tab(int index, IconData icon, String label) {
+      final active = _tab == index;
+      final color = active ? Colors.white : Colors.white.withValues(alpha: .48);
+      return InkWell(
+        onTap: () => setState(() => _tab = index),
+        borderRadius: BorderRadius.circular(999),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          padding: EdgeInsets.symmetric(
+            horizontal: widget.compact ? 10 : 14,
+            vertical: 5,
+          ),
+          decoration: BoxDecoration(
+            color: active
+                ? Colors.white.withValues(alpha: .14)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: widget.compact ? 14 : 16, color: color),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  color: color,
+                  fontSize: widget.compact ? 11 : 12.5,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        tab(0, Icons.lyrics_rounded, '歌词'),
+        const SizedBox(width: 8),
+        tab(1, Icons.queue_music_rounded, '播放队列'),
+      ],
+    );
+  }
+}
+
+/// 右栏「播放队列」页：复用移动端 [QueueTile]，点行切歌。
+class _ImmersiveQueuePage extends StatelessWidget {
+  const _ImmersiveQueuePage({required this.player});
+
+  final PlayerController player;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = Theme.of(context);
+    return AnimatedBuilder(
+      animation: player,
+      builder: (context, _) {
+        final queue = player.queue;
+        final current = player.currentSong;
+        if (queue.isEmpty) {
+          return Center(
+            child: Text(
+              '播放队列为空',
+              style: TextStyle(color: Colors.white.withValues(alpha: .6)),
+            ),
+          );
+        }
+        // 车机页压在模糊深色背景上，QueueTile 默认吃主题色；这里把
+        // onSurface 系列改成白色，浅色主题下也不会出现黑字。
+        return Theme(
+          data: base.copyWith(
+            colorScheme: base.colorScheme.copyWith(
+              primary: Colors.white,
+              onSurface: Colors.white,
+              onSurfaceVariant: Colors.white.withValues(alpha: .70),
+            ),
+          ),
+          child: ListView.builder(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+            itemCount: queue.length,
+            itemBuilder: (context, index) {
+              final song = queue[index];
+              final active = isSameSong(current, song);
+              return QueueTile(
+                song: song,
+                index: index + 1,
+                active: active,
+                isPlaying: active && player.isPlaying,
+                onTap: () => player.playSong(song, queue: queue),
+              );
+            },
+          ),
+        );
+      },
     );
   }
 }

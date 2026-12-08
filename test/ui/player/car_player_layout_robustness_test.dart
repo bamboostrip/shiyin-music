@@ -92,6 +92,9 @@ class _FakePlayerController extends ChangeNotifier implements PlayerController {
   List<LyricLine> lyrics = _lyrics;
 
   @override
+  List<Song> queue = const [_song];
+
+  @override
   int activeLyricIndex = -1;
 
   @override

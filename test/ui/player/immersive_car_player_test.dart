@@ -14,6 +14,7 @@ import 'package:shiyin_music/ui/player/landscape_player.dart';
 import 'package:shiyin_music/ui/player/lyric_toggle_controller.dart';
 import 'package:shiyin_music/ui/player/player_controls.dart';
 import 'package:shiyin_music/ui/widgets/artwork.dart';
+import 'package:shiyin_music/ui/widgets/queue_sheet.dart';
 
 const _song = Song(
   id: '1',
@@ -90,6 +91,9 @@ class _FakePlayerController extends ChangeNotifier implements PlayerController {
 
   @override
   List<LyricLine> lyrics = _lyrics;
+
+  @override
+  List<Song> queue = [_song];
 
   @override
   int activeLyricIndex = -1;
@@ -270,6 +274,87 @@ void main() {
       // 侧键比主控键小一档（不是和播放键同尺寸）。
       expect(like.width, lessThan(50));
       expect(like.width, lessThan(next.width));
+    });
+
+    testWidgets('右栏页签：歌词 / 播放队列 可切换且各自保活', (tester) async {
+      await pumpPlayer(tester);
+
+      expect(find.byType(LandscapeLyricPanel), findsOneWidget);
+      expect(find.byType(QueueTile), findsNothing);
+
+      await tester.tap(find.text('播放队列'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(QueueTile), findsWidgets);
+      expect(
+        find.byType(LandscapeLyricPanel),
+        findsNothing,
+        reason: '隐藏页应是 offstage（保活但不参与命中/查找）',
+      );
+
+      await tester.tap(find.text('歌词'));
+      await tester.pumpAndSettle();
+      expect(find.byType(LandscapeLyricPanel), findsOneWidget);
+    });
+
+    testWidgets('暂停时封面轻微内缩，播放时恢复；切歌淡入', (tester) async {
+      await pumpPlayer(tester);
+
+      AnimatedScale coverScale() => tester.widget<AnimatedScale>(
+        find
+            .ancestor(
+              of: find.byType(Artwork),
+              matching: find.byType(AnimatedScale),
+            )
+            .first,
+      );
+      expect(coverScale().scale, lessThan(1));
+
+      player.isPlaying = true;
+      await pumpPlayer(tester);
+      expect(coverScale().scale, 1.0);
+
+      // 切歌：以歌曲 hash 为 key 的淡入淡出，旧封面动画结束后退出树。
+      expect(find.byKey(const ValueKey('cover-hash-1')), findsOneWidget);
+      await pumpPlayer(
+        tester,
+        song: const Song(
+          id: '2',
+          title: '下一首',
+          artist: '歌手',
+          hash: 'hash-2',
+        ),
+      );
+      expect(find.byKey(const ValueKey('cover-hash-2')), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(const ValueKey('cover-hash-1')), findsNothing);
+    });
+
+    testWidgets('长按封面进入 Zen：隐藏顶栏与控制，封面变大；再长按恢复', (tester) async {
+      await pumpPlayer(tester);
+      final coverBefore = tester.getSize(find.byType(Artwork));
+
+      await tester.longPress(find.byType(Artwork));
+      await tester.pumpAndSettle();
+
+      expect(find.byTooltip('返回'), findsNothing);
+      expect(find.byTooltip('更多'), findsNothing);
+      expect(find.byType(Progress), findsNothing);
+      expect(find.byType(Controls), findsNothing);
+      expect(find.byType(LandscapeLyricPanel), findsOneWidget);
+      final coverAfter = tester.getSize(find.byType(Artwork));
+      expect(
+        coverAfter.height,
+        greaterThan(coverBefore.height),
+        reason: 'Zen 下 chrome 收起，封面应吃满左栏',
+      );
+
+      await tester.longPress(find.byType(Artwork));
+      await tester.pumpAndSettle();
+
+      expect(find.byTooltip('返回'), findsOneWidget);
+      expect(find.byType(Progress), findsOneWidget);
+      expect(find.byType(Controls), findsOneWidget);
     });
 
     testWidgets('封面不再吃掉大半屏高：让位给下方控制区', (tester) async {
