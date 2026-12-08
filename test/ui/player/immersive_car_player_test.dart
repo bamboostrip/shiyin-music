@@ -14,7 +14,6 @@ import 'package:shiyin_music/ui/player/landscape_player.dart';
 import 'package:shiyin_music/ui/player/lyric_toggle_controller.dart';
 import 'package:shiyin_music/ui/player/player_controls.dart';
 import 'package:shiyin_music/ui/widgets/artwork.dart';
-import 'package:shiyin_music/ui/widgets/queue_sheet.dart';
 
 const _song = Song(
   id: '1',
@@ -91,9 +90,6 @@ class _FakePlayerController extends ChangeNotifier implements PlayerController {
 
   @override
   List<LyricLine> lyrics = _lyrics;
-
-  @override
-  List<Song> queue = [_song];
 
   @override
   int activeLyricIndex = -1;
@@ -276,25 +272,12 @@ void main() {
       expect(like.width, lessThan(next.width));
     });
 
-    testWidgets('右栏页签：歌词 / 播放队列 可切换且各自保活', (tester) async {
+    testWidgets('右栏只留歌词，不再重复提供播放队列页签', (tester) async {
       await pumpPlayer(tester);
 
       expect(find.byType(LandscapeLyricPanel), findsOneWidget);
-      expect(find.byType(QueueTile), findsNothing);
-
-      await tester.tap(find.text('播放队列'));
-      await tester.pumpAndSettle();
-
-      expect(find.byType(QueueTile), findsWidgets);
-      expect(
-        find.byType(LandscapeLyricPanel),
-        findsNothing,
-        reason: '隐藏页应是 offstage（保活但不参与命中/查找）',
-      );
-
-      await tester.tap(find.text('歌词'));
-      await tester.pumpAndSettle();
-      expect(find.byType(LandscapeLyricPanel), findsOneWidget);
+      // 队列入口只保留控制行那一个按钮（弹层自带定位/删除/清空）。
+      expect(find.text('播放队列'), findsNothing);
     });
 
     testWidgets('暂停时封面轻微内缩，播放时恢复；切歌淡入', (tester) async {

@@ -7,12 +7,10 @@ import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../models/music_models.dart';
 import '../widgets/marquee_text.dart' show MarqueeText;
-import '../widgets/queue_sheet.dart' show QueueTile;
 import 'landscape_player.dart' show LandscapeHeader, LandscapeLyricPanel;
 import 'lyric_offset_sheet.dart';
 import 'lyric_toggle_controller.dart';
 import 'player_controls.dart';
-import 'song_tap_handler.dart' show isSameSong;
 import 'square_cover_art.dart';
 
 /// 车机「沉浸」播放页（issue #42 第三条：照 md3Music 的全屏样式）。
@@ -157,10 +155,13 @@ class _ImmersiveCarPlayerContentState extends State<ImmersiveCarPlayerContent> {
                             ),
                           ),
                           SizedBox(width: compact ? 16 : 30),
-                          // 右：歌词 / 播放队列 两页（页签在底部，参考
-                          // md3Music 的右栏结构；两页保活，切回来不丢滚动位置）
+                          // 右：歌词独占整列高度。
+                          //
+                          // 不再加「播放队列」页签：控制行的队列按钮弹层已
+                          // 带定位/删除/清空，右栏再来一份既重复又有对比度、
+                          // 定位问题（issue #42 复核后按用户意见收敛）。
                           Expanded(
-                            child: _ImmersiveRightPane(
+                            child: LandscapeLyricPanel(
                               player: player,
                               songHash: widget.song.hash,
                               lyrics: lyrics,
@@ -355,177 +356,6 @@ class _ImmersivePlayerColumn extends StatelessWidget {
           );
         },
       ),
-    );
-  }
-}
-
-/// 沉浸版式右栏：歌词 / 播放队列 两页 + 底部页签。
-///
-/// 两页都用 [Visibility] 保活（`maintainState`）：切到队列再切回歌词，
-/// 歌词滚动位置和 flutter_lyric 的控制器状态都还在。隐藏页是 Offstage，
-/// 不参与命中测试与 finder 查找。
-class _ImmersiveRightPane extends StatefulWidget {
-  const _ImmersiveRightPane({
-    required this.player,
-    required this.songHash,
-    required this.lyrics,
-    required this.compact,
-    required this.showTranslation,
-    required this.showRomanization,
-    required this.onOpenLyricOffset,
-  });
-
-  final PlayerController player;
-  final String songHash;
-  final List<LyricLine> lyrics;
-  final bool compact;
-  final bool showTranslation;
-  final bool showRomanization;
-  final ValueChanged<Offset> onOpenLyricOffset;
-
-  @override
-  State<_ImmersiveRightPane> createState() => _ImmersiveRightPaneState();
-}
-
-class _ImmersiveRightPaneState extends State<_ImmersiveRightPane> {
-  int _tab = 0;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Expanded(
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: Visibility(
-                  visible: _tab == 0,
-                  maintainState: true,
-                  child: LandscapeLyricPanel(
-                    player: widget.player,
-                    songHash: widget.songHash,
-                    lyrics: widget.lyrics,
-                    compact: widget.compact,
-                    showTranslation: widget.showTranslation,
-                    showRomanization: widget.showRomanization,
-                    onOpenLyricOffset: widget.onOpenLyricOffset,
-                  ),
-                ),
-              ),
-              Positioned.fill(
-                child: Visibility(
-                  visible: _tab == 1,
-                  maintainState: true,
-                  child: _ImmersiveQueuePage(player: widget.player),
-                ),
-              ),
-            ],
-          ),
-        ),
-        SizedBox(height: widget.compact ? 2 : 6),
-        _buildTabStrip(),
-      ],
-    );
-  }
-
-  Widget _buildTabStrip() {
-    Widget tab(int index, IconData icon, String label) {
-      final active = _tab == index;
-      final color = active ? Colors.white : Colors.white.withValues(alpha: .48);
-      return InkWell(
-        onTap: () => setState(() => _tab = index),
-        borderRadius: BorderRadius.circular(999),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          padding: EdgeInsets.symmetric(
-            horizontal: widget.compact ? 10 : 14,
-            vertical: 5,
-          ),
-          decoration: BoxDecoration(
-            color: active
-                ? Colors.white.withValues(alpha: .14)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: widget.compact ? 14 : 16, color: color),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  color: color,
-                  fontSize: widget.compact ? 11 : 12.5,
-                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        tab(0, Icons.lyrics_rounded, '歌词'),
-        const SizedBox(width: 8),
-        tab(1, Icons.queue_music_rounded, '播放队列'),
-      ],
-    );
-  }
-}
-
-/// 右栏「播放队列」页：复用移动端 [QueueTile]，点行切歌。
-class _ImmersiveQueuePage extends StatelessWidget {
-  const _ImmersiveQueuePage({required this.player});
-
-  final PlayerController player;
-
-  @override
-  Widget build(BuildContext context) {
-    final base = Theme.of(context);
-    return AnimatedBuilder(
-      animation: player,
-      builder: (context, _) {
-        final queue = player.queue;
-        final current = player.currentSong;
-        if (queue.isEmpty) {
-          return Center(
-            child: Text(
-              '播放队列为空',
-              style: TextStyle(color: Colors.white.withValues(alpha: .6)),
-            ),
-          );
-        }
-        // 车机页压在模糊深色背景上，QueueTile 默认吃主题色；这里把
-        // onSurface 系列改成白色，浅色主题下也不会出现黑字。
-        return Theme(
-          data: base.copyWith(
-            colorScheme: base.colorScheme.copyWith(
-              primary: Colors.white,
-              onSurface: Colors.white,
-              onSurfaceVariant: Colors.white.withValues(alpha: .70),
-            ),
-          ),
-          child: ListView.builder(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-            itemCount: queue.length,
-            itemBuilder: (context, index) {
-              final song = queue[index];
-              final active = isSameSong(current, song);
-              return QueueTile(
-                song: song,
-                index: index + 1,
-                active: active,
-                isPlaying: active && player.isPlaying,
-                onTap: () => player.playSong(song, queue: queue),
-              );
-            },
-          ),
-        );
-      },
     );
   }
 }
