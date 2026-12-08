@@ -366,6 +366,9 @@ class _FakeTheme extends ChangeNotifier implements ThemeController {
   HomeIdentifyIconStyle homeIdentifyIconStyle = HomeIdentifyIconStyle.waveform;
 
   @override
+  StartupPage startupPage = StartupPage.recommended;
+
+  @override
   Future<void> setFontScale(double scale) async {
     fontScaleCalls.add(scale);
     _fontScale = scale;

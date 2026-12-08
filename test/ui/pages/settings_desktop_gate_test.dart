@@ -609,6 +609,8 @@ class _FakeTheme extends ChangeNotifier implements ThemeController {
   @override
   HomeIdentifyIconStyle homeIdentifyIconStyle = HomeIdentifyIconStyle.waveform;
 
+  @override
+  StartupPage startupPage = StartupPage.recommended;
 
   @override
   Color get seedColor => const Color(0xFF5B6CF9);
