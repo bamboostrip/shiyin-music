@@ -386,9 +386,14 @@ class ThemeController extends ChangeNotifier {
       _backgroundCrop = BackgroundCrop.center;
     }
     _landscapeEnabled = prefs.getBool(_landscapeEnabledKey) ?? false;
-    _homeIdentifyIconStyle = HomeIdentifyIconStyle.fromStorageValue(
-      prefs.getString(_homeIdentifyIconKey),
-    );
+    try {
+      _homeIdentifyIconStyle = HomeIdentifyIconStyle.fromStorageValue(
+        prefs.getString(_homeIdentifyIconKey),
+      );
+    } catch (_) {
+      // 同名键被手改成非 String 时 getString 自身会抛：回落默认，不中断恢复。
+      _homeIdentifyIconStyle = HomeIdentifyIconStyle.waveform;
+    }
     // 车机模式：显式选择优先，其次自动判定。
     //
     // 老键 `theme.car_mode_enabled` 存在 = 用户手动开关过，语义不变；

@@ -42,4 +42,16 @@ void main() {
 
     expect(theme.homeIdentifyIconStyle, HomeIdentifyIconStyle.waveform);
   });
+
+  test('键被写成非字符串时不抛错，回落波形且其余设置照常加载', () async {
+    SharedPreferences.setMockInitialValues({
+      'theme.home_identify_icon': 123,
+      'theme.font_scale': 1.2,
+    });
+    final theme = ThemeController();
+    await theme.load();
+
+    expect(theme.homeIdentifyIconStyle, HomeIdentifyIconStyle.waveform);
+    expect(theme.fontScale, 1.2, reason: '单个脏键不能中断整段设置恢复');
+  });
 }
