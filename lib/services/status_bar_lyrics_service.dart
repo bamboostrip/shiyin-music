@@ -61,11 +61,14 @@ class StatusBarLyricsSettings {
     this.contentMode = StatusBarLyricsContentMode.lyric,
     this.alignment = StatusBarLyricsAlignment.center,
     this.offsetX = 0,
-    this.offsetY = 6,
+    // 前置挖孔摄像头的常见下沿约 36dp：默认 40dp 落在它下方。
+    // 各机型状态栏高度不同，用户可用「上下」滑杆微调。
+    this.offsetY = 40,
     this.width = 320,
     this.textOpacity = 1,
     this.fontSize = 16,
-    this.textColor = 0xFFFFFFFF,
+    // 默认绿色（与首个颜色预设一致）：纯白压在任意壁纸上都不稳。
+    this.textColor = 0xFF4ADE80,
   });
 
   // 滑杆范围：与 QQ 音乐设置页同粒度，宁可窄一点也别让用户把歌词拖丢。
@@ -162,7 +165,7 @@ class StatusBarLyricsSettings {
       ),
       offsetX: ((map['offsetX'] as num?)?.toDouble() ?? 0)
           .clamp(offsetXMin, offsetXMax),
-      offsetY: ((map['offsetY'] as num?)?.toDouble() ?? 6)
+      offsetY: ((map['offsetY'] as num?)?.toDouble() ?? 40)
           .clamp(offsetYMin, offsetYMax),
       width: ((map['width'] as num?)?.toDouble() ?? 320)
           .clamp(widthMin, widthMax),
@@ -170,7 +173,7 @@ class StatusBarLyricsSettings {
           .clamp(textOpacityMin, textOpacityMax),
       fontSize: ((map['fontSize'] as num?)?.toDouble() ?? 16)
           .clamp(fontSizeMin, fontSizeMax),
-      textColor: (map['textColor'] as num?)?.toInt() ?? 0xFFFFFFFF,
+      textColor: (map['textColor'] as num?)?.toInt() ?? 0xFF4ADE80,
     );
   }
 

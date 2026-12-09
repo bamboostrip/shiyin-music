@@ -64,7 +64,7 @@ class StatusBarLyricsService : Service() {
     private var tapToToggle = false
     private var alignment = "center"
     private var offsetXDp = 0f
-    private var offsetYDp = 6f
+    private var offsetYDp = 40f
     private var widthDp = 320f
     private var textOpacity = 1f
     private var fontSizeSp = 16f
@@ -138,7 +138,7 @@ class StatusBarLyricsService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(offsetXDp)
+            x = windowX()
             y = dp(offsetYDp)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 // 允许伸进刘海/挖孔区，否则贴顶会被裁掉一截。
@@ -174,7 +174,7 @@ class StatusBarLyricsService : Service() {
     private fun apply() {
         val lp = layoutParams ?: return
         lp.width = windowWidthPx()
-        lp.x = dp(offsetXDp)
+        lp.x = windowX()
         lp.y = dp(offsetYDp)
         lp.flags = buildWindowFlags()
         try {
@@ -227,6 +227,21 @@ class StatusBarLyricsService : Service() {
     /** 窗口宽度：dp 换算后钳在屏幕内，避免宽度滑杆把歌词拉出屏幕。 */
     private fun windowWidthPx(): Int = dp(widthDp)
         .coerceIn(1, resources.displayMetrics.widthPixels)
+
+    /**
+     * 窗口横向位置：居中对齐时先把窗口在屏幕上居中，再用「左右」偏移微调；
+     * 居左时才把偏移当作绝对左边距。否则默认 320dp 宽的窗口贴左，文字即使
+     * 在窗口内居中，视觉上也偏左。
+     */
+    private fun windowX(): Int {
+        val width = windowWidthPx()
+        return if (alignment == "center") {
+            ((resources.displayMetrics.widthPixels - width) / 2f + dp(offsetXDp))
+                .roundToInt()
+        } else {
+            dp(offsetXDp)
+        }
+    }
 
     private fun dp(value: Float): Int = TypedValue.applyDimension(
         TypedValue.COMPLEX_UNIT_DIP,

@@ -128,6 +128,15 @@ void main() {
     expect(restored.alignment, StatusBarLyricsAlignment.center);
   });
 
+  test('默认值：水平居中、避开前置挖孔、绿色歌词', () {
+    const settings = StatusBarLyricsSettings();
+
+    expect(settings.alignment, StatusBarLyricsAlignment.center);
+    expect(settings.offsetX, 0);
+    expect(settings.offsetY, 40);
+    expect(settings.textColor, statusBarLyricColorPresets.first);
+  });
+
   test('非 Android 平台不碰平台通道', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     final service = StatusBarLyricsService();
