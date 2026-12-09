@@ -339,9 +339,41 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
     widget.audioHandler.refreshPlaybackControls();
   }
 
+  /// 上一次同步给桌面歌词红心窗口的状态：播放器/登录态通知很频繁，
+  /// 按值去重后只在真正变化时过一次平台通道。
+  ({String hash, bool liked, bool canLike})? _lastDesktopLyricsLikeState;
+
+  /// 收藏态 / 登录态 / 当前歌曲变化 → 同步桌面歌词红心。
+  ///
+  /// 与通知红心同一门槛（登录 + 有歌 + 酷狗音源 + 喜欢歌单就绪）；切号在途
+  /// （isLoading）时跳过：中段收藏集合被清空会让红心闪一下，最后一次通知
+  /// 会带着最终状态重同步。
+  void _syncDesktopLyricsLikeState() {
+    if (_auth.isLoading) return;
+    final song = _player.currentSong;
+    final canLike =
+        song != null &&
+        song.hash.isNotEmpty &&
+        _auth.isLoggedIn &&
+        _auth.likedPlaylist != null &&
+        song.source == SongSource.kugou;
+    final liked = song != null && _auth.isLiked(song);
+    final state = (hash: song?.hash ?? '', liked: liked, canLike: canLike);
+    if (_lastDesktopLyricsLikeState == state) return;
+    _lastDesktopLyricsLikeState = state;
+    unawaited(
+      _player.syncDesktopLyricsLikeState(
+        liked: liked,
+        canLike: canLike,
+        songHash: state.hash,
+      ),
+    );
+  }
+
   /// 收藏/登录态变化（含收藏失败回滚）→ 刷新通知卡片红心图标。
   /// AuthController 通知频率低，无需按值去重。
   void _refreshNotificationButtons() {
+    _syncDesktopLyricsLikeState();
     // 切号在途（isLoading）时跳过重广播：一次切号会连发 4~5 次 auth 通知，
     // 中段 `_resetAccountMemory()` 把 playlists 清空 → likedPlaylist 为 null
     // → canToggleLike 变 false → 通知栏红心按钮被整个摘掉，等资料刷新完成
@@ -381,6 +413,7 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
   /// 播放器状态变化 → 桌面歌词翻转、切歌或播放模式变化时刷新通知卡片按钮图标。
   /// 红心跟随当前歌曲的收藏态：已红心的歌切出来当刻就是实心，不会一直空心。
   void _onPlayerChangedForNotificationButtons() {
+    _syncDesktopLyricsLikeState();
     final enabled = _player.desktopLyricsEnabled;
     final songHash = _player.currentSong?.hash;
     final mode = _player.playbackMode;
@@ -414,7 +447,17 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
       ..downloadController = _downloads
       ..cacheService = _cacheService
       ..localMusic = _localMusic
-      ..vipClaim = _auth.vipClaim;
+      ..vipClaim = _auth.vipClaim
+      // 桌面歌词红心：切换动作在 main 接线（PlayerController 不依赖
+      // AuthController），子窗只发「点了一下」，结果经桥接回流。
+      ..onDesktopLyricsToggleLike = (song) async {
+        try {
+          await _auth.toggleLike(song);
+        } catch (e) {
+          // 已回滚（红心弹回）：与通知红心同款可读提示。
+          Toast.error(likeFailureMessage(e));
+        }
+      };
     // 语音点歌（系统助手/车机语音）的 **Activity 路径**：原生把
     // MEDIA_PLAY_FROM_SEARCH 的 query 推过来或暂存，这里接到与媒体会话热路径
     // 同一个 voiceSearchPlay 上。init 内部会挂回调并立刻拉取一次，

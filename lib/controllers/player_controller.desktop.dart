@@ -616,10 +616,33 @@ mixin _PlayerDesktop on _PlayerControllerBase {
       await updateDesktopLyricsSettings(settings);
     });
     _desktopLyrics.setOpenSettingsHandler(_handleDesktopLyricsOpenSettings);
+    _desktopLyrics.setLikeToggleHandler(_handleDesktopLyricsLikeToggle);
   }
 
   void _handleDesktopLyricsOpenSettings() {
     openDesktopLyricsSettingsPage();
+  }
+
+  /// 桌面歌词红心状态同步（main 在收藏态/登录态/当前歌曲变化时调用）：
+  /// 桥接层负责缓存并在子窗就绪后补发。
+  Future<void> syncDesktopLyricsLikeState({
+    required bool liked,
+    required bool canLike,
+    required String songHash,
+  }) => _desktopLyrics.updateLikeState(
+    liked: liked,
+    canLike: canLike,
+    songHash: songHash,
+  );
+
+  /// 子窗红心点击（带点击时刻的歌曲 hash）：只有仍是当前歌曲才切换收藏，
+  /// 避免切歌瞬间的异步窗口里把收藏打到新歌上。
+  void _handleDesktopLyricsLikeToggle(String songHash) {
+    final song = currentSong;
+    if (song == null || song.hash != songHash) return;
+    final toggle = onDesktopLyricsToggleLike;
+    if (toggle == null) return;
+    unawaited(toggle(song));
   }
 
   /// 请求打开桌面歌词设置页（悬浮窗工具栏调起或外部手动调起）。

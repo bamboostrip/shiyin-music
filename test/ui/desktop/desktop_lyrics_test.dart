@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
@@ -595,6 +597,10 @@ void main() {
     );
     const fakeWindowId = 42;
 
+    /// 记录主窗 -> 原生窗口控制通道的全部调用（含 createWindow 的初始
+    /// 参数：新建悬浮窗时红心状态就随参数下发，窗口一出来就是正确状态）。
+    final windowControlCalls = <MethodCall>[];
+
     /// 记录主窗 -> 子窗的全部消息（即被门控的推送路径）。
     final outgoing = <MethodCall>[];
 
@@ -602,6 +608,7 @@ void main() {
       binding.defaultBinaryMessenger.setMockMethodCallHandler(
         multiWindowChannel,
         (call) async {
+          windowControlCalls.add(call);
           // createWindow 返回固定窗口ID，其余窗口控制调用一律成功。
           return call.method == 'createWindow' ? fakeWindowId : null;
         },
@@ -625,6 +632,7 @@ void main() {
         null,
       );
       outgoing.clear();
+      windowControlCalls.clear();
     }
 
     /// 模拟子引擎经 windowEventChannel 向主窗上报消息
@@ -910,6 +918,66 @@ void main() {
       await simulateChildMessage(binding, 'openLyricsSettings');
       expect(openSettingsTriggered, isTrue);
     });
+
+    test(
+      '收藏红心：updateLikeState 未就绪只缓存（随建窗参数/握手补发），子窗 toggleLike 带 hash 转发',
+      () async {
+        final binding = TestDefaultBinaryMessengerBinding.instance;
+        setUpMultiWindowMocks(binding);
+        addTearDown(() => clearMultiWindowMocks(binding));
+
+        final toggled = <String>[];
+        final bridge = WindowsDesktopLyricsBridge(onToggleLike: toggled.add);
+
+        // 建窗前已知道收藏态：随 createWindow 初始参数下发。
+        await bridge.updateLikeState(
+          liked: true,
+          canLike: true,
+          songHash: 'hash-a',
+        );
+        await bridge.show(title: '标题', artist: '歌手');
+        final createCall = windowControlCalls.firstWhere(
+          (call) => call.method == 'createWindow',
+        );
+        final initialArgs =
+            jsonDecode(createCall.arguments as String) as Map<String, dynamic>;
+        expect(initialArgs['liked'], isTrue);
+        expect(initialArgs['canLike'], isTrue);
+        expect(initialArgs['songHash'], 'hash-a');
+
+        // 就绪前再变：只进缓存，不产生通道调用。
+        await bridge.updateLikeState(
+          liked: false,
+          canLike: true,
+          songHash: 'hash-a',
+        );
+        expect(pushesOf('updateLikeState'), isEmpty);
+
+        // 握手后补发最新缓存。
+        await simulateChildMessage(binding, 'overlayReady');
+        final likePushes = pushesOf('updateLikeState');
+        expect(likePushes, hasLength(1));
+        expect(pushPayload(likePushes.single)['liked'], isFalse);
+        expect(pushPayload(likePushes.single)['canLike'], isTrue);
+        expect(pushPayload(likePushes.single)['songHash'], 'hash-a');
+
+        // 子窗红心：带点击时刻的歌曲 hash 上报，由主窗校验后切换收藏。
+        await simulateChildMessage(binding, 'toggleLike', 'hash-a');
+        expect(toggled, ['hash-a']);
+
+        // 就绪后变化立即推送。
+        await bridge.updateLikeState(
+          liked: true,
+          canLike: true,
+          songHash: 'hash-a',
+        );
+        expect(pushesOf('updateLikeState'), hasLength(2));
+        expect(
+          pushPayload(pushesOf('updateLikeState').last)['liked'],
+          isTrue,
+        );
+      },
+    );
   });
 
   group('锁定态纯歌词子树（QQ 音乐式全穿透）', () {
@@ -1652,6 +1720,71 @@ void main() {
         ),
       );
       expect(find.byIcon(Icons.settings_rounded), findsOneWidget);
+    });
+
+    testWidgets('工具栏红心：可收藏 + 已收藏时实心粉色，点击上报主窗', (tester) async {
+      var taps = 0;
+      await pumpQuickSettings(
+        tester,
+        child: DesktopLyricsOverlayContent(
+          settings: const DesktopLyricsSettings(locked: false),
+          current: '测试歌词',
+          next: '',
+          isPlaying: true,
+          canLike: true,
+          isLiked: true,
+          onToggleLike: () => taps++,
+          onControlPlayback: (_) {},
+          onToggleLock: (_) {},
+          onClose: () {},
+        ),
+      );
+      expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.favorite_border_rounded), findsNothing);
+      final heart = tester.widget<Icon>(find.byIcon(Icons.favorite_rounded));
+      expect(heart.color, const Color(0xFFFF5C8A));
+      await tester.tap(find.byIcon(Icons.favorite_rounded));
+      expect(taps, 1);
+    });
+
+    testWidgets('工具栏红心：可收藏 + 未收藏时空心', (tester) async {
+      await pumpQuickSettings(
+        tester,
+        child: DesktopLyricsOverlayContent(
+          settings: const DesktopLyricsSettings(locked: false),
+          current: '测试歌词',
+          next: '',
+          isPlaying: true,
+          canLike: true,
+          isLiked: false,
+          onToggleLike: () {},
+          onControlPlayback: (_) {},
+          onToggleLock: (_) {},
+          onClose: () {},
+        ),
+      );
+      expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.favorite_rounded), findsNothing);
+    });
+
+    testWidgets('工具栏红心：不可收藏（未登录/本地歌/歌单未就绪）时隐藏', (tester) async {
+      await pumpQuickSettings(
+        tester,
+        child: DesktopLyricsOverlayContent(
+          settings: const DesktopLyricsSettings(locked: false),
+          current: '测试歌词',
+          next: '',
+          isPlaying: true,
+          canLike: false,
+          isLiked: false,
+          onToggleLike: () {},
+          onControlPlayback: (_) {},
+          onToggleLock: (_) {},
+          onClose: () {},
+        ),
+      );
+      expect(find.byIcon(Icons.favorite_border_rounded), findsNothing);
+      expect(find.byIcon(Icons.favorite_rounded), findsNothing);
     });
 
     testWidgets('工具栏在卡片顶专属带内右下锚定，按钮尺寸扩大为 30x30 且图标尺寸为 20', (tester) async {

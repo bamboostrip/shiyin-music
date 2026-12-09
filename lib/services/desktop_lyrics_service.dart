@@ -12,6 +12,9 @@ typedef DesktopLyricsPlaybackAction = void Function(String action);
 /// 锁定语义 = QQ 音乐式全穿透，锁定/解锁统一由主窗落盘并回推子窗。
 typedef DesktopLyricsLockChanged = void Function(bool locked);
 
+/// 子窗红心被点（参数为点击时刻的歌曲 hash，主窗校验后切换收藏）。
+typedef DesktopLyricsLikeToggle = void Function(String songHash);
+
 /// 歌词对齐方式取值（[DesktopLyricsSettings.alignment]）。
 ///
 /// - [split]（默认）：双行交错 —— 上行居左、下行居右（QQ 音乐经典对角排版）；
@@ -362,6 +365,7 @@ class DesktopLyricsService {
   static DesktopLyricsLockChanged? _lockChanged;
   static ValueChanged<DesktopLyricsSettings>? _settingsChanged;
   static VoidCallback? _openSettingsRequested;
+  static DesktopLyricsLikeToggle? _likeToggle;
 
   /// 主窗侧歌词缓存（最近一次 show/updateLyrics 的内容）。
   ///
@@ -395,6 +399,7 @@ class DesktopLyricsService {
           onLockChanged: _forwardLockChanged,
           onSettingsChanged: _forwardSettingsChanged,
           onOpenSettings: _forwardOpenSettings,
+          onToggleLike: _forwardLikeToggle,
         )
       : null;
 
@@ -428,6 +433,10 @@ class DesktopLyricsService {
 
   static void _forwardOpenSettings() {
     _openSettingsRequested?.call();
+  }
+
+  static void _forwardLikeToggle(String songHash) {
+    _likeToggle?.call(songHash);
   }
 
   DesktopLyricsService() {
@@ -478,6 +487,10 @@ class DesktopLyricsService {
 
   void setOpenSettingsHandler(VoidCallback? handler) {
     _openSettingsRequested = handler;
+  }
+
+  void setLikeToggleHandler(DesktopLyricsLikeToggle? handler) {
+    _likeToggle = handler;
   }
 
   static void _attachHandler() {
@@ -727,6 +740,23 @@ class DesktopLyricsService {
       await _channel.invokeMethod<void>('updateSettings', payload);
     } on MissingPluginException {
       // ignore
+    }
+  }
+
+  /// 收藏态同步（桌面悬浮窗红心）：仅在桌面桥接生效，Android 原生悬浮窗
+  /// 暂无红心按钮。
+  Future<void> updateLikeState({
+    required bool liked,
+    required bool canLike,
+    required String songHash,
+  }) async {
+    if (!isSupportedPlatform) return;
+    if (_isDesktopBridge) {
+      await _windowsBridge?.updateLikeState(
+        liked: liked,
+        canLike: canLike,
+        songHash: songHash,
+      );
     }
   }
 

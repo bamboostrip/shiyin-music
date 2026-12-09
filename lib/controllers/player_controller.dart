@@ -720,6 +720,7 @@ class PlayerController extends _PlayerControllerBase
     _desktopLyrics.setLockChangedHandler(null);
     _desktopLyrics.setSettingsChangedHandler(null);
     _desktopLyrics.setOpenSettingsHandler(null);
+    _desktopLyrics.setLikeToggleHandler(null);
     positionListenable.dispose();
     openLyricsSettingsRequest.dispose();
     openSongDetailRequest.dispose();
@@ -966,6 +967,12 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
 
   /// 外部界面可注册该回调或者监听 [openLyricsSettingsRequest]。
   VoidCallback? onOpenDesktopLyricsSettings;
+
+  /// 桌面歌词红心被点（主窗已校验点击的仍是当前歌曲）：由 main 执行
+  /// 收藏切换与失败提示。收藏态查询/同步由 main 直接经
+  /// [syncDesktopLyricsLikeState] 下发（main 同时握着 AuthController 与
+  /// PlayerController，PlayerController 不依赖 AuthController）。
+  Future<void> Function(Song song)? onDesktopLyricsToggleLike;
 
   bool isPlaying = false;
   bool isBuffering = false;

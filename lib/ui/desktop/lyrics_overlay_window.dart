@@ -8,6 +8,8 @@
 // - updateLyric    {current, next, isPlaying}
 // - updatePlayState {isPlaying}（仅播放态变化；不触发换句重置进度）
 // - updateSettings {DesktopLyricsSettings.toMap()}
+// - updateLikeState {liked, canLike, songHash}（收藏态：红心按钮是否显示/
+//   是否点亮；songHash 点击时原样回传，主窗校验歌曲未变）
 // 消息协议（sub -> main）：
 // - windowClosed   {}（用户手动关闭悬浮窗）
 // - overlayReady   {}（子引擎消息通道就绪，主窗收到后补发缓存的歌词与设置，
@@ -15,6 +17,8 @@
 // - controlPlayback (action: 'previous' | 'togglePlay' | 'next')（悬停播控条触发主窗播控）
 // - setLyricsLocked (locked: bool)（工具栏锁定按钮请求切换锁定状态；子窗不本地
 //   直改，由主窗落盘并经 updateSettings 回推后统一重建 + 重设穿透）
+// - toggleLike     (songHash: String)（工具栏红心被点；主窗校验后切换收藏，
+//   收藏态经 updateLikeState 回流，子窗不本地直改）
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' show PointerDeviceKind;
@@ -130,6 +134,10 @@ Future<void> runLyricsOverlayWindow(List<String> args) async {
   var isPlaying = false;
   var progress = 0.0;
   var activeOnBottom = false;
+  // 收藏红心：初始态随 createWindow 参数下发，之后由 updateLikeState 推送。
+  var liked = false;
+  var canLike = false;
+  var likeSongHash = '';
   // 显示器可见区（主窗下发，逻辑坐标）：自定义拖动与菜单展开让位用。
   // 为空（主窗拿不到显示器信息）时退回原生 DragToMoveArea 拖动。
   var visibleAreas = const <Rect>[];
@@ -147,6 +155,9 @@ Future<void> runLyricsOverlayWindow(List<String> args) async {
       isPlaying = initialArgs['isPlaying'] as bool? ?? false;
       progress = (initialArgs['progress'] as num?)?.toDouble() ?? 0.0;
       activeOnBottom = initialArgs['activeOnBottom'] as bool? ?? false;
+      liked = initialArgs['liked'] as bool? ?? false;
+      canLike = initialArgs['canLike'] as bool? ?? false;
+      likeSongHash = initialArgs['songHash'] as String? ?? '';
       visibleAreas = WindowsDesktopLyricsBridge.decodeVisibleAreas(
         initialArgs['visibleAreas'],
       );
@@ -273,6 +284,9 @@ Future<void> runLyricsOverlayWindow(List<String> args) async {
     isPlaying: isPlaying,
     progress: progress,
     activeOnBottom: activeOnBottom,
+    liked: liked,
+    canLike: canLike,
+    likeSongHash: likeSongHash,
     visibleAreas: visibleAreas,
   );
 
@@ -316,6 +330,14 @@ Future<void> runLyricsOverlayWindow(List<String> args) async {
             // 同样经调度器：显示前只登记，避免隐藏期加 WS_EX_LAYERED
             // 导致的空白窗（见 OverlayPassthroughScheduler 注释）。
             await schedulePassthroughAfterShown(model.settings);
+          }
+        case 'updateLikeState':
+          final message = (call.arguments as Map?)?.cast<String, dynamic>();
+          if (message != null) {
+            model
+              ..liked = message['liked'] as bool? ?? false
+              ..canLike = message['canLike'] as bool? ?? false
+              ..likeSongHash = message['songHash'] as String? ?? '';
           }
       }
       return null;
@@ -487,6 +509,9 @@ class _OverlayModel extends ChangeNotifier {
     required bool isPlaying,
     double progress = 0.0,
     bool activeOnBottom = false,
+    bool liked = false,
+    bool canLike = false,
+    String likeSongHash = '',
     List<Rect> visibleAreas = const <Rect>[],
   }) : _settings = settings,
        _current = current,
@@ -494,6 +519,9 @@ class _OverlayModel extends ChangeNotifier {
        _isPlaying = isPlaying,
        _progress = progress,
        _activeOnBottom = activeOnBottom,
+       _liked = liked,
+       _canLike = canLike,
+       _likeSongHash = likeSongHash,
        visibleAreas = List<Rect>.unmodifiable(visibleAreas);
 
   DesktopLyricsSettings _settings;
@@ -502,6 +530,9 @@ class _OverlayModel extends ChangeNotifier {
   bool _isPlaying;
   double _progress;
   bool _activeOnBottom;
+  bool _liked;
+  bool _canLike;
+  String _likeSongHash;
 
   /// 显示器可见区（主窗随 createWindow 下发，逻辑坐标）：自定义拖动与
   /// 快捷菜单展开让位共用。会话内不刷新（显示器热插拔后需重开窗口）。
@@ -515,6 +546,15 @@ class _OverlayModel extends ChangeNotifier {
 
   /// 双行交替高亮：当前句是否落在下行（主窗按歌词行下标奇偶下发）。
   bool get activeOnBottom => _activeOnBottom;
+
+  /// 当前歌曲是否已收藏（决定红心实心/空心）。
+  bool get liked => _liked;
+
+  /// 当前是否可收藏（未登录/本地歌/收藏歌单未就绪时为 false：不显示红心）。
+  bool get canLike => _canLike;
+
+  /// 收藏态对应的歌曲 hash：点击红心时原样回传，主窗校验后切换。
+  String get likeSongHash => _likeSongHash;
 
   set settings(DesktopLyricsSettings value) {
     if (_settings == value) return;
@@ -549,6 +589,24 @@ class _OverlayModel extends ChangeNotifier {
   set activeOnBottom(bool value) {
     if (_activeOnBottom == value) return;
     _activeOnBottom = value;
+    notifyListeners();
+  }
+
+  set liked(bool value) {
+    if (_liked == value) return;
+    _liked = value;
+    notifyListeners();
+  }
+
+  set canLike(bool value) {
+    if (_canLike == value) return;
+    _canLike = value;
+    notifyListeners();
+  }
+
+  set likeSongHash(String value) {
+    if (_likeSongHash == value) return;
+    _likeSongHash = value;
     notifyListeners();
   }
 }
@@ -661,6 +719,18 @@ class _LyricsOverlayHomeState extends State<_LyricsOverlayHome>
     }
   }
 
+  /// 工具栏红心：只上报，不本地直改收藏态。主窗校验歌曲未变后切换收藏
+  /// （乐观更新 + 失败回滚），结果经 updateLikeState 回推统一刷新。
+  Future<void> _toggleLike() async {
+    final songHash = widget.model.likeSongHash;
+    if (songHash.isEmpty) return;
+    try {
+      await DesktopMultiWindow.invokeMethod(0, 'toggleLike', songHash);
+    } catch (e) {
+      debugPrint('[桌面歌词悬浮窗] 发送收藏指令失败: $e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -674,6 +744,9 @@ class _LyricsOverlayHomeState extends State<_LyricsOverlayHome>
           isPlaying: model.isPlaying,
           progress: model.progress,
           activeOnBottom: model.activeOnBottom,
+          isLiked: model.liked,
+          canLike: model.canLike,
+          onToggleLike: () => unawaited(_toggleLike()),
           visibleAreas: model.visibleAreas,
           onControlPlayback: (action) => unawaited(_controlPlayback(action)),
           onToggleLock: (locked) => unawaited(_setLocked(locked)),
@@ -701,6 +774,9 @@ class DesktopLyricsOverlayContent extends StatelessWidget {
     required this.isPlaying,
     this.progress = 0.0,
     this.activeOnBottom = false,
+    this.isLiked = false,
+    this.canLike = false,
+    this.onToggleLike,
     required this.onControlPlayback,
     required this.onToggleLock,
     required this.onClose,
@@ -723,6 +799,16 @@ class DesktopLyricsOverlayContent extends StatelessWidget {
 
   /// 双行交替高亮：当前句是否落在下行（主窗按歌词行下标奇偶下发）。
   final bool activeOnBottom;
+
+  /// 当前歌曲是否已收藏（红心实心/空心）。
+  final bool isLiked;
+
+  /// 当前是否可收藏：false 时工具栏不显示红心（与通知卡片同门槛）。
+  final bool canLike;
+
+  /// 红心被点：只上报主窗，收藏态由 updateLikeState 回流。
+  final VoidCallback? onToggleLike;
+
   final ValueChanged<String> onControlPlayback;
 
   /// 参数为目标锁定状态（true=锁定）。
@@ -768,6 +854,9 @@ class DesktopLyricsOverlayContent extends StatelessWidget {
             isPlaying: isPlaying,
             progress: progress,
             activeOnBottom: activeOnBottom,
+            isLiked: isLiked,
+            canLike: canLike,
+            onToggleLike: onToggleLike,
             onControlPlayback: onControlPlayback,
             onToggleLock: onToggleLock,
             onClose: onClose,
@@ -1061,6 +1150,9 @@ class _HoverableOverlay extends StatefulWidget {
     required this.isPlaying,
     this.progress = 0.0,
     this.activeOnBottom = false,
+    this.isLiked = false,
+    this.canLike = false,
+    this.onToggleLike,
     required this.onControlPlayback,
     required this.onToggleLock,
     required this.onClose,
@@ -1081,6 +1173,16 @@ class _HoverableOverlay extends StatefulWidget {
   final bool isPlaying;
   final double progress;
   final bool activeOnBottom;
+
+  /// 当前歌曲是否已收藏（红心实心/空心）。
+  final bool isLiked;
+
+  /// 当前是否可收藏：false 时工具栏不显示红心（与通知卡片同门槛）。
+  final bool canLike;
+
+  /// 红心被点：只上报主窗，收藏态由 updateLikeState 回流。
+  final VoidCallback? onToggleLike;
+
   final ValueChanged<String> onControlPlayback;
   final ValueChanged<bool> onToggleLock;
   final VoidCallback onClose;
@@ -1933,6 +2035,20 @@ class _HoverableOverlayState extends State<_HoverableOverlay> with WindowListene
             margin: const EdgeInsets.symmetric(horizontal: 4),
             color: Colors.white.withValues(alpha: 0.18),
           ),
+          // 收藏红心：与通知卡片同门槛（不可收藏时不显示）；实心粉色 =
+          // 当前歌曲已收藏。只上报主窗，不本地直改。
+          if (widget.canLike && widget.onToggleLike != null) ...[
+            _ToolbarButton(
+              icon: widget.isLiked
+                  ? Icons.favorite_rounded
+                  : Icons.favorite_border_rounded,
+              tooltip: widget.isLiked ? '取消喜欢' : '喜欢',
+              iconSize: 20,
+              iconColor: widget.isLiked ? const Color(0xFFFF5C8A) : null,
+              onPressed: widget.onToggleLike!,
+            ),
+            const SizedBox(width: 2),
+          ],
           _ToolbarButton(
             icon: settings.locked
                 ? Icons.lock_rounded
@@ -2124,6 +2240,7 @@ class _ToolbarButton extends StatefulWidget {
     required this.onPressed,
     this.iconSize = 20,
     this.isActive = false,
+    this.iconColor,
   });
 
   final IconData icon;
@@ -2131,6 +2248,9 @@ class _ToolbarButton extends StatefulWidget {
   final VoidCallback onPressed;
   final double iconSize;
   final bool isActive;
+
+  /// 图标常色（如已收藏红心的粉色）；为空时跟随 hover/active 的白/半白。
+  final Color? iconColor;
 
   @override
   State<_ToolbarButton> createState() => _ToolbarButtonState();
@@ -2167,9 +2287,10 @@ class _ToolbarButtonState extends State<_ToolbarButton> {
             child: Icon(
               widget.icon,
               size: widget.iconSize,
-              color: (widget.isActive || _hovered)
-                  ? Colors.white
-                  : Colors.white.withValues(alpha: 0.88),
+              color: widget.iconColor ??
+                  ((widget.isActive || _hovered)
+                      ? Colors.white
+                      : Colors.white.withValues(alpha: 0.88)),
             ),
           ),
         ),

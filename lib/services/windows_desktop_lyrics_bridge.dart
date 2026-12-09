@@ -9,15 +9,19 @@
 // - main -> sub：updateLyric {current, next, isPlaying, activeOnBottom} /
 //   updateSettings {DesktopLyricsSettings.toMap()} /
 //   updateProgress {progress, isPlaying} /
-//   updatePlayState {isPlaying}（仅播放态，不触发换句重置进度）
+//   updatePlayState {isPlaying}（仅播放态，不触发换句重置进度）/
+//   updateLikeState {liked, canLike, songHash}（收藏态；红心按钮跟随它显示/
+//   点亮，songHash 用于点击回传时校验还是不是同一首歌）
 //   （不向子窗发 close：主窗侧关闭直接走原生 window.close）。
 // - sub -> main：windowClosed {}（用户手动关闭，触发可见性回调与就绪门控复位）/
 //   overlayReady {}（子引擎通道就绪：主窗先打开就绪门控，再补发缓存的歌词、
-//   设置与进度；门控打开前所有主->子推送静默跳过，避免子引擎 handler 注册完成前
-//   invoke 必抛的 MissingPluginException 竞态）/
+//   设置、进度与收藏态；门控打开前所有主->子推送静默跳过，避免子引擎 handler
+//   注册完成前 invoke 必抛的 MissingPluginException 竞态）/
 //   controlPlayback (action: 'previous' | 'togglePlay' | 'next')（悬停播控条触发主窗播控）/
 //   setLyricsLocked (locked: bool)（子窗工具栏请求切换锁定：主窗侧统一落盘、
 //   通知设置页，并把新 settings 回推子窗，子窗不本地直改锁定状态）/
+//   toggleLike (songHash: String)（子窗红心被点：主窗校验 songHash 仍是当前
+//   歌曲后才切换收藏，收藏态经 updateLikeState 回流）/
 //   updateOverlaySettings (DesktopLyricsSettings.toMap())（子窗请求更新设置）/
 //   openLyricsSettings {}（子窗请求打开设置页）。
 //
@@ -48,17 +52,22 @@ class WindowsDesktopLyricsBridge {
     DesktopLyricsLockChanged? onLockChanged,
     ValueChanged<DesktopLyricsSettings>? onSettingsChanged,
     VoidCallback? onOpenSettings,
+    ValueChanged<String>? onToggleLike,
   }) : _onVisibilityChanged = onVisibilityChanged,
        _onPlaybackAction = onPlaybackAction,
        _onLockChanged = onLockChanged,
        _onSettingsChanged = onSettingsChanged,
-       _onOpenSettings = onOpenSettings;
+       _onOpenSettings = onOpenSettings,
+       _onToggleLike = onToggleLike;
 
   final DesktopLyricsVisibilityChanged? _onVisibilityChanged;
   final DesktopLyricsPlaybackAction? _onPlaybackAction;
   final DesktopLyricsLockChanged? _onLockChanged;
   final ValueChanged<DesktopLyricsSettings>? _onSettingsChanged;
   final VoidCallback? _onOpenSettings;
+
+  /// 子窗红心被点（参数为点击时刻的歌曲 hash，主窗据此校验歌曲未变）。
+  final ValueChanged<String>? _onToggleLike;
 
   /// 悬浮窗尺寸基准（与悬浮窗侧约定一致；主窗/子窗共用的唯一定义处）。
   ///
@@ -236,6 +245,13 @@ class WindowsDesktopLyricsBridge {
   double _progress = 0.0;
   bool _appForeground = true;
 
+  // ---- 收藏红心状态缓存 ----
+  // 与歌词/设置同理：子引擎启动窗口期只更新缓存，overlayReady 握手后补发；
+  // 新建窗口时随 createWindow 参数下发，窗口一出来红心就是正确状态。
+  bool _liked = false;
+  bool _canLike = false;
+  String _likeSongHash = '';
+
   // ---- updateProgress 节流状态 ----
   // 主窗存在两条进度推送路径（positionStream tick + 播放中的持久帧回调，
   // 帧回调频率 = 主窗刷新率，可高达 165Hz），子窗每条消息都会全量重建并
@@ -305,6 +321,9 @@ class WindowsDesktopLyricsBridge {
           'next': _next,
           'isPlaying': _isPlaying,
           'activeOnBottom': _activeOnBottom,
+          'liked': _liked,
+          'canLike': _canLike,
+          'songHash': _likeSongHash,
           'title': title,
           'artist': artist,
           // 显示器可见区（逻辑坐标）：子窗据此做拖动落点钳制与菜单展开
@@ -393,6 +412,37 @@ class WindowsDesktopLyricsBridge {
       await _invokeSub('updateSettings', settings.toMap());
     } on Exception {
       // 子窗已退出：缓存待下次 show 重发。
+    }
+  }
+
+  /// 收藏态变化（切歌 / 登录态 / 收藏成功或失败回滚）→ 子窗红心。
+  ///
+  /// [songHash] 是该状态对应的歌曲：子窗点红心时原样回传，主窗据此校验
+  /// 「点击还是同一首歌」，避免切歌瞬间的异步窗口里收藏到新歌上。
+  Future<void> updateLikeState({
+    required bool liked,
+    required bool canLike,
+    required String songHash,
+  }) async {
+    _liked = liked;
+    _canLike = canLike;
+    _likeSongHash = songHash;
+    // 未就绪只更新缓存，由 overlayReady 握手后补发。
+    if (!_visible || !_overlayReady) return;
+    await _pushLikeState();
+  }
+
+  Future<void> _pushLikeState() async {
+    if (!_overlayReady) return;
+    try {
+      await _invokeSub('updateLikeState', <String, dynamic>{
+        'liked': _liked,
+        'canLike': _canLike,
+        'songHash': _likeSongHash,
+      });
+    } on Exception catch (e) {
+      // 最后防线：握手后的意外竞态（如窗口恰在销毁）。缓存待下次补发。
+      debugPrint('[桌面歌词主窗] updateLikeState 未送达，已缓存待补发: $e');
     }
   }
 
@@ -506,6 +556,8 @@ class WindowsDesktopLyricsBridge {
         } on Exception catch (e) {
           debugPrint('[桌面歌词主窗] updateProgress 补发失败: $e');
         }
+        // 收藏态同样补发：启动窗口期内主窗可能已切歌/登录态已就绪。
+        await _pushLikeState();
       } else if (call.method == 'controlPlayback') {
         final action = call.arguments?.toString();
         if (action != null && action.isNotEmpty) {
@@ -516,6 +568,9 @@ class WindowsDesktopLyricsBridge {
         // 走 updateSettings 完成持久化 + 设置页通知，并经 updateSettings
         // 回推子窗后统一重建（锁定即全穿透）。
         _onLockChanged?.call(call.arguments == true);
+      } else if (call.method == 'toggleLike') {
+        // 子窗红心：带上点击时刻的歌曲 hash，由回调方校验后切换收藏。
+        _onToggleLike?.call(call.arguments?.toString() ?? '');
       } else if (call.method == 'updateOverlaySettings') {
         final args = call.arguments;
         if (args is Map) {
