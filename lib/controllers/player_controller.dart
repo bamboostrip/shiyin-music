@@ -42,6 +42,7 @@ import '../services/music_audio_handler.dart';
 import '../services/network_monitor.dart';
 import '../services/playback_history_service.dart';
 import '../services/playback_stats_service.dart';
+import '../services/status_bar_lyrics_service.dart';
 import '../services/super_lyric_service.dart';
 import '../services/vip_background_task.dart';
 import '../services/voice_search_service.dart';
@@ -194,6 +195,8 @@ const _voiceSearchModeSettingKey = 'settings.voice_search_mode';
 const _autoPlayOnDeviceConnectedSettingKey =
     'settings.auto_play_on_device_connected';
 const _bluetoothLyricsEnabledSettingKey = 'settings.bluetooth_lyrics_enabled';
+// 状态栏悬浮歌词（issue #45）：整份设置序列化成 JSON，一次读写。
+const _statusBarLyricsSettingsKey = 'settings.status_bar_lyrics_settings';
 // 手环/AVRCP 歌词标题同步（上游 3.3.0 #134）：开启后系统媒体会话的 title
 // 变成当前歌词行，供只能读 AVRCP 标题的手环/手表/车机仪表盘显示。仅在
 // 车载蓝牙歌词开启时可见/生效（合成开关见 _PlayerLyrics 的
@@ -464,6 +467,7 @@ class PlayerController extends _PlayerControllerBase
       _maybeSyncDesktopLyricFromPosition();
       _syncSuperLyricFromPosition();
       _syncBluetoothLyricsFromPosition();
+      _syncStatusBarLyricsFromPosition();
       // 进度只通知 positionListenable，避免整页 AnimatedBuilder(player) 每 tick 重建。
       _emitPosition();
     });
@@ -554,6 +558,7 @@ class PlayerController extends _PlayerControllerBase
       _syncDesktopPlayState();
       _syncSuperLyricFromPosition();
       _syncBluetoothLyricsFromPosition();
+      _syncStatusBarLyricsFromPosition();
       _emitPosition();
       notifyListeners();
     });
@@ -812,6 +817,7 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   final LoudnessService _loudness = LoudnessService();
   final SuperLyricService _superLyric = SuperLyricService();
   final BluetoothLyricsService _bluetoothLyrics = BluetoothLyricsService();
+  final StatusBarLyricsService _statusBarLyrics = StatusBarLyricsService();
   double? _pendingGainDb; // 当前歌曲分析得到的待应用增益(dB)
   // 切歌竞态守卫:每次发起分析递增,回调比对序号,不一致则丢弃旧结果。
   int _loudnessSerial = 0;
@@ -1201,6 +1207,12 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   /// 歌名，不会因为开关被隐藏而无法关闭），默认关闭。
   bool bluetoothLyricsTitleSyncEnabled = false;
   bool desktopLyricsEnabled = false;
+
+  /// 状态栏悬浮歌词设置（issue #45，Android）：贴状态栏的独立悬浮层，
+  /// 与 [desktopLyricsSettings] 互不影响。
+  StatusBarLyricsSettings statusBarLyricsSettings =
+      const StatusBarLyricsSettings();
+
   // 平台出厂默认：桌面透明双行两端对齐 / 移动（Android）半透双行。
   // 不能用 const 默认构造——移动端首启即应是 50% 背景（构造默认透明度 0 是桌面值）。
   DesktopLyricsSettings desktopLyricsSettings =
@@ -1239,6 +1251,12 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   DateTime Function() bluetoothLyricNow = DateTime.now;
 
   int _lastDesktopLyricIndex = -1;
+
+  // 状态栏歌词同步状态（见 _PlayerLyrics._syncStatusBarLyricsFromPosition）：
+  // 是否已上屏、上次文本、上次歌曲身份（切歌要刷新）。
+  bool _statusBarLyricsShown = false;
+  String? _lastStatusBarLyricText;
+  String? _lastStatusBarLyricSongIdentity;
 
   // 系统媒体会话歌词（LyricInfo/extras）同步状态。与蓝牙广播是两条独立
   // 通道（系统歌词不依赖蓝牙歌词开关），逻辑见

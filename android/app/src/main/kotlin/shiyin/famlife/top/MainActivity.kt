@@ -31,6 +31,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import com.ryanheise.audioservice.AudioServiceActivity
 import com.hchen.superlyricapi.SuperLyricHelper
@@ -45,6 +46,8 @@ class MainActivity : AudioServiceActivity() {
     private var downloadReceiverRegistered = false
     private var lyricsStateReceiverRegistered = false
     private var desktopLyricsChannel: MethodChannel? = null
+    // 状态栏悬浮歌词（issue #45）：独立于桌面歌词的第二条悬浮层。
+    private var statusBarLyricsChannel: MethodChannel? = null
     // 车机方向盘媒体键前台兜底（issue #15）：部分车机把方控 KeyEvent 直接
     // 派发到前台 Activity，audio_service 的 MediaSession 收不到。
     private var carMediaKeyHandler: CarMediaKeyHandler? = null
@@ -114,6 +117,57 @@ class MainActivity : AudioServiceActivity() {
             .onFailure {
                 Log.w(TAG_LYRICS_OVERLAY, "startService 失败，本次忽略: ${it.message}")
             }
+    }
+
+    /**
+     * 状态栏歌词服务的 fire-and-forget 拉起。
+     *
+     * 用 applicationContext：频道挂在引擎上，Activity 被回收后仍可能收到歌词
+     * 更新；后台启动限制下失败只记日志，等下一次前台更新重建。
+     */
+    private fun startStatusBarLyricsService(intent: Intent) {
+        runCatching { applicationContext.startService(intent) }
+            .onFailure {
+                Log.w("StatusBarLyrics", "startService 失败，本次忽略: ${it.message}")
+            }
+    }
+
+    /** 状态栏歌词设置 → intent extras（字段与 Flutter 侧一一对应）。 */
+    private fun Intent.putStatusBarLyricsSettings(call: MethodCall) {
+        putExtra(
+            StatusBarLyricsService.EXTRA_TAP_TO_TOGGLE,
+            call.argument<Boolean>("tapToToggle") ?: false
+        )
+        putExtra(
+            StatusBarLyricsService.EXTRA_ALIGNMENT,
+            call.argument<String>("alignment") ?: "center"
+        )
+        putExtra(
+            StatusBarLyricsService.EXTRA_OFFSET_X,
+            (call.argument<Double>("offsetX") ?: 0.0).toFloat()
+        )
+        putExtra(
+            StatusBarLyricsService.EXTRA_OFFSET_Y,
+            (call.argument<Double>("offsetY") ?: 6.0).toFloat()
+        )
+        putExtra(
+            StatusBarLyricsService.EXTRA_WIDTH,
+            (call.argument<Double>("width") ?: 320.0).toFloat()
+        )
+        putExtra(
+            StatusBarLyricsService.EXTRA_TEXT_OPACITY,
+            (call.argument<Double>("textOpacity") ?: 1.0).toFloat()
+        )
+        putExtra(
+            StatusBarLyricsService.EXTRA_FONT_SIZE,
+            (call.argument<Double>("fontSize") ?: 16.0).toFloat()
+        )
+        // 颜色按 Number 读：StandardMessageCodec 对 < 2^31 的整数编成 Int、
+        // 否则编成 Long（带 alpha 的颜色通常超过 Int.MAX）。
+        putExtra(
+            StatusBarLyricsService.EXTRA_TEXT_COLOR,
+            (call.argument<Number>("textColor") ?: 0xFFFFFFFFL).toInt()
+        )
     }
 
     private val downloadReceiver = object : BroadcastReceiver() {
@@ -750,6 +804,70 @@ class MainActivity : AudioServiceActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        // 状态栏悬浮歌词（issue #45）：独立于桌面歌词的顶部悬浮层。
+        // 设置由 Flutter 侧持有，这里只做透传；点击歌词由原生直接派发媒体键。
+        statusBarLyricsChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "shiyin_music/status_bar_lyrics"
+        )
+        statusBarLyricsChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "hasOverlayPermission" -> {
+                    result.success(Settings.canDrawOverlays(this))
+                }
+                "requestOverlayPermission" -> {
+                    if (isFinishing || isDestroyed) {
+                        result.success(false)
+                    } else {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        )
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(intent)
+                        result.success(true)
+                    }
+                }
+                "update" -> {
+                    val intent = Intent(
+                        applicationContext,
+                        StatusBarLyricsService::class.java
+                    ).apply {
+                        action = StatusBarLyricsService.ACTION_UPDATE
+                        putExtra(
+                            StatusBarLyricsService.EXTRA_TEXT,
+                            call.argument<String>("text") ?: ""
+                        )
+                        putStatusBarLyricsSettings(call)
+                    }
+                    startStatusBarLyricsService(intent)
+                    result.success(null)
+                }
+                "updateSettings" -> {
+                    val intent = Intent(
+                        applicationContext,
+                        StatusBarLyricsService::class.java
+                    ).apply {
+                        action = StatusBarLyricsService.ACTION_UPDATE_SETTINGS
+                        putStatusBarLyricsSettings(call)
+                    }
+                    startStatusBarLyricsService(intent)
+                    result.success(null)
+                }
+                "hide" -> {
+                    val intent = Intent(
+                        applicationContext,
+                        StatusBarLyricsService::class.java
+                    ).apply {
+                        action = StatusBarLyricsService.ACTION_HIDE
+                    }
+                    startStatusBarLyricsService(intent)
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
 
         // SuperLyric 系统歌词发布（Xposed）
         superLyricChannel = MethodChannel(

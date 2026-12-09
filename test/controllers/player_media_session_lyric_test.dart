@@ -12,6 +12,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -19,6 +20,7 @@ import 'package:shiyin_music/controllers/player_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/services/music_api.dart';
 import 'package:shiyin_music/services/music_audio_handler.dart';
+import 'package:shiyin_music/services/status_bar_lyrics_service.dart';
 import 'package:shiyin_music/ui/form_factor.dart';
 
 class _FakeAudioPlayer extends Fake implements AudioPlayer {
@@ -215,6 +217,9 @@ void main() {
     late _RecordingAudioHandler handler;
     late PlayerController controller;
 
+    const statusChannel = MethodChannel('shiyin_music/status_bar_lyrics');
+    late List<MethodCall> statusCalls;
+
     Future<void> settle() async {
       for (var i = 0; i < 12; i++) {
         await Future<void>.delayed(Duration.zero);
@@ -243,11 +248,24 @@ void main() {
       fakeAudioPlayer = _FakeAudioPlayer();
       handler = _RecordingAudioHandler(fakeAudioPlayer);
       controller = PlayerController(_MockMusicApi(), handler);
+      // 状态栏悬浮歌词通道：记录调用，模拟已授权悬浮窗。
+      statusCalls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(statusChannel, (call) async {
+            statusCalls.add(call);
+            return switch (call.method) {
+              'hasOverlayPermission' => true,
+              'requestOverlayPermission' => true,
+              _ => null,
+            };
+          });
     });
 
     tearDown(() {
       controller.dispose();
       fakeAudioPlayer.disposeStreams();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(statusChannel, null);
       debugDefaultTargetPlatformOverride = null;
       debugDesktopFormFactorOverride = null;
     });
@@ -457,6 +475,87 @@ void main() {
         handler.lyricCalls,
         hasLength(afterLine),
         reason: '同一行内的高频 tick 必须直接返回，否则车机每秒重建一次通知',
+      );
+    });
+
+    test('状态栏歌词：默认关闭不推；开启后按行更新、同行去重、暂停收起', () async {
+      preparePlayingSong();
+      await emitPosition(Duration.zero);
+      expect(statusCalls, isEmpty, reason: '开关默认关闭');
+
+      await controller.setStatusBarLyricsEnabled(true);
+      await settle();
+      var updates = statusCalls.where((c) => c.method == 'update').toList();
+      expect(updates, hasLength(1));
+      expect(updates.single.arguments['text'], '第一句');
+      expect(updates.single.arguments['enabled'], isTrue);
+
+      statusCalls.clear();
+      await emitPosition(const Duration(seconds: 5, milliseconds: 100));
+      updates = statusCalls.where((c) => c.method == 'update').toList();
+      expect(updates, hasLength(1));
+      expect(updates.single.arguments['text'], '第二句');
+
+      // 同一行内 tick 不重复下发（每次都是一次平台通道调用）。
+      statusCalls.clear();
+      await emitPosition(const Duration(seconds: 6));
+      expect(statusCalls, isEmpty);
+
+      // 暂停（默认「暂停时显示」关闭）：收起。
+      controller.isPlaying = false;
+      await emitPosition(const Duration(seconds: 7));
+      expect(statusCalls.map((c) => c.method), contains('hide'));
+
+      // 继续播放：恢复当前行。
+      statusCalls.clear();
+      controller.isPlaying = true;
+      await emitPosition(const Duration(seconds: 7));
+      expect(statusCalls.map((c) => c.method), contains('update'));
+      expect(statusCalls.last.arguments['text'], '第二句');
+    });
+
+    test('状态栏歌词：显示歌名模式不随歌词行重复推送，切歌才更新', () async {
+      preparePlayingSong();
+      await emitPosition(Duration.zero);
+      await controller.updateStatusBarLyricsSettings(
+        controller.statusBarLyricsSettings.copyWith(
+          enabled: true,
+          contentMode: StatusBarLyricsContentMode.songName,
+        ),
+      );
+      await settle();
+      expect(
+        statusCalls.where((c) => c.method == 'update').last.arguments['text'],
+        '歌曲1',
+      );
+
+      statusCalls.clear();
+      await emitPosition(const Duration(seconds: 5, milliseconds: 100));
+      expect(statusCalls, isEmpty, reason: '歌名没变，不必每行重建悬浮层');
+
+      controller.currentSong = _song(2);
+      controller.lyrics = _lyricsSong2;
+      await emitPosition(const Duration(seconds: 6));
+      expect(
+        statusCalls.where((c) => c.method == 'update').last.arguments['text'],
+        '歌曲2',
+      );
+    });
+
+    test('状态栏歌词：关闭开关立即撤下并落盘', () async {
+      preparePlayingSong();
+      await emitPosition(Duration.zero);
+      await controller.setStatusBarLyricsEnabled(true);
+      await settle();
+      statusCalls.clear();
+
+      await controller.setStatusBarLyricsEnabled(false);
+      expect(statusCalls.map((c) => c.method), contains('hide'));
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getString('settings.status_bar_lyrics_settings'),
+        contains('"enabled":false'),
       );
     });
   });

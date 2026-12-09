@@ -594,6 +594,17 @@ mixin _PlayerSettings on _PlayerControllerBase {
     bluetoothLyricsEnabled =
         prefs.getBool(_bluetoothLyricsEnabledSettingKey) ??
         bluetoothLyricsEnabled;
+    final statusBarLyricsRaw = prefs.getString(_statusBarLyricsSettingsKey);
+    if (statusBarLyricsRaw != null && statusBarLyricsRaw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(statusBarLyricsRaw);
+        if (decoded is Map<String, dynamic>) {
+          statusBarLyricsSettings = StatusBarLyricsSettings.fromMap(decoded);
+        }
+      } catch (_) {
+        // 坏 JSON：保持默认（关闭），不影响其余设置恢复。
+      }
+    }
 
     // 手环/AVRCP 歌词标题同步（上游 3.3.0 #134）：恢复用户偏好，并把
     // 「车载蓝牙歌词 && 标题同步」的合成开关下发给 handler。默认关闭时

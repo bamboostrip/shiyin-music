@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 状态栏悬浮歌词（issue #45）：单行歌词，无按钮、无背景。
+     位置/宽度/字号/颜色/对齐全部由 StatusBarLyricsService 从 Flutter 下发的
+     设置应用；窗口默认不可触摸，仅开启「点击播放暂停」后可点。 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/sb_root"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:paddingStart="6dp"
+    android:paddingEnd="6dp">
+
+    <TextView
+        android:id="@+id/sb_lyric"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:singleLine="true"
+        android:ellipsize="marquee"
+        android:marqueeRepeatLimit="marquee_forever"
+        android:focusable="true"
+        android:focusableInTouchMode="true"
+        android:text=""
+        android:textSize="16sp"
+        android:textColor="#FFFFFFFF"
+        android:textStyle="bold"
+        android:shadowColor="#99000000"
+        android:shadowDx="0"
+        android:shadowDy="1"
+        android:shadowRadius="3" />
+
+</FrameLayout>

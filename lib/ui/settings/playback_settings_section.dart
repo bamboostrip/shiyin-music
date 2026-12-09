@@ -12,6 +12,7 @@ import '../pages/audio_interruption_settings_page.dart';
 import '../pages/desktop_lyrics_settings_page.dart';
 import '../pages/playback_history_page.dart';
 import '../pages/playback_stats_page.dart';
+import '../pages/status_bar_lyrics_settings_page.dart';
 import '../widgets/audio_effects_sheet.dart';
 import '../widgets/toast.dart';
 import 'notification_buttons_settings.dart';
@@ -423,6 +424,27 @@ class PlaybackSettingsSection extends StatelessWidget {
           ),
         );
       }
+    }
+
+    // 状态栏悬浮歌词（issue #45）：Android 专属，独立于桌面歌词。
+    if (!isDesktopFormFactor &&
+        defaultTargetPlatform == TargetPlatform.android) {
+      if (lyricTiles.isNotEmpty) lyricTiles.add(const SettingsDivider());
+      lyricTiles.add(
+        SettingsTile(
+          icon: Icons.vertical_align_top_rounded,
+          iconColor: const Color(0xFF00897B),
+          title: '状态栏歌词',
+          subtitle: player.statusBarLyricsSettings.enabled
+              ? '已开启 · 贴顶悬浮显示'
+              : '在屏幕顶部悬浮显示歌词',
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => StatusBarLyricsSettingsPage(player: player),
+            ),
+          ),
+        ),
+      );
     }
 
     // ---- 内容与数据 ----
