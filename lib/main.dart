@@ -825,6 +825,7 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
                 downloads: _downloads,
                 theme: _theme,
                 localMusic: _localMusic,
+                startupPage: _theme.startupPage,
               );
             },
           ),

@@ -244,6 +244,9 @@ mixin _PlayerLyrics on _PlayerControllerBase {
     _syncDesktopKaraokeProgress();
     _syncSuperLyricFromPosition();
     _syncBluetoothLyricsFromPosition();
+    // 偏移变化会让当前句整体换行：清掉去重标记强制重推。
+    _lastStatusBarLyricText = null;
+    _syncStatusBarLyricsFromPosition(force: true);
   }
 
   Future<void> _persistLyricOffsets() async {
@@ -319,6 +322,92 @@ mixin _PlayerLyrics on _PlayerControllerBase {
       _lastSuperLyricPlaying = false;
       unawaited(_superLyric.sendStop());
     }
+  }
+
+  /// 开关状态栏悬浮歌词（issue #45）；等同改设置里的 enabled。
+  Future<void> setStatusBarLyricsEnabled(bool enabled) =>
+      updateStatusBarLyricsSettings(
+        statusBarLyricsSettings.copyWith(enabled: enabled),
+      );
+
+  /// 更新状态栏歌词设置：落盘、通知 UI，并按需立即重推/收起。
+  Future<void> updateStatusBarLyricsSettings(
+    StatusBarLyricsSettings settings,
+  ) async {
+    if (statusBarLyricsSettings == settings) return;
+    final wasEnabled = statusBarLyricsSettings.enabled;
+    statusBarLyricsSettings = settings;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _statusBarLyricsSettingsKey,
+        jsonEncode(settings.toMap()),
+      );
+    } catch (_) {
+      // 写盘失败不阻断本次会话生效。
+    }
+    notifyListeners();
+    if (!settings.enabled) {
+      _hideStatusBarLyrics();
+      return;
+    }
+    if (!wasEnabled || _statusBarLyricsShown) {
+      // 打开开关或调整外观/位置：立即按最新设置刷新一次。
+      _syncStatusBarLyricsFromPosition(force: true);
+    }
+  }
+
+  /// 悬浮窗权限（与桌面歌词共用 SYSTEM_ALERT_WINDOW）。
+  Future<bool> hasStatusBarLyricsOverlayPermission() =>
+      _statusBarLyrics.hasOverlayPermission();
+
+  /// 打开系统悬浮窗权限页。
+  Future<bool> requestStatusBarLyricsOverlayPermission() =>
+      _statusBarLyrics.requestOverlayPermission();
+
+  void _hideStatusBarLyrics() {
+    if (!_statusBarLyricsShown) return;
+    _statusBarLyricsShown = false;
+    _lastStatusBarLyricText = null;
+    _lastStatusBarLyricSongIdentity = null;
+    unawaited(_statusBarLyrics.hide());
+  }
+
+  /// 状态栏歌词同步（issue #45）。
+  ///
+  /// 与桌面歌词不同，它在前台也展示；暂停时按「暂停时显示歌词/歌名」决定
+  /// 保留还是收起。只在文本/歌曲变化时下发，位置 tick 不重复走平台通道。
+  void _syncStatusBarLyricsFromPosition({bool force = false}) {
+    final settings = statusBarLyricsSettings;
+    if (!settings.enabled) {
+      _hideStatusBarLyrics();
+      return;
+    }
+    final song = currentSong;
+    if (song == null) {
+      _hideStatusBarLyrics();
+      return;
+    }
+    if (!isPlaying && !settings.showWhenPaused) {
+      _hideStatusBarLyrics();
+      return;
+    }
+    final identity = _songIdentity(song);
+    final index = lyrics.isEmpty ? -1 : activeLyricIndex;
+    final lyricLine =
+        index < 0 ? song.title : lyrics[index.clamp(0, lyrics.length - 1)].text;
+    final text = switch (settings.contentMode) {
+      StatusBarLyricsContentMode.songName => song.title,
+      StatusBarLyricsContentMode.lyric => lyricLine,
+    };
+    final changed = force ||
+        identity != _lastStatusBarLyricSongIdentity ||
+        text != _lastStatusBarLyricText;
+    if (!changed) return;
+    _lastStatusBarLyricSongIdentity = identity;
+    _lastStatusBarLyricText = text;
+    _statusBarLyricsShown = true;
+    unawaited(_statusBarLyrics.update(text: text, settings: settings));
   }
 
   void _syncBluetoothLyricsFromPosition() {

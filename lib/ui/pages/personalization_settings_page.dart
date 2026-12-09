@@ -189,6 +189,16 @@ class _PersonalizationSettingsPageState
                     subtitle: tc.homeIdentifyIconStyle.label,
                     onTap: () => _selectIdentifyIconStyle(context),
                   ),
+                  const SettingsDivider(),
+                  // 启动页面（issue #45）：与「启动播放内容」独立，只决定
+                  // 界面先落在哪一页；下次冷启动生效。
+                  SettingsTile(
+                    icon: Icons.rocket_launch_rounded,
+                    iconColor: const Color(0xFF00897B),
+                    title: '启动页面',
+                    subtitle: tc.startupPage.label,
+                    onTap: () => _selectStartupPage(context),
+                  ),
                   if (!isDesktopFormFactor) ...[
                     const SettingsDivider(),
                     SettingsSwitchTile(
@@ -306,6 +316,58 @@ class _PersonalizationSettingsPageState
     );
     if (selected != null) {
       await tc.setHomeIdentifyIconStyle(selected);
+    }
+  }
+
+  /// 选择冷启动落点页面（issue #45）：推荐 / 我的 / 排行榜 / 电台。
+  Future<void> _selectStartupPage(BuildContext context) async {
+    final tc = widget.themeController;
+    final selected = await showDialog<StartupPage>(
+      context: context,
+      builder: (dialogContext) {
+        final colorScheme = Theme.of(dialogContext).colorScheme;
+        return SimpleDialog(
+          title: const Text('启动页面'),
+          children: [
+            for (final page in StartupPage.values)
+              SimpleDialogOption(
+                onPressed: () => Navigator.of(dialogContext).pop(page),
+                child: Row(
+                  children: [
+                    Icon(
+                      page == tc.startupPage
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_off,
+                      size: 20,
+                      color: page == tc.startupPage
+                          ? colorScheme.primary
+                          : colorScheme.outline,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(page.label),
+                          Text(
+                            page.description,
+                            style: Theme.of(dialogContext).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        );
+      },
+    );
+    if (selected != null) {
+      await tc.setStartupPage(selected);
     }
   }
 

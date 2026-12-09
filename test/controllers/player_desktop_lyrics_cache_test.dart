@@ -74,6 +74,14 @@ class _FakeAudioPlayer extends Fake implements AudioPlayer {
 
   void emitPosition(Duration value) => _positionController.add(value);
 
+  /// 模拟引擎播放态变化（暂停/继续/缓冲）。
+  void emitPlayerState({
+    required bool playing,
+    ProcessingState state = ProcessingState.ready,
+  }) {
+    _playerStateController.add(PlayerState(playing, state));
+  }
+
   void disposeStreams() {
     _positionController.close();
     _durationController.close();
@@ -125,6 +133,17 @@ class _FakeAudioHandler extends Fake implements MusicAudioHandler {
 
   @override
   Future<void> close() async {}
+
+  @override
+  void updateLyricMetadata({
+    String? lyricText,
+    String? translationText,
+    String? romanizationText,
+    String? fullLyricLrc,
+    int? positionMs,
+    int? durationMs,
+    bool? playing,
+  }) {}
 }
 
 class _MockMusicApi extends Fake implements MusicApi {
@@ -473,5 +492,47 @@ void main() {
     expect(controller.desktopLyricsEnabled, isFalse);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getBool('settings.desktop_lyrics_enabled'), isFalse);
+  });
+
+  group('暂停自动隐藏（issue #45）', () {
+    test('开关打开：暂停收起（保留缓存），继续播放恢复', () async {
+      await controller.updateDesktopLyricsSettings(
+        controller.desktopLyricsSettings.copyWith(hideOnPause: true),
+      );
+      controller.setAppForeground(false);
+      calls.clear();
+
+      fakeAudioPlayer.emitPlayerState(playing: true);
+      await settle();
+      expect(calls.map((c) => c.method), contains('show'));
+
+      // 暂停：收起悬浮窗，但必须是临时隐藏（保留原生缓存，继续播放可恢复）。
+      calls.clear();
+      fakeAudioPlayer.emitPlayerState(playing: false);
+      await settle();
+      expect(lastCall('hide').arguments, {'transient': true});
+
+      // 继续播放：悬浮窗回来。
+      calls.clear();
+      fakeAudioPlayer.emitPlayerState(playing: true);
+      await settle();
+      expect(calls.map((c) => c.method), contains('show'));
+    });
+
+    test('开关默认关闭：暂停不收起悬浮窗', () async {
+      expect(controller.desktopLyricsSettings.hideOnPause, isFalse);
+      controller.setAppForeground(false);
+      fakeAudioPlayer.emitPlayerState(playing: true);
+      await settle();
+
+      calls.clear();
+      fakeAudioPlayer.emitPlayerState(playing: false);
+      await settle();
+      expect(
+        calls.map((c) => c.method),
+        isNot(contains('hide')),
+        reason: '默认行为必须与升级前一致',
+      );
+    });
   });
 }

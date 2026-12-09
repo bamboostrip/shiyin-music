@@ -269,20 +269,53 @@ mixin _PlayerDesktop on _PlayerControllerBase {
 
   bool get _shouldShowDesktopLyrics {
     if (!desktopLyricsEnabled || currentSong == null) return false;
+    // 设置页预览优先：预览时无论暂停还是前台遮挡都必须可见，
+    // 否则用户调外观时看不到效果。
+    if (_desktopLyricsPreviewVisible) return true;
+    // 暂停自动隐藏（issue #45，可选）：缓冲/加载不算暂停，避免起播或
+    // 卡顿时把歌词闪隐；继续播放由播放态监听自动恢复。
+    if (desktopLyricsSettings.hideOnPause && !isPlaying && !isBuffering) {
+      return false;
+    }
     // 桌面端（Windows 等）：开启即显示，与前台/后台无关（PC 软件逻辑）。
     // AppLifecycleState 在桌面基本恒为 resumed，沿用移动端的
     // “后台才悬浮”判断会导致前台点开启毫无反应（图4问题）。
     if (isDesktopFormFactor) return true;
-    // 设置页预览优先：用户可能刚点过「关闭」，预览仍应可见。
-    if (_desktopLyricsPreviewVisible) return true;
     // 移动端：本次会话里点过悬浮窗关闭 → 保持隐藏，直到回前台/重新开启。
     if (_desktopLyricsUserDismissed) return false;
     return !_isAppForeground;
   }
 
+  /// 可见性同步的在途/排队标记：同步过程中又有新请求（快速「暂停→继续」）
+  /// 时不能直接丢弃，记 pending 让当前这一轮结束后按最新状态重算。
+  bool _desktopVisibilitySyncInFlight = false;
+  bool _desktopVisibilitySyncPending = false;
+
+  /// 主窗侧记录的悬浮窗目标可见态（show/hide 的目标，而非平台查询）。
+  /// 暂停隐藏用它判断目标是否已达成，避免每个播放态事件都重复同步；
+  /// 在途操作先乐观置位，pending 循环才能把「show 途中又暂停」收敛成隐藏。
+  bool _desktopLyricsShown = false;
+
   @override
   Future<void> _syncDesktopLyricsVisibility() async {
+    if (_desktopVisibilitySyncInFlight) {
+      _desktopVisibilitySyncPending = true;
+      return;
+    }
+    _desktopVisibilitySyncInFlight = true;
+    try {
+      do {
+        _desktopVisibilitySyncPending = false;
+        await _syncDesktopLyricsVisibilityInner();
+      } while (_desktopVisibilitySyncPending);
+    } finally {
+      _desktopVisibilitySyncInFlight = false;
+    }
+  }
+
+  Future<void> _syncDesktopLyricsVisibilityInner() async {
     if (!_shouldShowDesktopLyrics) {
+      _desktopLyricsShown = false;
       // transient=true 仅当“本会展示、只因 App 在前台而隐藏”：原生保留
       // 自愈标记与缓存歌词，回桌面可即时重建；关开关/无歌/用户点过关闭
       // 是显式隐藏，原生清除标记与缓存，不复活。
@@ -299,11 +332,15 @@ mixin _PlayerDesktop on _PlayerControllerBase {
     // 建窗前先把当前句写进主窗侧缓存：show 请求随内容一起下发，窗口一建出来
     // 就有字（伴奏期没有换句推送，空窗会一直挂到下一句）。
     _syncDesktopLyrics();
+    // 乐观置位：show 在途期间若用户又暂停，_syncDesktopPlayState 会因
+    // 目标（隐藏）≠ 本标记（显示）而排入 pending，show 完成后立即收起。
+    _desktopLyricsShown = true;
     final shown = await _desktopLyrics.show(
       title: song.title,
       artist: song.artist,
     );
     if (!shown) {
+      _desktopLyricsShown = false;
       debugPrint(
         '[时音][桌面歌词] 悬浮窗创建失败：检查 desktop_multi_window/window_manager 插件注册与窗口权限',
       );
@@ -406,6 +443,14 @@ mixin _PlayerDesktop on _PlayerControllerBase {
       lyrics.any((line) => line.translation?.isNotEmpty == true);
 
   void _syncDesktopPlayState() {
+    if (desktopLyricsSettings.hideOnPause &&
+        _shouldShowDesktopLyrics != _desktopLyricsShown) {
+      // 暂停/继续改变了悬浮窗该不该展示：走可见性同步（内部排队收敛）。
+      // 目标已达成时不重复调用，show 成功后的回调不会自激。
+      // 隐藏期间的歌词缓存仍由 _syncDesktopLyrics 继续更新，恢复播放时
+      // show 自带最新一句。
+      unawaited(_syncDesktopLyricsVisibility());
+    }
     if (!_shouldShowDesktopLyrics) return;
     _desktopLyrics.updatePlayState(isPlaying: isPlaying);
   }

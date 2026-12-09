@@ -8,6 +8,7 @@ import 'package:shiyin_music/controllers/theme_controller.dart';
 import 'package:shiyin_music/models/music_models.dart' hide formatDuration;
 import 'package:shiyin_music/services/desktop_system_integration.dart';
 import 'package:shiyin_music/services/music_api.dart';
+import 'package:shiyin_music/services/status_bar_lyrics_service.dart';
 import 'package:shiyin_music/services/vip_background_task.dart';
 import 'package:shiyin_music/ui/form_factor.dart';
 import 'package:shiyin_music/ui/pages/settings_page.dart';
@@ -581,6 +582,10 @@ class _FakePlayer extends ChangeNotifier implements PlayerController {
   bool get desktopLyricsEnabled => false;
 
   @override
+  StatusBarLyricsSettings statusBarLyricsSettings =
+      const StatusBarLyricsSettings();
+
+  @override
   bool get isBluetoothLyricsSupported => false;
 
   @override
@@ -609,6 +614,8 @@ class _FakeTheme extends ChangeNotifier implements ThemeController {
   @override
   HomeIdentifyIconStyle homeIdentifyIconStyle = HomeIdentifyIconStyle.waveform;
 
+  @override
+  StartupPage startupPage = StartupPage.recommended;
 
   @override
   Color get seedColor => const Color(0xFF5B6CF9);

@@ -1498,6 +1498,39 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
   /// 「每日推荐」歌单页入口：主卡片已改为私人 FM，这里作为卡片内的次级
   /// 入口保留每日推荐歌单（上游同样移除了首页主入口，但本 fork 用户仍有
   /// 每日推荐的使用习惯，故降级为次级动作而不是直接删除）。
+  /// 每日推荐悬浮按钮（issue #45）：独立快捷入口，点开列表弹窗。
+  ///
+  /// 与 [_openDailyRecommend] 的区别：这里不离开首页，直接在弹窗里试听/播放
+  /// 全部；弹窗底部保留「完整歌单」跳转。空列表不展示按钮（调用点已判断）。
+  void _showDailyRecommendSheet(DailyRecommend daily) {
+    if (daily.songs.isEmpty) return;
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      constraints: const BoxConstraints(maxWidth: 640),
+      builder: (sheetContext) => _DailyRecommendSheet(
+        daily: daily,
+        onPlay: (song) {
+          Navigator.of(sheetContext).pop();
+          _playSong(song, daily.songs);
+        },
+        onPlayAll: () {
+          Navigator.of(sheetContext).pop();
+          widget.player.playSong(
+            daily.songs.first,
+            queue: List<Song>.of(daily.songs),
+          );
+        },
+        onOpenPlaylist: () {
+          Navigator.of(sheetContext).pop();
+          _openDailyRecommend(daily);
+        },
+      ),
+    );
+  }
+
   void _openDailyRecommend(DailyRecommend daily) {
     final playlist = PlaylistSummary(
       id: 'daily_recommend',
@@ -2065,7 +2098,24 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
                         ],
                       ),
                     ),
-                    Expanded(child: pageView),
+                    Expanded(
+                      child: Stack(
+                        children: [
+                          pageView,
+                          // 每日推荐悬浮按钮（issue #45）：宽壳右下角，
+                          // 与内容区留出安全间距。
+                          if (data.daily.songs.isNotEmpty)
+                            Positioned(
+                              right: 24,
+                              bottom: 24,
+                              child: _DailyRecommendFab(
+                                onTap: () =>
+                                    _showDailyRecommendSheet(data.daily),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                   ],
                 );
               } else {
@@ -2088,6 +2138,16 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
                         ),
                       ),
                     ),
+                    // 每日推荐悬浮按钮（issue #45）：浮在迷你播放条上方，
+                    // 不遮挡内容；空数据不显示。
+                    if (data.daily.songs.isNotEmpty)
+                      Positioned(
+                        right: 16,
+                        bottom: MediaQuery.paddingOf(context).bottom + 96,
+                        child: _DailyRecommendFab(
+                          onTap: () => _showDailyRecommendSheet(data.daily),
+                        ),
+                      ),
                   ],
                 );
               }
@@ -5188,6 +5248,192 @@ class _PillCard extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// 每日推荐悬浮入口（issue #45）：首页常驻的小胶囊，不占列表空间。
+class _DailyRecommendFab extends StatelessWidget {
+  const _DailyRecommendFab({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: '每日推荐',
+      child: Material(
+        color: colorScheme.primary,
+        shape: const StadiumBorder(),
+        elevation: 6,
+        shadowColor: Colors.black.withValues(alpha: .35),
+        child: InkWell(
+          customBorder: const StadiumBorder(),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.auto_awesome_rounded,
+                  size: 18,
+                  color: colorScheme.onPrimary,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '每日推荐',
+                  style: TextStyle(
+                    color: colorScheme.onPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 每日推荐列表弹窗（issue #45）：弹窗内直接试听/播放全部，不离开首页。
+class _DailyRecommendSheet extends StatelessWidget {
+  const _DailyRecommendSheet({
+    required this.daily,
+    required this.onPlay,
+    required this.onPlayAll,
+    required this.onOpenPlaylist,
+  });
+
+  final DailyRecommend daily;
+  final ValueChanged<Song> onPlay;
+  final VoidCallback onPlayAll;
+  final VoidCallback onOpenPlaylist;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    return SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * .72,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 12, 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '每日推荐',
+                          style: theme.textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          daily.subtitle ?? '根据你的听歌偏好，每日更新',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.tonalIcon(
+                    onPressed: onPlayAll,
+                    icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                    label: const Text('播放'),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: daily.songs.length,
+                itemBuilder: (context, index) {
+                  final song = daily.songs[index];
+                  return ListTile(
+                    dense: true,
+                    leading: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: SizedBox(
+                        width: 42,
+                        height: 42,
+                        child: song.coverUrl == null
+                            ? _DailyCoverFallback(colorScheme: colorScheme)
+                            : RetryableNetworkImage(
+                                url: song.coverUrl!,
+                                fit: BoxFit.cover,
+                                cacheWidth: 84,
+                                cacheHeight: 84,
+                                errorBuilder: (_, _, _) =>
+                                    _DailyCoverFallback(colorScheme: colorScheme),
+                              ),
+                      ),
+                    ),
+                    title: Text(
+                      song.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      song.artist,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: Icon(
+                      Icons.play_circle_outline_rounded,
+                      color: colorScheme.primary,
+                    ),
+                    onTap: () => onPlay(song),
+                  );
+                },
+              ),
+            ),
+            const Divider(height: 1),
+            TextButton.icon(
+              onPressed: onOpenPlaylist,
+              icon: const Icon(Icons.queue_music_rounded, size: 18),
+              label: Text('查看完整歌单（${daily.songs.length} 首）'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 无封面时的占位块（弹窗列表行）。
+class _DailyCoverFallback extends StatelessWidget {
+  const _DailyCoverFallback({required this.colorScheme});
+
+  final ColorScheme colorScheme;
+
+  @override
+  Widget build(BuildContext context) {
+    return ColoredBox(
+      color: colorScheme.surfaceContainerHighest,
+      child: Icon(
+        Icons.music_note_rounded,
+        size: 20,
+        color: colorScheme.onSurfaceVariant,
       ),
     );
   }

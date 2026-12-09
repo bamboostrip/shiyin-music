@@ -14,6 +14,7 @@ import 'package:shiyin_music/controllers/player_controller.dart';
 import 'package:shiyin_music/controllers/theme_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/services/music_api.dart';
+import 'package:shiyin_music/services/status_bar_lyrics_service.dart';
 import 'package:shiyin_music/services/notification_button_slots.dart';
 import 'package:shiyin_music/ui/form_factor.dart';
 import 'package:shiyin_music/ui/settings/notification_buttons_settings.dart';
@@ -75,6 +76,10 @@ class _FakePlayerController extends Fake implements PlayerController {
 
   @override
   bool get isBluetoothLyricsSupported => false;
+
+  @override
+  StatusBarLyricsSettings statusBarLyricsSettings =
+      const StatusBarLyricsSettings();
 
   @override
   bool get showUnavailableSongs => false;

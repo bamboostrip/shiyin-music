@@ -308,8 +308,8 @@ class _DesktopLyricsSettingsPageState
               iconColor: colorScheme.primary,
               title: isDesktopFormFactor ? '锁定桌面歌词' : '锁定位置',
               subtitle: isDesktopFormFactor
-                  ? '锁定后桌面歌词鼠标穿透，可在托盘或此处解锁'
-                  : '锁定后无法拖动移动歌词悬浮窗，点击悬浮窗锁图标可解锁',
+                  ? '锁定后只显示歌词、不显示操作按钮，可在托盘或此处解锁'
+                  : '锁定后隐藏操作按钮且无法拖动，点击悬浮窗锁图标可解锁',
               value: _settings.locked,
               // PC：桌面歌词未显示时锁定无意义，置灰。
               // 移动端保持原行为：开关始终可点（不改移动端）。
@@ -317,6 +317,16 @@ class _DesktopLyricsSettingsPageState
                       widget.player.desktopLyricsEnabled
                   ? (v) => _update((s) => s.copyWith(locked: v))
                   : null,
+            ),
+            _SettingsDivider(),
+            // 暂停自动隐藏（issue #45）：缓冲/加载不算暂停，继续播放恢复。
+            _SwitchTile(
+              icon: Icons.pause_circle_outline_rounded,
+              iconColor: colorScheme.primary,
+              title: '暂停时隐藏',
+              subtitle: '暂停播放后收起歌词悬浮窗，继续播放时自动恢复',
+              value: _settings.hideOnPause,
+              onChanged: (v) => _update((s) => s.copyWith(hideOnPause: v)),
             ),
             // PC：锁定语义 = QQ 音乐式全穿透，"触摸穿透"已被锁定吸收，
             // 不再提供独立开关（旧持久化字段仍兼容解析）。

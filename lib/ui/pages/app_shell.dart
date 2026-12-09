@@ -8,6 +8,7 @@ import '../../controllers/download_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../../controllers/local_music_controller.dart';
+import '../../models/startup_page.dart';
 import '../../services/cache_service.dart';
 import '../../services/music_api.dart';
 import '../widgets/lazy_indexed_stack.dart';
@@ -37,6 +38,7 @@ class AppShell extends StatefulWidget {
     required this.downloads,
     required this.theme,
     required this.localMusic,
+    this.startupPage = StartupPage.recommended,
   });
 
   final MusicApi api;
@@ -46,6 +48,10 @@ class AppShell extends StatefulWidget {
   final DownloadController downloads;
   final ThemeController theme;
   final LocalMusicController localMusic;
+
+  /// 冷启动首个分区（设置 → 外观与个性化 → 启动页面，issue #45）。
+  /// 默认推荐，与历史行为一致。
+  final StartupPage startupPage;
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -58,12 +64,19 @@ class _AppShellState extends State<AppShell> {
   final GlobalKey<HomePageState> _homeKey = GlobalKey<HomePageState>();
   final GlobalKey<LibraryPageState> _libraryKey =
       GlobalKey<LibraryPageState>();
-  var _index = 1; // Default to '推荐' tab (index 1) in landscape
-  var _lastHomeTab =
-      1; // Tracks the last active Home sub-tab (1=推荐, 2=排行榜, 3=电台)
+  late int _index; // 0=我的，1=推荐，2=排行榜，3=电台（启动页可配置）
+  late int _lastHomeTab; // 最近浏览的首页子 tab（1=推荐, 2=排行榜, 3=电台）
   final _navigatorKey = GlobalKey<NavigatorState>();
   DateTime? _lastRailHomeTapTime;
   DateTime? _lastDoubleTapExecutedTime;
+
+  @override
+  void initState() {
+    super.initState();
+    _index = widget.startupPage.shellIndex;
+    // 启动页是「我的」时没有首页子 tab 可记：回到首页默认落在推荐。
+    _lastHomeTab = _index >= 1 && _index <= 3 ? _index : 1;
+  }
 
   /// 车机顶栏点中当前 tab：直接回到顶部并刷新（含均衡器动画，
   /// 与移动端点中当前 tab 语义一致）。不判断是否滚动过——在当前页
@@ -138,6 +151,7 @@ class _AppShellState extends State<AppShell> {
         downloads: widget.downloads,
         theme: widget.theme,
         localMusic: widget.localMusic,
+        initialPage: widget.startupPage,
       );
     }
 
