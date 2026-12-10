@@ -105,6 +105,30 @@ void main() {
     expect(find.byType(AlertDialog), findsOneWidget);
   });
 
+  testWidgets('相对路径提示错误且不关闭弹窗', (tester) async {
+    final result = await openDialog(tester);
+
+    await tester.enterText(find.byType(TextField), r'Music\sub');
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('请输入完整路径'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(result(), isNull);
+  });
+
+  testWidgets('窄屏（360 宽）下不溢出', (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    await openDialog(tester, onBrowse: (_) async => null);
+
+    expect(tester.takeException(), isNull);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.text('浏览...'), findsOneWidget);
+  });
+
   testWidgets('取消返回 null', (tester) async {
     final result = await openDialog(tester);
 

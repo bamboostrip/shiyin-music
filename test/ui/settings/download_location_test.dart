@@ -31,6 +31,11 @@ void main() {
       expect(normalizeDirectoryInput('/'), '/');
     });
 
+    test('只有盘符时补成盘符根', () {
+      expect(normalizeDirectoryInput('D:'), r'D:\');
+      expect(normalizeDirectoryInput('d:'), r'd:\');
+    });
+
     test('空串与纯空白返回空串', () {
       expect(normalizeDirectoryInput(''), '');
       expect(normalizeDirectoryInput('   '), '');
@@ -41,6 +46,25 @@ void main() {
         normalizeDirectoryInput(r'\\nas\share\music\'),
         r'\\nas\share\music',
       );
+    });
+  });
+
+  group('isAbsoluteDirectoryPath', () {
+    test('接受盘符路径、UNC 与 Unix/Android 绝对路径', () {
+      expect(isAbsoluteDirectoryPath(r'D:\Music'), isTrue);
+      expect(isAbsoluteDirectoryPath('D:/Music'), isTrue);
+      expect(isAbsoluteDirectoryPath(r'D:\'), isTrue);
+      expect(isAbsoluteDirectoryPath(r'\\nas\share\music'), isTrue);
+      expect(isAbsoluteDirectoryPath('/storage/emulated/0/Music'), isTrue);
+      expect(isAbsoluteDirectoryPath('/'), isTrue);
+    });
+
+    test('拒绝相对路径与未展开的环境变量', () {
+      expect(isAbsoluteDirectoryPath('Music'), isFalse);
+      expect(isAbsoluteDirectoryPath(r'Music\sub'), isFalse);
+      expect(isAbsoluteDirectoryPath('D:'), isFalse);
+      expect(isAbsoluteDirectoryPath(r'%USERPROFILE%\Music'), isFalse);
+      expect(isAbsoluteDirectoryPath('~/Music'), isFalse);
     });
   });
 

@@ -43,6 +43,12 @@ class _DownloadPathInputDialogState extends State<DownloadPathInputDialog> {
       setState(() => _error = '请输入文件夹路径');
       return;
     }
+    if (!isAbsoluteDirectoryPath(path)) {
+      setState(
+        () => _error = '请输入完整路径，例如 D:\\Music 或 /storage/emulated/0/Music',
+      );
+      return;
+    }
     Navigator.of(context).pop(path);
   }
 
@@ -134,6 +140,9 @@ class _DownloadPathInputDialogState extends State<DownloadPathInputDialog> {
 /// 规范化用户输入的目录：去首尾空白、去掉「复制为路径」带的成对引号、
 /// 去掉末尾多余分隔符（保留盘符根 `C:\` 与 Unix 根 `/`）。
 ///
+/// 只有盘符没有分隔符的 `D:` 补成 `D:\`：Windows 上 `D:` 表示「D 盘当前
+/// 目录」，直接保存会解析到不可预期的位置。
+///
 /// 不做存在性判断：目录可能尚不存在（保存前由 `ensureWritableDir` 创建）。
 String normalizeDirectoryInput(String raw) {
   var path = raw.trim();
@@ -144,10 +153,21 @@ String normalizeDirectoryInput(String raw) {
       path = path.substring(1, path.length - 1).trim();
     }
   }
+  if (RegExp(r'^[A-Za-z]:$').hasMatch(path)) path = '$path\\';
   final driveRoot = RegExp(r'^[A-Za-z]:[\\/]$');
   while (path.length > 1 && (path.endsWith('\\') || path.endsWith('/'))) {
     if (path == '/' || driveRoot.hasMatch(path)) break;
     path = path.substring(0, path.length - 1);
   }
   return path;
+}
+
+/// 是否为「完整路径」：盘符绝对路径、UNC 共享路径或 Unix 绝对路径。
+///
+/// 相对路径（`Music`、`%USERPROFILE%\Music`）会被拒绝：`Directory` 会相对
+/// 进程工作目录解析，工作目录一变同一个配置就指向别处，下载文件也就丢了。
+bool isAbsoluteDirectoryPath(String path) {
+  if (path.startsWith('/')) return true; // Unix / Android
+  if (path.startsWith(r'\\')) return true; // Windows UNC 或 \\?\ 长路径
+  return RegExp(r'^[A-Za-z]:[\\/]').hasMatch(path);
 }
