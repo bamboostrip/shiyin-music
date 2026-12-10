@@ -1,0 +1,155 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  时音启动 logo：与 lib/assets/logo_line.svg 同构的矢量描边版本。
+  启动图与 Flutter 启动屏共用同一造型，系统 LaunchTheme 切到 Flutter 首帧
+  时视觉不跳变；金色描边在浅色/深色启动底色上都可见。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="176dp"
+    android:height="176dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+
+    <!-- 外圈断环 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M366,65 A220,220 0 0,1 467,146"
+        android:strokeColor="#F6A200"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="12" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M476,280 A220,220 0 0,1 366,447"
+        android:strokeColor="#F6A200"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="12" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M280,476 A220,220 0 0,1 65,366"
+        android:strokeColor="#F6A200"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="12" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M45,220 A220,220 0 0,1 146,65"
+        android:strokeColor="#F6A200"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="12" />
+
+    <!-- 声波弧线 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M118,266 A140,140 0 0,1 205,197"
+        android:strokeColor="#F6A200"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="12" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M141,271 A117,117 0 0,1 205,220"
+        android:strokeColor="#F6A200"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="12" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M164,279 A93,93 0 0,1 205,246"
+        android:strokeColor="#F6A200"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="12" />
+
+    <!-- 大音符 + 表盘轮廓 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M276,275 L276,100 Q276,91 284,93 C300,121 356,158 384,202 C398,226 384,260 354,280 C362,252 342,202 304,176 L304,311 A72,72 0 1,1 276,275 Z"
+        android:strokeColor="#F6A200"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="12" />
+
+    <!-- 时钟指针 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M236,299 L236,335 L261,320"
+        android:strokeColor="#F6A200"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="12" />
+
+    <!-- 表盘刻度 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M236,271 L236,283"
+        android:strokeColor="#F6A200"
+        android:strokeLineCap="round"
+        android:strokeWidth="12" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M236,387 L236,399"
+        android:strokeColor="#F6A200"
+        android:strokeLineCap="round"
+        android:strokeWidth="12" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M172,335 L184,335"
+        android:strokeColor="#F6A200"
+        android:strokeLineCap="round"
+        android:strokeWidth="12" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M288,335 L300,335"
+        android:strokeColor="#F6A200"
+        android:strokeLineCap="round"
+        android:strokeWidth="12" />
+
+    <!-- 四角星（右上 / 左侧 / 顶部） -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M430,60 Q430,90 460,90 Q430,90 430,120 Q430,90 400,90 Q430,90 430,60 Z"
+        android:strokeColor="#F6A200"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="8" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M70,260 Q70,280 90,280 Q70,280 70,300 Q70,280 50,280 Q70,280 70,260 Z"
+        android:strokeColor="#F6A200"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="8" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M280,25 Q280,40 295,40 Q280,40 280,55 Q280,40 265,40 Q280,40 280,25 Z"
+        android:strokeColor="#F6A200"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="8" />
+
+    <!-- 左下角小音符 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M76,420 A14,10 0 1,0 104,420 A14,10 0 1,0 76,420 Z"
+        android:strokeColor="#F6A200"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="8" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M102,416 L102,350"
+        android:strokeColor="#F6A200"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="8" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M102,350 Q125,360 120,390"
+        android:strokeColor="#F6A200"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="8" />
+</vector>

@@ -36,6 +36,7 @@ class RustApiClient implements ApiClientInterface {
 
   static Future<RustApiClient> getInstance() async {
     if (_instance != null) return _instance!;
+    final initWatch = Stopwatch()..start();
     // iOS 的 Rust 引擎以静态库形式链入 Runner 主二进制（见 project.pbxproj
     // 里 Runner target 的 OTHER_LDFLAGS），不是随 App 分发的 dylib/framework。
     // frb 默认的 loader 按 `libkugou_engine.dylib` → `rust_builder.framework`
@@ -47,8 +48,17 @@ class RustApiClient implements ApiClientInterface {
         iKnowHowToUseIt: true,
       ) : null,
     );
+    debugPrint('[startup] RustLib.init +${initWatch.elapsedMilliseconds}ms');
+    final dirWatch = Stopwatch()..start();
     final dir = await getApplicationSupportDirectory();
+    debugPrint(
+      '[startup] Rust support 目录 +${dirWatch.elapsedMilliseconds}ms',
+    );
+    final engineWatch = Stopwatch()..start();
     final engine = await createEngine(dataDir: dir.path);
+    debugPrint(
+      '[startup] Rust createEngine +${engineWatch.elapsedMilliseconds}ms',
+    );
     _instance = RustApiClient._(engine);
     return _instance!;
   }

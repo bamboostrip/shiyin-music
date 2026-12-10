@@ -64,6 +64,13 @@ Future<void> main(List<String> args) async {
     return;
   }
   WidgetsFlutterBinding.ensureInitialized();
+  // 启动耗时探针：每个阶段打一行 [startup]，车机用户导出日志即可看到
+  // 冷启动到底耗在哪一步（系统启动图 → 迁移/Rust/音频 → 主界面首帧）。
+  final startupWatch = Stopwatch()..start();
+  void logStartup(String stage) {
+    debugPrint('[startup] $stage +${startupWatch.elapsedMilliseconds}ms');
+  }
+
   // 落盘日志尽早接管 debugPrint：现有诊断（[shiyin][next]/SYNOTIF/代理错误）
   // 零改动同步落文件，用户侧偶发问题（曲末不跳、通知按钮失灵）事后才有
   // 现场可取证。接管同步先行、路径解析异步不阻塞启动；install 完成后补一次
@@ -105,22 +112,29 @@ Future<void> main(List<String> args) async {
   // 歌词缓存：按歌曲 hash 独立文件（不再进 SharedPreferences）。同样只登记
   // 上限，目录/裁剪都推迟到首帧之后。
   LyricCacheService.instance.configure(AppConfig.lyricCacheMaxBytes);
-  // 旧标识（ka_music_* 键与目录、Windows com.example / Linux 旧 app id
-  // 数据目录）→ 时音命名的一次性迁移。必须先于 RustApiClient.getInstance()
-  // 与首次 SharedPreferences 访问：支持目录路径取决于 CompanyName/app id，
-  // 迁移晚跑会把登录会话（kg_session.json）与旧键留在旧目录。
-  // 迁移内部各阶段独立 try/catch，失败不阻断启动。
-  await LegacyMigration.run();
+
   try {
+    // 旧标识（ka_music_* 键与目录、Windows com.example / Linux 旧 app id
+    // 数据目录）→ 时音命名的一次性迁移。必须先于 RustApiClient.getInstance()
+    // 与首次 SharedPreferences 访问：支持目录路径取决于 CompanyName/app id，
+    // 迁移晚跑会把登录会话（kg_session.json）与旧键留在旧目录。
+    // 迁移内部各阶段独立 try/catch，失败不阻断启动。
+    await LegacyMigration.run();
+    logStartup('旧数据迁移');
     final client = await RustApiClient.getInstance();
     final api = MusicApi(client);
+    logStartup('Rust 引擎');
 
     // 桌面形态（Windows 等）：初始化窗口尺寸/最小尺寸/几何记忆。
     // 必须在 runApp 之前完成，避免首帧以错误尺寸渲染。
     await DesktopWindow.ensureInitialized();
     final themeController = ThemeController();
+    final detectWatch = Stopwatch()..start();
     await themeController.detectAutomotive(const DeviceInfoService());
+    logStartup('车机检测 +${detectWatch.elapsedMilliseconds}ms');
+    final themeWatch = Stopwatch()..start();
     await themeController.load();
+    logStartup('主题读盘 +${themeWatch.elapsedMilliseconds}ms');
     // 桌面端可改键（设置 → 键盘快捷键，issue #31）：启动即读一次
     // 持久化配置，坏数据在内部回退默认表，不阻断启动。全局表同理，
     // 读完后 GlobalHotkeyService 会因控制器通知自动重新同步注册。
@@ -172,6 +186,7 @@ Future<void> main(List<String> args) async {
     // 平台实现初始化失败（无 D-Bus 等）内部已降级，不会阻断启动。
     registerDesktopSystemMediaPlatform();
 
+    final audioWatch = Stopwatch()..start();
     final audioHandler = await AudioService.init(
       // 车机形态不注入通知卡片自定义按钮（红心/桌面歌词）：车机通知渠道
       // 为静默渠道，且车机系统对会话自定义操作的渲染不可控，与通知渠道
@@ -193,6 +208,7 @@ Future<void> main(List<String> args) async {
         artDownscaleHeight: 512,
       ),
     );
+    logStartup('音频服务 +${audioWatch.elapsedMilliseconds}ms');
 
     runApp(
       ShiyinApp(
@@ -202,6 +218,10 @@ Future<void> main(List<String> args) async {
         themeController: themeController,
       ),
     );
+    logStartup('主界面已提交');
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      logStartup('主界面首帧');
+    });
     // 窗口改为「首帧之后才显示」：窗口初始化（几何恢复/最大化/显示器钳制）
     // 与首帧构建期间保持隐藏，用户不会先看到一个空白窗口。带 2s 兜底，
     // 构建异常时窗口也一定会出现。
@@ -215,6 +235,7 @@ Future<void> main(List<String> args) async {
     // cargo 产物缺失、架构不符；其次窗口/音频服务初始化异常）。此前直接
     // 白屏/白窗且无任何提示。这里以最小依赖（纯 Flutter，不碰引擎）跑一个
     // 错误说明页，至少让用户知道要重装或检查杀软。
+    logStartup('初始化失败');
     debugPrint('[时音][fatal] 启动初始化失败: $error\n$stack');
     // 若关闭拦截已开启而托盘不会创建（Tray.init 在 ShiyinApp.initState），
     // 错误页点 X 会被藏进不存在的托盘，进程永久隐形。先解除拦截。
@@ -330,6 +351,9 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
   /// 上一次广播到通知卡片的播放模式：「播放模式」按钮的图标跟随它，应用内
   /// 切模式（或通知栏点按）后当刻换图标。
   PlaybackMode? _lastNotifiedPlaybackMode;
+
+  /// 主题构建耗时只在首帧打一次日志（诊断冷启动用，后续重建不刷屏）。
+  bool _loggedThemeBuild = false;
 
   /// 通知栏左右槽位的配置变化（设置页写入）→ 立刻按新配置重发按钮。
   void _onNotificationSlotsChanged() {
@@ -787,20 +811,29 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
     return AnimatedBuilder(
       animation: _theme,
       builder: (context, _) {
+        final themeWatch = Stopwatch()..start();
+        final lightTheme = AppTheme.light(
+          seedColor: _theme.seedColor,
+          transparentBackground: _theme.backgroundEnabled,
+        );
+        final darkTheme = AppTheme.dark(
+          seedColor: _theme.seedColor,
+          transparentBackground: _theme.backgroundEnabled,
+        );
+        if (!_loggedThemeBuild) {
+          _loggedThemeBuild = true;
+          debugPrint(
+            '[startup] ThemeData 构建 +${themeWatch.elapsedMilliseconds}ms',
+          );
+        }
         return MaterialApp(
           scrollBehavior: const AppScrollBehavior(),
           title: AppConfig.appName,
           debugShowCheckedModeBanner: false,
           navigatorKey: Toast.navigatorKey,
           themeMode: _theme.themeMode,
-          theme: AppTheme.light(
-            seedColor: _theme.seedColor,
-            transparentBackground: _theme.backgroundEnabled,
-          ),
-          darkTheme: AppTheme.dark(
-            seedColor: _theme.seedColor,
-            transparentBackground: _theme.backgroundEnabled,
-          ),
+          theme: lightTheme,
+          darkTheme: darkTheme,
           builder: (context, child) {
             // 全局字体大小（保留系统无障碍缩放）。
             final baseScale = MediaQuery.textScalerOf(context).scale(1.0);

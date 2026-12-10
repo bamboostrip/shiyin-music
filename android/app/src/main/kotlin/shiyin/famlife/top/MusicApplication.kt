@@ -12,6 +12,10 @@ class MusicApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // 必须早于 Flutter 引擎/Dart 首次访问 SharedPreferences：车机实测
+        // 21MB 缓存会让 prefs 首次读取耗时 3 秒以上。这里在原生侧一次性
+        // 批量清掉可重建缓存，只写一次文件；只动 cache_*，不碰登录/设置。
+        PrefsCacheTrim.runIfNeeded(this)
         // 必须先于任何播放器实例：播放器建连时读进程全局 ProxySelector，
         // 装晚了那一次连接仍会走系统代理（WiFi 配了代理时歌曲放不出来）。
         LoopbackProxyBypass.install()

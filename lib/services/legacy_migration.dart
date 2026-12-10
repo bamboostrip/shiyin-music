@@ -89,24 +89,48 @@ class LegacyMigration {
   static Future<void> run({
     bool includePlatformDataDirs = true,
   }) async {
+    final migrationWatch = Stopwatch()..start();
     // 平台目录搬移必须最先：getInstance()/path_provider 会创建新路径的
     // 空目录并从新路径读数据，先跑会导致键迁移读不到旧键、目录搬移被
     // 空新目录误判跳过。
     if (includePlatformDataDirs) {
+      final platformWatch = Stopwatch()..start();
       try {
         await _migratePlatformDataDirs();
       } catch (error, stack) {
         debugPrint('[时音][migration] 平台数据目录迁移异常（已跳过）: $error\n$stack');
       }
+      debugPrint(
+        '[startup] 迁移-平台目录 +${platformWatch.elapsedMilliseconds}ms',
+      );
       // prefs 瘦身必须夹在「目录搬移之后、第一次 getInstance() 之前」：
       // 目录搬移完成才能对当前目录的文件生效；一旦插件读过一次，整张 map
       // 就进了内存，再改文件会被下一次写盘覆盖回去（详见 PrefsCompaction）。
+      final compactionWatch = Stopwatch()..start();
       await PrefsCompaction.runIfNeeded();
+      debugPrint(
+        '[startup] 迁移-prefs 瘦身 +${compactionWatch.elapsedMilliseconds}ms',
+      );
     }
     SharedPreferences? prefs;
     try {
+      final prefsWatch = Stopwatch()..start();
       prefs = await SharedPreferences.getInstance();
+      final keys = prefs.getKeys();
+      var stringChars = 0;
+      for (final key in keys) {
+        final value = prefs.get(key);
+        if (value is String) stringChars += value.length;
+      }
+      debugPrint(
+        '[startup] prefs 读取 +${prefsWatch.elapsedMilliseconds}ms '
+        'keys=${keys.length} stringChars=$stringChars',
+      );
+      final keyMigrationWatch = Stopwatch()..start();
       await _migratePrefKeys(prefs);
+      debugPrint(
+        '[startup] 迁移-旧键扫描 +${keyMigrationWatch.elapsedMilliseconds}ms',
+      );
     } catch (error, stack) {
       debugPrint('[时音][migration] 旧键迁移异常（已跳过）: $error\n$stack');
     }
@@ -122,6 +146,7 @@ class LegacyMigration {
     } catch (error, stack) {
       debugPrint('[时音][migration] 播放缓存目录迁移异常（已跳过）: $error\n$stack');
     }
+    debugPrint('[startup] 迁移总计 +${migrationWatch.elapsedMilliseconds}ms');
   }
 
   // ===== SharedPreferences 键 =====

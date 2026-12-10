@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Modify this file to customize your launch splash screen -->
+<!-- 冷启动系统启动图：品牌底色 + 居中 logo。
+     与 lib/main.dart 的 _StartupSplashApp 保持同款；Flutter 首帧接管窗口前，
+     用户看到的是这块启动图而不是一块纯白。 -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:drawable="@android:color/white" />
-
-    <!-- You can insert your own image assets here -->
-    <!-- <item>
-        <bitmap
-            android:gravity="center"
-            android:src="@mipmap/launch_image" />
-    </item> -->
+    <item android:drawable="@color/launch_background_color" />
+    <item
+        android:drawable="@drawable/ic_launch_logo"
+        android:gravity="center"
+        android:height="176dp"
+        android:width="176dp" />
 </layer-list>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 启动图底色：浅色系统与 App 浅色主题的 scaffold 背景一致。
+         夜间值见 values-night/colors.xml（与深色 scaffold #06070A 一致）。 -->
+    <color name="launch_background_color">#FFFFFFFF</color>
+</resources>

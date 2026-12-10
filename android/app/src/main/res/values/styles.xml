@@ -13,6 +13,8 @@
 
          This Theme is only used starting with V2 of Flutter's Android embedding. -->
     <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
-        <item name="android:windowBackground">?android:colorBackground</item>
+        <!-- 与启动图/Flutter 启动屏同色：Flutter 首帧接管窗口前不再闪出一块
+             与主题无关的纯白或纯黑。 -->
+        <item name="android:windowBackground">@color/launch_background_color</item>
     </style>
 </resources>
