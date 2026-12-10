@@ -94,6 +94,11 @@ class ThemeController extends ChangeNotifier {
   static const _homeIdentifyIconKey = 'theme.home_identify_icon';
   static const _startupPageKey = 'theme.startup_page';
 
+  /// 「我的」页云盘入口位置（issue #45 那次布局改动的可选项）：
+  /// false = 页面底部独立折叠分组（默认，改动前的原形态）；
+  /// true = 并入顶部快捷网格（本地 / 已下载 / 云盘一排）。
+  static const _libraryCloudInQuickGridKey = 'theme.library_cloud_in_quick_grid';
+
   /// 用户**显式**选择的车机模式（设置页开关写入；键不存在 = 用户从未选择）。
   static const _carModeEnabledKey = 'theme.car_mode_enabled';
 
@@ -162,6 +167,13 @@ class ThemeController extends ChangeNotifier {
   /// 启动打开页面：默认推荐，保持升级前行为（issue #45）。
   StartupPage _startupPage = StartupPage.recommended;
 
+  /// 「我的」页云盘入口是否并入顶部快捷网格。
+  ///
+  /// 默认 false：云盘留在页面底部的「我的云盘」折叠分组里——这是 issue #45
+  /// 把入口前移到快捷网格之前的位置，多数用户更习惯；喜欢快捷网格的可以在
+  /// 设置-外观与个性化-字体与布局里打开。
+  bool _libraryCloudInQuickGrid = false;
+
   /// 用户显式选择的车机模式；null 表示从未手动选择过（走自动判定）。
   bool? _carModeExplicit;
 
@@ -214,6 +226,9 @@ class ThemeController extends ChangeNotifier {
   HomeIdentifyIconStyle get homeIdentifyIconStyle => _homeIdentifyIconStyle;
 
   StartupPage get startupPage => _startupPage;
+
+  /// 「我的」页云盘入口位置：true = 顶部快捷网格，false = 底部折叠分组。
+  bool get libraryCloudInQuickGrid => _libraryCloudInQuickGrid;
 
   /// 车机模式开关（仅移动形态生效：桌面恒 false）。
   ///
@@ -409,6 +424,14 @@ class ThemeController extends ChangeNotifier {
       // 同上：坏类型只丢这一项，默认打开推荐。
       _startupPage = StartupPage.recommended;
     }
+    // 云盘入口位置（issue #45 的布局改动做成可选项）：缺省、手改坏类型都回到
+    // 底部折叠分组的原形态，老用户升级后视觉不变。
+    try {
+      _libraryCloudInQuickGrid =
+          prefs.getBool(_libraryCloudInQuickGridKey) ?? false;
+    } catch (_) {
+      _libraryCloudInQuickGrid = false;
+    }
     // 车机模式：显式选择优先，其次自动判定。
     //
     // 老键 `theme.car_mode_enabled` 存在 = 用户手动开关过，语义不变；
@@ -547,6 +570,22 @@ class ThemeController extends ChangeNotifier {
       await prefs.setString(_startupPageKey, page.storageValue);
     } catch (_) {
       // 写盘失败不阻断本次会话生效。
+    }
+    notifyListeners();
+  }
+
+  /// 设置「我的」页云盘入口是否并入顶部快捷网格（issue #45 布局改动改为
+  /// 可选项）；同值幂等。
+  ///
+  /// 立即生效，不需要重启：通知后 MaterialApp 重建，「我的」页按新位置渲染。
+  Future<void> setLibraryCloudInQuickGrid(bool enabled) async {
+    if (_libraryCloudInQuickGrid == enabled) return;
+    _libraryCloudInQuickGrid = enabled;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_libraryCloudInQuickGridKey, enabled);
+    } catch (_) {
+      // 写盘失败不阻断本次会话生效（重启后回到默认位置）。
     }
     notifyListeners();
   }

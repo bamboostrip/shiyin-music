@@ -9,12 +9,12 @@ import 'package:flutter/foundation.dart'
         visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../controllers/auth_controller.dart';
 import '../../controllers/download_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../models/music_models.dart';
+import '../../services/folder_launcher.dart';
 import '../../services/music_api.dart';
 import '../form_factor.dart';
 import '../widgets/app_song_row.dart';
@@ -407,6 +407,7 @@ class _DownloadedList extends StatelessWidget {
             icon: Icons.folder_open_rounded,
             title: '打开文件夹',
             onTap: () => _openContainingFolder(
+              context,
               filePath,
               downloads: downloads,
               song: song,
@@ -533,6 +534,7 @@ class _DownloadedSongRow extends StatelessWidget {
                 onTap: () {
                   Navigator.pop(ctx);
                   _openContainingFolder(
+                    context,
                     filePath,
                     downloads: downloads,
                     song: song,
@@ -571,9 +573,15 @@ class _DownloadedSongRow extends StatelessWidget {
 /// - Windows 用 `explorer /select,` 打开目录并选中歌曲文件（与浏览器
 ///   "在文件夹中显示"一致的现代口径），macOS 用 `open -R` 在 Finder
 ///   中定位；
+/// - Android 没有"打开文件夹"的通用 Intent，且 `file://` 从 Android 7 起
+///   会被 StrictMode 的 FileUriExposed 拦在系统解析接收方之前（既拉不起
+///   应用，也不会弹选择器）——所以改由原生把路径翻译成系统文档浏览器的
+///   目录 VIEW，见 [FolderLauncher]；交给系统之后不再打扰用户，交不出去
+///   （应用专属目录 / 车机没有文件管理器）时弹窗说明原因并给出复制路径；
 /// - 任何一步失败（精简发行版没有 xdg-open、explorer 拉起失败等）都以
 ///   全局 Toast 反馈，不产生未捕获异步异常。
 Future<void> _openContainingFolder(
+  BuildContext context,
   String filePath, {
   required DownloadController downloads,
   required Song song,
@@ -621,16 +629,24 @@ Future<void> _openContainingFolder(
     } else if (platform == TargetPlatform.linux) {
       await Process.run('xdg-open', [dir]);
     } else if (platform == TargetPlatform.android) {
-      // Android 无法直接打开文件管理器到指定目录，尝试用 file:// URI
-      // （路径含空格/中文必须编码，直接拼接会让 URI 解析截断）。
-      final uri = Uri.file(dir);
-      if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-        // 回退：尝试 content URI 方式
-        final contentUri = Uri.parse(
-          'content://com.android.externalstorage.documents/document/primary:${dir.replaceFirst('/storage/emulated/0/', '')}',
-        );
-        await launchUrl(contentUri, mode: LaunchMode.externalApplication);
+      // Android：交给原生映射成系统文档浏览器的目录 VIEW（原因见
+      // FolderLauncher 类注释；旧实现走 Uri.file + url_launcher，在
+      // Android 7+ 每次都被 FileUriExposedException 打断）。
+      final outcome = await FolderLauncher.openDirectory(dir);
+      if (outcome == FolderOpenOutcome.opened ||
+          outcome == FolderOpenOutcome.picker) {
+        // 系统界面已经顶上来了，不再叠一层提示。
+        return;
       }
+      if (!context.mounted) {
+        // 兜底过程中页面被销毁（切走/被保活栈淘汰）：退化为全局 Toast +
+        // 复制路径，至少不让这次点击变成哑巴操作。
+        await Clipboard.setData(ClipboardData(text: dir));
+        Toast.error('无法打开文件管理器，路径已复制到剪贴板');
+        return;
+      }
+      await _showOpenFolderFallback(context, dir, outcome);
+      return;
     } else {
       // iOS 无文件管理器直达能力：明确反馈而非静默无响应。
       Toast.error('当前平台暂不支持打开所在目录');
@@ -639,6 +655,53 @@ Future<void> _openContainingFolder(
     debugPrint('[已下载] 打开所在目录失败: $e');
     Toast.error('打开目录失败，请手动前往：$dir');
   }
+}
+
+/// Android 交不出目录时的收尾：说清原因 + 给一条能走的路。
+///
+/// 三种情况都不是故障：
+/// - 应用专属目录（未自定义下载位置时的默认落点）在 Android 11+ 对包括
+///   系统文档浏览器在内的其他应用完全不可见，只能提示改选公共文件夹；
+/// - 路径不在共享存储（外接卷/厂商自定义挂载点），无法映射成文档 URI；
+/// - 车机/裁剪 ROM 常常根本没有文件管理器。
+///
+/// 一律提供「复制路径」，避免用户点了个寂寞（旧实现只有一句"打开失败"，
+/// 路径还散落在文案里没法带走）。
+Future<void> _showOpenFolderFallback(
+  BuildContext context,
+  String dir,
+  FolderOpenOutcome outcome,
+) async {
+  final (title, reason) = switch (outcome) {
+    FolderOpenOutcome.appPrivate => (
+        '该目录其他应用无法浏览',
+        '当前下载位置在应用专属空间（Android/data/…），Android 不允许其他应用'
+            '访问。\n\n'
+            '想用文件管理器直接看到歌曲，可在「设置 → 存储与下载 → 下载位置」'
+            '改选「下载」「音乐」这类公共文件夹（系统提示不支持时，说明该版本'
+            '禁止按路径写公共目录）。',
+      ),
+    FolderOpenOutcome.unsupported => (
+        '无法定位该目录',
+        '该目录不在系统共享存储里（外接存储或厂商自定义挂载点），系统文件'
+            '管理器无法按标准路径打开。',
+      ),
+    _ => (
+        '没有可用的文件管理器',
+        '这台设备上没有能显示该目录的应用（部分车机系统没有文件管理器）。',
+      ),
+  };
+  final confirmed = await showAppConfirmDialog(
+    context,
+    title: title,
+    message: '$reason\n\n路径：$dir',
+    confirmText: '复制路径',
+    cancelText: '知道了',
+    barrierDismissible: true,
+  );
+  if (!confirmed) return;
+  await Clipboard.setData(ClipboardData(text: dir));
+  Toast.show('路径已复制到剪贴板', type: ToastType.success);
 }
 
 /// 构造 PowerShell 侧「原样传递 explorer /select,"路径"」的命令片段。

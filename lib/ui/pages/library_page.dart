@@ -142,6 +142,19 @@ class LibraryPageState extends State<LibraryPage> {
     );
   }
 
+  /// 打开云盘页（快捷网格卡片与底部折叠分组共用）。
+  void _openCloudDrive() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => CloudDrivePage(
+          api: widget.api,
+          auth: widget.auth,
+          player: widget.player,
+        ),
+      ),
+    );
+  }
+
   bool _isLandscape(BuildContext ctx) {
     final size = MediaQuery.sizeOf(ctx);
     return size.width > size.height;
@@ -491,17 +504,12 @@ class LibraryPageState extends State<LibraryPage> {
                             ),
                           ),
                         ),
-                        // 云盘与本地/下载同为「我拥有的音乐资产」高频入口，
-                        // 从页面底部折叠分组前移到快捷网格（issue #45）。
-                        onOpenCloud: () => Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => CloudDrivePage(
-                              api: widget.api,
-                              auth: widget.auth,
-                              player: widget.player,
-                            ),
-                          ),
-                        ),
+                        // 云盘入口位置（设置-外观与个性化-字体与布局可切）：
+                        // 默认留在页面底部的「我的云盘」折叠分组（issue #45
+                        // 之前的原形态）；打开开关后才前移到这一排快捷网格。
+                        onOpenCloud: widget.theme.libraryCloudInQuickGrid
+                            ? _openCloudDrive
+                            : null,
                       ),
                     ),
                   ),
@@ -605,6 +613,27 @@ class LibraryPageState extends State<LibraryPage> {
                                   playlists: sortedAlbums,
                                   onOpen: _openPlaylist,
                                 ),
+                        ),
+                      ),
+                    ),
+                  ],
+
+                  // 7. 折叠分组 4：我的云盘。
+                  // 默认位置（issue #45 把它前移到快捷网格，这里做成可选：
+                  // 关掉开关就回到改动前的底部折叠分组）。
+                  if (!widget.theme.libraryCloudInQuickGrid) ...[
+                    const SliverToBoxAdapter(child: SizedBox(height: 16)),
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        child: _CollapsibleSection(
+                          title: '我的云盘',
+                          isExpanded: _sections.cloudExpanded,
+                          onToggle: () => _sections
+                              .setCloudExpanded(!_sections.cloudExpanded),
+                          child: _CloudDriveSectionItem(
+                            onTap: _openCloudDrive,
+                          ),
                         ),
                       ),
                     ),
@@ -839,7 +868,9 @@ class _LibraryQuickGrid extends StatelessWidget {
   final VoidCallback onOpenRecent;
   final VoidCallback onOpenLocal;
   final VoidCallback onOpenDownloads;
-  final VoidCallback onOpenCloud;
+
+  /// null = 云盘入口不在快捷网格（默认，留在页面底部的折叠分组里）。
+  final VoidCallback? onOpenCloud;
 
   @override
   Widget build(BuildContext context) {
@@ -869,16 +900,19 @@ class _LibraryQuickGrid extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 12),
-        // 本地 / 下载 / 云盘一排（issue #45）：三者都是「我拥有的音乐」，
-        // 云盘不再藏在页面最底部的折叠分组里。三列在手机宽度下用 compact
-        // 竖排卡片（横排 44px 图标 + 文字每格只剩约 30px，必溢出）。
+        // 本地 / 下载（/ 云盘）一排。
+        //
+        // 云盘入口在这里时才是三列：手机宽度下横排 44px 图标 + 文字每格只剩
+        // 约 30px，必溢出，所以三列改用 compact 竖排卡片（issue #45 口径）；
+        // 云盘不在快捷区（默认）时回到改动前的两列横排卡片，间距也从 10 还原
+        // 成 12——「默认还是原来的样子」不只是位置，还有这张卡片的形态。
         Row(
           children: [
             Expanded(
               child: AnimatedBuilder(
                 animation: localMusic,
                 builder: (context, _) => _QuickHubTile(
-                  compact: true,
+                  compact: onOpenCloud != null,
                   icon: Icons.computer_rounded,
                   title: '本地',
                   subtitle: '${localMusic.songs.length} 首',
@@ -887,12 +921,12 @@ class _LibraryQuickGrid extends StatelessWidget {
                 ),
               ),
             ),
-            const SizedBox(width: 10),
+            SizedBox(width: onOpenCloud != null ? 10 : 12),
             Expanded(
               child: AnimatedBuilder(
                 animation: downloads,
                 builder: (context, _) => _QuickHubTile(
-                  compact: true,
+                  compact: onOpenCloud != null,
                   icon: Icons.download_done_rounded,
                   title: '已下载',
                   subtitle: '${downloads.downloadedSongs.length} 首',
@@ -901,17 +935,19 @@ class _LibraryQuickGrid extends StatelessWidget {
                 ),
               ),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _QuickHubTile(
-                compact: true,
-                icon: Icons.cloud_rounded,
-                title: '云盘',
-                subtitle: '云端音乐',
-                gradientColors: const [Color(0xFF68B0FB), Color(0xFF3378FF)],
-                onTap: onOpenCloud,
+            if (onOpenCloud != null) ...[
+              const SizedBox(width: 10),
+              Expanded(
+                child: _QuickHubTile(
+                  compact: true,
+                  icon: Icons.cloud_rounded,
+                  title: '云盘',
+                  subtitle: '云端音乐',
+                  gradientColors: const [Color(0xFF68B0FB), Color(0xFF3378FF)],
+                  onTap: onOpenCloud,
+                ),
               ),
-            ),
+            ],
           ],
         ),
       ],
@@ -1305,6 +1341,99 @@ class _SortOptionTile extends StatelessWidget {
                 color: colorScheme.primary,
               ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+// --- 5. 云盘独立列表项组件 (Cloud Drive Section Item) ---
+
+/// 「我的云盘」折叠分组里的入口卡片（云盘入口的默认位置）。
+///
+/// issue #45 曾把这个入口前移到顶部快捷网格；现在改为设置项
+/// （`ThemeController.libraryCloudInQuickGrid`），默认仍回到这里。
+class _CloudDriveSectionItem extends StatelessWidget {
+  const _CloudDriveSectionItem({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+
+    return LiquidGlassCard(
+      borderRadius: AppRadius.lg,
+      padding: EdgeInsets.zero,
+      enableTouchFlex: false,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          mouseCursor: SystemMouseCursors.click,
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [Color(0xFF68B0FB), Color(0xFF3378FF)],
+                    ),
+                    borderRadius: BorderRadius.circular(12),
+                    boxShadow: [
+                      BoxShadow(
+                        color: const Color(0xFF3378FF)
+                            .withValues(alpha: isDark ? .40 : .30),
+                        blurRadius: 8,
+                        offset: const Offset(0, 3),
+                      ),
+                    ],
+                  ),
+                  child: const Icon(
+                    Icons.cloud_rounded,
+                    color: Colors.white,
+                    size: 22,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '云盘音乐',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 15,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '随时随地，同步云端音乐资产',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 20,
+                  color: colorScheme.outline,
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

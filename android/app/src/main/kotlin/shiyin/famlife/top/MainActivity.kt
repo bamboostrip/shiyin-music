@@ -1162,6 +1162,32 @@ class MainActivity : AudioServiceActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        // 「在文件管理器中显示下载目录」：Android 没有通用的"打开文件夹"
+        // 能力，`file://` 从 Android 7 起还会被 StrictMode 拦在解析接收方
+        // 之前（既拉不起应用也不弹选择器）。路径 → 系统文档 URI 的映射与
+        // 两级兜底全在 [FolderLauncher]，Dart 侧只看结果码提示。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "shiyin_music/folder")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "openDirectory" -> {
+                        val path = call.argument<String>("path")
+                        val outcome = if (path.isNullOrBlank()) {
+                            FolderLauncher.RESULT_UNSUPPORTED
+                        } else {
+                            // 兜底：任何意外都不能让一次"打开目录"变成
+                            // 未捕获异常（Dart 侧会误报成"打开失败"）。
+                            runCatching { FolderLauncher.openDirectory(this, path) }
+                                .getOrElse {
+                                    Log.w("FolderLauncher", "openDirectory 异常: $path", it)
+                                    FolderLauncher.RESULT_UNAVAILABLE
+                                }
+                        }
+                        result.success(outcome)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     /**

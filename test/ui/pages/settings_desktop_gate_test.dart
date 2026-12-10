@@ -617,6 +617,13 @@ class _FakeTheme extends ChangeNotifier implements ThemeController {
   @override
   StartupPage startupPage = StartupPage.recommended;
 
+  // 「云盘入口并入快捷区」开关读取该 getter（默认关闭 = 底部折叠分组）。
+  @override
+  bool get libraryCloudInQuickGrid => false;
+
+  @override
+  Future<void> setLibraryCloudInQuickGrid(bool enabled) async {}
+
   @override
   Color get seedColor => const Color(0xFF5B6CF9);
 
