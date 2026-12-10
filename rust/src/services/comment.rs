@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::kugou::{
     config,
     request::{KgRequest, SignatureType},
     session::KgSession,
-    transport,
+    signer, transport,
 };
 
 const CODE_SONG: &str = config::COMMENT_SONG_CODE;
@@ -50,6 +50,121 @@ pub async fn music_comments(
         "code" => CODE_SONG,
     });
     send_comment_list(client, session, "/mcomment/v1/cmtlist", params).await
+}
+
+/// 发送歌曲评论（issue #47）。
+///
+/// 走酷狗官方 Android 身份的 `commentsv3/add`：key 不是常规 signature，而是
+/// `md5(appid + OfficialSalt + clientver + clienttime + mid + body)`
+/// （KuGouMusicApi 的 `signParamsKey`），其余表单参数与评论列表同一套。
+/// 返回上游原始信封，status/error_code 由 Dart 侧判定。
+pub async fn music_comment_send(
+    client: &reqwest::Client,
+    session: &KgSession,
+    content: &str,
+    special_id: &str,
+    name: &str,
+    mixsongid: &str,
+) -> AppResult<Value> {
+    if !session.is_logged_in() {
+        return Err(AppError::Unauthorized("登录后才能发表评论".into()));
+    }
+    let content = content.trim();
+    if content.is_empty() {
+        return Err(AppError::Validation("评论内容不能为空".into()));
+    }
+    if content.chars().count() > 200 {
+        return Err(AppError::Validation("评论最多 200 字".into()));
+    }
+
+    let (special_id, name) =
+        resolve_comment_target(client, session, special_id, name, mixsongid).await?;
+
+    let client_time = chrono::Utc::now().timestamp();
+    let body = json!({
+        "data": {
+            "content": content,
+            "album_audio_id": mixsongid,
+            "images": Vec::<String>::new(),
+        }
+    })
+    .to_string();
+    // 与 transport 注入的 mid 同源：都按 dfid 现算（header 与参数一致）。
+    let mid = KgSession::derive_device_identity(&session.dfid).0;
+    let key = signer::calc_official_data_key(&format!("{client_time}{mid}{body}"));
+
+    let params = params! {
+        "r" => "commentsv3/add",
+        "code" => CODE_SONG,
+        "childrenid" => special_id,
+        "childrenname" => name,
+        "kugouid" => session.userid.as_str(),
+        "ver" => "6",
+        "clienttoken" => session.token.as_str(),
+        "appid" => config::OFFICIAL_APP_ID,
+        "clientver" => config::OFFICIAL_CLIENT_VER,
+        "clienttime" => client_time.to_string(),
+        "key" => key,
+    };
+
+    // 不签名（评论端点用 key 而非 signature），默认参数仍由 transport 注入。
+    let mut req = KgRequest::get("/index.php")
+        .method(reqwest::Method::POST)
+        .router("m.comment.service.kugou.com")
+        .not_signature()
+        .raw_body(body);
+    for (k, v) in params {
+        req = req.param(k, v);
+    }
+    transport::send(client, session, &req).await
+}
+
+/// 评论资源定位：`childrenid` 缺失时按 mixsongid 拉 1 条评论反查
+/// （与 KuGouMusicApi `comment_music_send` 的兜底一致）。
+async fn resolve_comment_target(
+    client: &reqwest::Client,
+    session: &KgSession,
+    special_id: &str,
+    name: &str,
+    mixsongid: &str,
+) -> AppResult<(String, String)> {
+    let name = name.trim();
+    if !special_id.trim().is_empty() {
+        return Ok((special_id.trim().to_string(), name.to_string()));
+    }
+    if mixsongid.trim().is_empty() {
+        return Err(AppError::Validation("缺少评论资源 id".into()));
+    }
+    let resp = music_comments(client, session, mixsongid.trim(), 1, 1, 0, 0).await?;
+    let first_item = || {
+        resp.get("list")
+            .and_then(Value::as_array)
+            .and_then(|items| items.first())
+    };
+    let id = scalar_string(resp.get("childrenid"))
+        .or_else(|| first_item().and_then(|item| scalar_string(item.get("special_child_id"))))
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| AppError::Upstream("无法解析评论资源 id".into()))?;
+    let resolved_name = if name.is_empty() {
+        first_item()
+            .and_then(|item| {
+                scalar_string(item.get("special_child_name"))
+                    .or_else(|| scalar_string(item.get("song_show_text")))
+            })
+            .unwrap_or_default()
+    } else {
+        name.to_string()
+    };
+    Ok((id, resolved_name))
+}
+
+/// `childrenid` 有时是字符串、有时是数字，统一转字符串。
+fn scalar_string(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
 }
 
 #[allow(dead_code)]

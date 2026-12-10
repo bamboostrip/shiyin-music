@@ -113,4 +113,52 @@ void main() {
       expect(fromInts.playCount, 42);
     });
   });
+
+  group('收藏专辑识别（issue #47）', () {
+    test('带 musiclib_id 的条目即收藏专辑，type=1 也不误判为歌单', () {
+      // 酷狗专辑收藏条目可能和收藏歌单一样带 type=1；musiclib_id 才是权威标记。
+      final album = PlaylistSummary.fromUser({
+        'name': '叶惠美',
+        'musiclib_id': '2997052',
+        'type': 1,
+        'source': 2,
+        'list_create_listid': '2997052',
+        'list_create_gid': '',
+        'listid': '998877',
+        'count': 10,
+      });
+
+      expect(album.isCollectedAlbum, isTrue);
+      expect(album.albumId, '2997052');
+      expect(album.isCreatedPlaylist, isFalse);
+      // 收藏专辑可取消收藏，但曲目不可编辑（专辑曲目由上游决定）。
+      expect(album.canDeleteOrUncollect, isTrue);
+      expect(album.canEditTracks, isFalse);
+    });
+
+    test('普通收藏歌单（带 gid、无 musiclib_id）仍是歌单', () {
+      final playlist = PlaylistSummary.fromUser({
+        'name': '我收藏的歌单',
+        'type': 1,
+        'list_create_gid': 'collection_3_1_8_0',
+        'listid': '8',
+      });
+
+      expect(playlist.isCollectedAlbum, isFalse);
+      expect(playlist.albumId, isNull);
+    });
+
+    test('自建歌单（type=0、无 gid）不被当成专辑', () {
+      final created = PlaylistSummary.fromUser({
+        'name': '新建歌单',
+        'type': 0,
+        'source': 1,
+        'listid': '12',
+        'list_create_listid': '12',
+      });
+
+      expect(created.isCollectedAlbum, isFalse);
+      expect(created.isCreatedPlaylist, isTrue);
+    });
+  });
 }

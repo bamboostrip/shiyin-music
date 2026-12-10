@@ -31,6 +31,44 @@ mixin _MusicApiSong on _MusicApiBase {
     return response;
   }
 
+  /// 发表歌曲评论（issue #47）。
+  ///
+  /// [childrenid] 取自评论列表响应的 `childrenid`（缺省时由 Rust 侧按
+  /// mixsongid 反查）；上游用 status/error_code 表达成功与否，这里统一转成
+  /// [ApiException]，调用方只管 Toast。
+  Future<void> sendMusicComment({
+    required String mixsongid,
+    required String content,
+    String? childrenid,
+    String? songName,
+  }) async {
+    final json = asMap(
+      await _client.post(
+        '/comment/music/send',
+        body: {
+          'mixsongid': mixsongid,
+          'content': content,
+          if (childrenid != null && childrenid.isNotEmpty)
+            'childrenid': childrenid,
+          if (songName != null && songName.isNotEmpty) 'name': songName,
+        },
+      ),
+    );
+    final status = asInt(json['status']);
+    final errorCode = asInt(json['error_code']) ?? asInt(json['err_code']);
+    final ok =
+        (status == null || status == 1 || status == 200) &&
+        (errorCode == null || errorCode == 0);
+    if (!ok) {
+      // 上游同一响应里 `msg` 可能是「发送成功」这类泛化文案，具体原因在
+      // `message`（如「歌曲不存在」），优先展示后者。
+      throw ApiException(
+        asString(json['message']) ?? asString(json['msg']) ?? '评论发送失败',
+        statusCode: errorCode,
+      );
+    }
+  }
+
   /// 获取歌曲高潮片段时间信息，无高潮时返回 null。
   Future<SongClimax?> songClimax(String hash) async {
     final raw = await _client.get('/song/climax', {'hash': hash});

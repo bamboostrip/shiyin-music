@@ -582,6 +582,7 @@ class _DesktopShellState extends State<DesktopShell> {
                                   CommentPage(
                                     api: widget.api,
                                     mixsongid: mixsongid,
+                                    auth: widget.auth,
                                   ),
                                 ),
                                 // 底栏歌名点进「详情」tab，评论按钮点进「评论」tab。

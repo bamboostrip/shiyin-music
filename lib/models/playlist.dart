@@ -51,11 +51,16 @@ class PlaylistSummary {
   /// 酷狗系统「默认收藏」歌单（is_def=1），不可删除，一般不展示。
   bool get isSystemDefaultCollect => isDefault == 1 || title.trim() == '默认收藏';
 
-  /// 收藏专辑：用户歌单列表里没有 `list_create_gid` 的专辑条目。
+  /// 收藏专辑：`musiclib_id`（专辑 id）是权威标记；没有它时再按字段组合兜底。
   /// 注意：自建歌单也可能没有 `list_create_gid`，不能单靠 sourceGlobalId 为空判断。
   bool get isCollectedAlbum {
     if (isLikedPlaylist) {
       return false;
+    }
+    // `musiclib_id` 是专辑 id：带它就一定是收藏专辑。
+    // 酷狗专辑收藏条目的 `type` 可能与收藏歌单同值（1），只看 type 会误判成歌单。
+    if (musiclibId != null && musiclibId!.isNotEmpty) {
+      return true;
     }
     // `/user/playlist` 条目：type 0=自建/默认歌单，1=收藏歌单，都不是专辑
     if (type == 0 || type == 1) {
@@ -64,10 +69,6 @@ class PlaylistSummary {
     if (isDefault == 0 || isDefault == 1 || isDefault == 2) {
       return false;
     }
-    if (musiclibId != null && musiclibId!.isNotEmpty) {
-      return sourceGlobalId == null || sourceGlobalId!.isEmpty;
-    }
-    // 兼容旧缓存：无 type、无 sourceGlobalId，且带 album 侧 id
     if (sourceGlobalId != null && sourceGlobalId!.isNotEmpty) {
       return false;
     }
@@ -526,6 +527,7 @@ class ArtistAlbum {
     required this.name,
     this.coverUrl,
     this.authorName,
+    this.authorId,
     this.publishDate,
     this.intro,
     this.language,
@@ -535,6 +537,9 @@ class ArtistAlbum {
   final String name;
   final String? coverUrl;
   final String? authorName;
+
+  /// 专辑歌手 id：收藏专辑时作为 `list_create_userid` 上报（issue #47）。
+  final String? authorId;
   final String? publishDate;
   final String? intro;
 
@@ -542,6 +547,8 @@ class ArtistAlbum {
   final String? language;
 
   factory ArtistAlbum.fromJson(Map<String, dynamic> json) {
+    final authors = asList(json['authors']).whereType<Map<String, dynamic>>();
+    final firstAuthor = authors.isEmpty ? null : authors.first;
     return ArtistAlbum(
       id: asString(json['album_id']) ?? asString(json['id']) ?? '',
       name: asString(json['album_name']) ?? asString(json['name']) ?? '未知专辑',
@@ -551,6 +558,10 @@ class ArtistAlbum {
         asString(json['sizable_cover']) ?? asString(json['cover']),
       ),
       authorName: asString(json['author_name']),
+      authorId:
+          asString(firstAuthor?['author_id']) ??
+          asString(json['author_id']) ??
+          asString(json['singerid']),
       publishDate: asString(json['publish_date']),
       intro: asString(json['intro']),
       language: asString(json['language']),

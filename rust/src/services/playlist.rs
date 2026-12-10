@@ -40,6 +40,51 @@ pub async fn collect_playlist(
     transport::send(client, session, &req).await
 }
 
+/// 收藏专辑（issue #47）。
+///
+/// 与收藏歌单同一端点 `/cloudlist.service/v5/add_list`，靠字段区分：
+/// `type=1`（收藏）、`source=2`（专辑）、`list_create_listid=<album_id>`、
+/// `list_create_gid` 留空。
+///
+/// `singer_id` 是**专辑歌手 id**，不是登录用户 id —— 官方与第三方实现
+/// （EchoMusic `favoriteAlbum`）都把它作为 `list_create_userid` 上报；
+/// 传成当前用户会被上游拒掉（error_code=30252）。取不到时不带该字段。
+pub async fn collect_album(
+    client: &reqwest::Client,
+    session: &KgSession,
+    name: &str,
+    album_id: &str,
+    singer_id: &str,
+) -> AppResult<Value> {
+    require_login(session)?;
+    let album_id = album_id.trim();
+    if album_id.is_empty() {
+        return Err(AppError::Validation("专辑 id 不能为空".into()));
+    }
+    let client_time = chrono::Utc::now().timestamp();
+    let mut body = json!({
+        "userid": session.userid, "token": session.token, "total_ver": 0,
+        "name": name, "type": 1, "source": 2, "is_pri": 0,
+        "list_create_listid": album_id,
+        "list_create_gid": "", "from_shupinmv": 0
+    });
+    if let Some(obj) = body.as_object_mut() {
+        let singer_id = singer_id.trim();
+        if !singer_id.is_empty() {
+            obj.insert("list_create_userid".into(), json!(singer_id));
+        }
+    }
+    let req = KgRequest::get("/cloudlist.service/v5/add_list")
+        .method(reqwest::Method::POST)
+        .param("last_time", client_time.to_string())
+        .param("last_area", "gztx")
+        .param("userid", &session.userid)
+        .param("token", &session.token)
+        .json_body(body)
+        .signature_type(SignatureType::Default);
+    transport::send(client, session, &req).await
+}
+
 pub async fn create_playlist(
     client: &reqwest::Client,
     session: &KgSession,

@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../config/app_config.dart';
 import '../core/api_client.dart';
 import '../models/music_models.dart';
+import '../services/app_log_service.dart';
 import '../services/cache_service.dart';
 import '../services/music_api.dart';
 import '../services/network_monitor.dart';
@@ -367,13 +368,33 @@ class AuthController extends ChangeNotifier {
   }
 
   PlaylistSummary? findUserPlaylist(PlaylistSummary playlist) {
+    // 专辑：库内条目的 id 是 listid，页面上是 album id，按 albumId 对齐。
+    final albumId = playlist.albumId;
     for (final item in playlists) {
+      if (albumId != null &&
+          albumId.isNotEmpty &&
+          item.isCollectedAlbum &&
+          item.albumId == albumId) {
+        return item;
+      }
       if (item.id == playlist.id ||
           (playlist.listId != null && item.listId == playlist.listId) ||
           (item.sourceGlobalId != null && item.sourceGlobalId == playlist.id) ||
           (playlist.sourceGlobalId != null &&
               item.sourceGlobalId == playlist.sourceGlobalId)) {
         return item;
+      }
+    }
+    return null;
+  }
+
+  /// 收藏夹里按专辑 id 找条目（专辑页「已收藏/取消收藏」与收藏后校验共用）。
+  PlaylistSummary? findCollectedAlbum(String albumId) {
+    final id = albumId.trim();
+    if (id.isEmpty) return null;
+    for (final playlist in playlists) {
+      if (playlist.isCollectedAlbum && playlist.albumId == id) {
+        return playlist;
       }
     }
     return null;
@@ -418,6 +439,62 @@ class AuthController extends ChangeNotifier {
       playlists = await _loadUserPlaylistsWithCache();
     });
   }
+
+  /// 收藏专辑（issue #47）。上游 add_list 可能返回空负载，因此以
+  /// 「重新拉取后库里能查到这张专辑」为成功判据。
+  Future<void> collectAlbum({
+    required String name,
+    required String albumId,
+    String? singerId,
+  }) async {
+    await _run(() async {
+      final resp = await _api.collectAlbum(
+        name: name,
+        albumId: albumId,
+        singerId: singerId,
+      );
+      final status = resp['status'];
+      final errorCode = resp['error_code'];
+      final msg = resp['msg'] ?? resp['message'];
+      AppLogService.instance.log(
+        '[album] /album/sub 响应: status=$status error_code=$errorCode '
+        'msg=$msg singerId=$singerId data=${_briefJson(resp['data'])}',
+      );
+      playlists = await _loadUserPlaylistsWithCache();
+      if (findCollectedAlbum(albumId) == null) {
+        _logAlbumCollectFailure(albumId);
+        throw ApiException(
+          '收藏专辑失败（status=$status, error_code=$errorCode, msg=$msg）',
+        );
+      }
+    });
+  }
+
+  String _briefJson(Object? value) {
+    final text = jsonEncode(value);
+    return text.length <= 300 ? text : '${text.substring(0, 300)}…';
+  }
+
+  /// 收藏没生效时把库内最接近的条目落盘（不再额外打上游接口）：
+  /// 用来区分「请求被拒」与「条目字段没被识别成专辑」。
+  void _logAlbumCollectFailure(String albumId) {
+    final candidates = playlists
+        .where((p) => p.sourceListId == albumId || p.musiclibId == albumId)
+        .map(
+          (p) =>
+              'name=${p.title} listid=${p.listId} type=${p.type} '
+              'source=${p.source} gid=${p.sourceGlobalId} '
+              'srcListId=${p.sourceListId} musiclib=${p.musiclibId}',
+        )
+        .join(' | ');
+    AppLogService.instance.log(
+      '[album] 收藏未生效: albumId=$albumId 库内=${playlists.length} '
+      '候选=${candidates.isEmpty ? '无' : candidates}',
+    );
+  }
+
+  /// 取消收藏专辑（issue #47）：与取消收藏歌单同一条上游路径，
+  /// 库内条目按 listid 删除（收藏专辑的 listid 由 `/user/playlist` 带回）。
 
   Future<void> deleteOrUncollectPlaylist(PlaylistSummary playlist) async {
     final target = findUserPlaylist(playlist) ?? playlist;

@@ -1454,8 +1454,46 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   }
 
   Future<void> _collectPlaylist() async {
-    if (_isAlbum) return;
+    if (_isAlbum) {
+      // 专辑收藏（issue #47）：上游 /playlist/add 的 source=2 分支。
+      final albumId = _currentPlaylist.albumId;
+      if (albumId == null || albumId.isEmpty) {
+        Toast.error('无法收藏：缺少专辑 id');
+        return;
+      }
+      var singerId = _resolveAlbumSingerId();
+      if (singerId == null) {
+        // 详情/曲目都还没回来时现拉一次：漏传歌手 id 会被上游 30252 拒。
+        try {
+          final detail = await widget.api.albumDetail(albumId);
+          singerId = detail?.authorId;
+        } catch (_) {
+          // 拉不到就不带该字段，交给上游判定。
+        }
+      }
+      await _runMutation(
+        () => widget.auth.collectAlbum(
+          name: _currentPlaylist.title,
+          albumId: albumId,
+          singerId: singerId,
+        ),
+      );
+      return;
+    }
     await _runMutation(() => widget.auth.collectPlaylist(_currentPlaylist));
+  }
+
+  /// 收藏专辑要上报「歌手 id」（上游会校验，传登录用户会 30252）：
+  /// 优先专辑详情的作者，其次当前曲目里的第一位歌手。
+  String? _resolveAlbumSingerId() {
+    final detailId = _albumDetail?.authorId;
+    if (detailId != null && detailId.isNotEmpty) return detailId;
+    for (final song in _songs) {
+      if (song.artists.isEmpty) continue;
+      final id = song.artists.first.id;
+      if (id.isNotEmpty) return id;
+    }
+    return null;
   }
 
   Future<void> _deleteOrUncollectPlaylist() async {
@@ -1713,11 +1751,14 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         ),
       ),
     );
-    if (!_isAlbum && !_isInLibrary) {
+    if (!_isInLibrary &&
+        (_isAlbum
+            ? (_currentPlaylist.albumId?.isNotEmpty ?? false)
+            : _currentPlaylist.id.isNotEmpty)) {
       options.add(
         _ActionOption(
           icon: Icons.bookmark_add_outlined,
-          title: '收藏歌单',
+          title: _isAlbum ? '收藏专辑' : '收藏歌单',
           onTap: _collectPlaylist,
         ),
       );
@@ -1998,7 +2039,6 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                                 info: _info ?? widget.playlist,
                                 isInLibrary: _isInLibrary,
                                 showCollect: !widget.readOnly &&
-                                    !_isAlbum &&
                                     !_isDailyRecommend,
                                 mutating: _isMutating,
                                 downloading: _isBatchDownloading,

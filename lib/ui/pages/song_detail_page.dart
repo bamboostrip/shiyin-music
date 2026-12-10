@@ -270,6 +270,8 @@ class _SongDetailPageState extends State<SongDetailPage>
                         CommentListView(
                           api: widget.api,
                           mixsongid: mixsongid,
+                          auth: widget.auth,
+                          songName: _song.title,
                           onCountChanged: (count) {
                             if (!mounted || count == _commentCount) return;
                             // 回写会话缓存：同一首歌在底栏/详情页之间共享，

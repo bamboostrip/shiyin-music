@@ -340,6 +340,26 @@ mixin _MusicApiPlaylist on _MusicApiBase {
     );
   }
 
+  /// 收藏专辑（issue #47）：与收藏歌单同一上游端点，靠
+  /// `type=1 & source=2 & list_create_listid=<album_id>` 走专辑分支；
+  /// `list_create_userid` 要传**歌手 id**（不是登录用户），否则上游 30252。
+  /// 返回上游原始信封，便于调用方按 status/error_code 判定并落诊断日志。
+  Future<Map<String, dynamic>> collectAlbum({
+    required String name,
+    required String albumId,
+    String? singerId,
+  }) async {
+    final raw = await _client.post(
+      '/album/sub',
+      query: {
+        'name': name,
+        'album_id': albumId,
+        'singer_id': ?singerId,
+      },
+    );
+    return asMap(raw);
+  }
+
   Future<void> deletePlaylist(String listId) async {
     await _client.post('/playlist/del', query: {'listid': listId});
   }
