@@ -1,11 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 冷启动系统启动图（API 21+ 资源分支，与 drawable/launch_background 一致）：
-     品牌底色 + 居中 logo，避免冷启动期间出现纯白空屏。 -->
+     只有品牌底色，不放 logo。 -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@color/launch_background_color" />
-    <item
-        android:drawable="@drawable/ic_launch_logo"
-        android:gravity="center"
-        android:height="176dp"
-        android:width="176dp" />
 </layer-list>

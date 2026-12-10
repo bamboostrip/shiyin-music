@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Android 12+ 系统 SplashScreen：底色与图标和 LaunchTheme/Flutter 启动屏
-         保持一致，避免系统默认用应用图标在纯色底上二次闪屏。 -->
+    <!-- Android 12+ 系统 SplashScreen：只保留品牌底色。
+         不再指定 windowSplashScreenAnimatedIcon —— 该槽位会被系统放大到固定
+         的图标安全区并按圆形遮罩裁切，手机竖屏上会明显失真；不指定时系统按
+         平台默认规则使用自适应应用图标，各比例设备都由系统自己缩放。
+         Flutter 首帧后窗口切到 NormalTheme（同色），不会闪白。 -->
     <style name="LaunchTheme" parent="@android:style/Theme.Light.NoTitleBar">
         <item name="android:windowBackground">@drawable/launch_background</item>
         <item name="android:windowSplashScreenBackground">@color/launch_background_color</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launch_logo</item>
-        <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
     </style>
 </resources>

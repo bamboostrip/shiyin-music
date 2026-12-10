@@ -1,12 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 冷启动系统启动图：品牌底色 + 居中 logo。
-     与 lib/main.dart 的 _StartupSplashApp 保持同款；Flutter 首帧接管窗口前，
-     用户看到的是这块启动图而不是一块纯白。 -->
+<!-- 冷启动系统启动图：只有品牌底色，不再放 logo。
+     固定尺寸（dp）的启动图案在不同比例的设备上大小不可控：车机大屏上比例
+     合适，手机竖屏上就显得又大又挤，还会被 Android 12+ 的圆形遮罩裁掉四角。
+     启动已经很短（prefs 清理后冷启动 1.3~1.6s），这块只用于衔接 Flutter
+     首帧，不再做视觉装饰。 -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@color/launch_background_color" />
-    <item
-        android:drawable="@drawable/ic_launch_logo"
-        android:gravity="center"
-        android:height="176dp"
-        android:width="176dp" />
 </layer-list>
