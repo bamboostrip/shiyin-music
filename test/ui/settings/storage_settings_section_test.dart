@@ -77,8 +77,6 @@ void main() {
 
     expect(find.text('同时保存 LRC 歌词'), findsOneWidget);
     expect(find.text('缓存管理'), findsOneWidget);
-    // 下载位置旁边有手动输入入口：用户不必在系统选择器里逐级点选。
-    expect(find.text('手动输入下载位置'), findsOneWidget);
 
     // 开关状态跟随 DownloadController，点击即写回。
     await tester.tap(find.text('同时保存 LRC 歌词'));
@@ -97,14 +95,15 @@ void main() {
     expect(downloads.saveLyrics, isFalse);
   });
 
-  // 不用 pumpAndSettle：输入框自动聚焦后光标闪烁是永不停止的动画。
-  testWidgets('点「手动输入下载位置」弹出手动输入弹窗', (tester) async {
+  // 只验证入口与弹窗本身，不点确定：那会触发真实的文件系统探测。
+  testWidgets('点「下载位置」弹出可输入路径、也可浏览的弹窗', (tester) async {
     await pumpSection(tester);
 
-    await tester.tap(find.text('手动输入下载位置'));
+    await tester.tap(find.text('下载位置'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(DownloadPathInputDialog), findsOneWidget);
+    expect(find.text('浏览...'), findsOneWidget);
 
     await tester.tap(find.text('取消'));
     await tester.pump();

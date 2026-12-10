@@ -136,29 +136,15 @@ class _DownloadLocationSettingsState extends State<DownloadLocationSettings> {
 
   Future<void> _chooseFolder() async {
     if (_picking) return;
-    setState(() => _picking = true);
-    try {
-      Toast.info('请选择下载文件夹...');
-      final directory = await _pickDirectoryNative(_effectivePath);
-      if (directory == null) return;
-      await _applyDirectory(directory);
-    } catch (e) {
-      debugPrint('[设置] 设置下载位置失败: $e');
-      Toast.error('设置下载位置失败：$e');
-    } finally {
-      if (mounted) setState(() => _picking = false);
-    }
-  }
-
-  /// 手动输入目录：给不想在系统选择器里逐级点选的用户一条捷径。
-  Future<void> _inputPath() async {
-    if (_picking) return;
+    // 一个弹窗同时提供「输入路径」与「浏览选择」：不想逐级点选的用户
+    // 直接粘贴，习惯目录树的用户点「浏览...」走系统选择器。
     final directory = await showDialog<String>(
       context: context,
       builder: (_) => DownloadPathInputDialog(
         // 已配置但不可用时优先预填那个路径：用户多半是想修一个拼错/失效
         // 的路径，而不是从默认目录重新开始。
         initialPath: _custom ?? _effectivePath,
+        onBrowse: _pickDirectoryNative,
       ),
     );
     if (directory == null || !mounted) return;
@@ -369,17 +355,6 @@ class _DownloadLocationSettingsState extends State<DownloadLocationSettings> {
           subtitle: subtitle,
           loading: _picking,
           onTap: _pick,
-        ),
-        SettingsDivider(),
-        // 系统选择器在深层目录只能逐级点选：额外给一条「粘贴路径」的
-        // 捷径，不改变原有「浏览选择」的行为。
-        SettingsTile(
-          icon: Icons.edit_location_alt_outlined,
-          iconColor: const Color(0xFF5E35B1),
-          title: '手动输入下载位置',
-          subtitle: '直接粘贴文件夹路径，免去逐级点选',
-          loading: _picking,
-          onTap: () => unawaited(_inputPath()),
         ),
         if (custom != null && !customActive) ...[
           SettingsDivider(),

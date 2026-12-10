@@ -8,6 +8,7 @@ void main() {
   Future<String? Function()> openDialog(
     WidgetTester tester, {
     String? initialPath,
+    Future<String?> Function(String? initialDirectory)? onBrowse,
   }) async {
     String? result;
     await tester.pumpWidget(
@@ -18,8 +19,10 @@ void main() {
               onPressed: () async {
                 result = await showDialog<String>(
                   context: context,
-                  builder: (_) =>
-                      DownloadPathInputDialog(initialPath: initialPath),
+                  builder: (_) => DownloadPathInputDialog(
+                    initialPath: initialPath,
+                    onBrowse: onBrowse,
+                  ),
                 );
               },
               child: const Text('open'),
@@ -63,6 +66,43 @@ void main() {
     await tester.enterText(find.byType(TextField), r'D:\Music');
     await tester.pump();
     expect(find.text('请输入文件夹路径'), findsNothing);
+  });
+
+  testWidgets('点「浏览...」把系统选择器的结果填回输入框', (tester) async {
+    String? browseInitial;
+    final result = await openDialog(
+      tester,
+      initialPath: r'D:\Start',
+      onBrowse: (initial) async {
+        browseInitial = initial;
+        return r'D:\Picked\Music';
+      },
+    );
+
+    expect(find.text('浏览...'), findsOneWidget);
+    await tester.tap(find.text('浏览...'));
+    await tester.pumpAndSettle();
+    expect(browseInitial, r'D:\Start');
+    expect(find.text(r'D:\Picked\Music'), findsOneWidget);
+
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+    expect(result(), r'D:\Picked\Music');
+  });
+
+  testWidgets('不提供 onBrowse 时不显示「浏览...」', (tester) async {
+    await openDialog(tester);
+    expect(find.text('浏览...'), findsNothing);
+  });
+
+  testWidgets('浏览选择器异常时在弹窗内提示且不关闭', (tester) async {
+    await openDialog(tester, onBrowse: (_) async => throw StateError('boom'));
+
+    await tester.tap(find.text('浏览...'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('打开文件夹选择器失败'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsOneWidget);
   });
 
   testWidgets('取消返回 null', (tester) async {
