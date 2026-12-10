@@ -10,6 +10,7 @@ import '../../services/android_storage_access.dart';
 import '../../services/download_service.dart';
 import '../form_factor.dart';
 import '../widgets/toast.dart';
+import 'download_path_input_dialog.dart';
 import 'settings_widgets.dart';
 
 /// 「下载位置」设置项（Android / 桌面共用）。
@@ -138,30 +139,9 @@ class _DownloadLocationSettingsState extends State<DownloadLocationSettings> {
     setState(() => _picking = true);
     try {
       Toast.info('请选择下载文件夹...');
-      String? directory;
-      try {
-        directory = await FilePicker.getDirectoryPath(
-          dialogTitle: '选择下载位置',
-          initialDirectory: isDesktopPlatform ? _effectivePath : null,
-          lockParentWindow: true,
-        );
-      } catch (e) {
-        // file_picker 的 Windows COM 弹窗偶发 WindowsException（上游
-        // 长期存在的线程/初始化类 issue，无稳定复现路径）：降级到
-        // PowerShell 的 WinForms FolderBrowserDialog——弹窗机制完全
-        // 独立，不受影响；取消返回 null 与主路径语义一致。
-        if (!Platform.isWindows) rethrow;
-        debugPrint('[设置] 文件夹选择器异常，降级 WinForms 弹窗: $e');
-        directory = await _pickDirectoryFallback(_effectivePath);
-      }
+      final directory = await _pickDirectoryNative(_effectivePath);
       if (directory == null) return;
-      // 先探测可写再保存：选到不可写目录（权限不足/只读介质）时当场报错，
-      // 而不是存下来等下载时才失败。Android 公共目录还需「所有文件访问」，
-      // 探测失败时引导授权后重试。
-      if (!await _ensureWritable(directory)) return;
-      await DownloadService.setCustomDownloadDir(directory);
-      Toast.success('下载位置已更新，之后下载的歌曲将保存到该文件夹');
-      await _load();
+      await _applyDirectory(directory);
     } catch (e) {
       debugPrint('[设置] 设置下载位置失败: $e');
       Toast.error('设置下载位置失败：$e');
@@ -170,20 +150,70 @@ class _DownloadLocationSettingsState extends State<DownloadLocationSettings> {
     }
   }
 
-  /// file_picker 失败时的兜底：PowerShell 跑 WinForms FolderBrowserDialog，
-  /// stdout 回传所选路径；用户取消返回 null，PowerShell 异常原样抛出。
-  Future<String?> _pickDirectoryFallback(String? initialDirectory) async {
-    final result = await Process.run(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-STA',
-        '-EncodedCommand',
-        encodePowerShellScript(
-          buildFolderBrowserScript(initialDirectory),
-        ),
-      ],
+  /// 手动输入目录：给不想在系统选择器里逐级点选的用户一条捷径。
+  Future<void> _inputPath() async {
+    if (_picking) return;
+    final directory = await showDialog<String>(
+      context: context,
+      builder: (_) => DownloadPathInputDialog(
+        // 已配置但不可用时优先预填那个路径：用户多半是想修一个拼错/失效
+        // 的路径，而不是从默认目录重新开始。
+        initialPath: _custom ?? _effectivePath,
+      ),
     );
+    if (directory == null || !mounted) return;
+    setState(() => _picking = true);
+    try {
+      await _applyDirectory(directory);
+    } catch (e) {
+      debugPrint('[设置] 设置下载位置失败: $e');
+      Toast.error('设置下载位置失败：$e');
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+  }
+
+  /// 调系统文件夹选择器；Windows 上 file_picker 异常时降级 WinForms 弹窗。
+  Future<String?> _pickDirectoryNative(String? initialDirectory) async {
+    try {
+      return await FilePicker.getDirectoryPath(
+        dialogTitle: '选择下载位置',
+        initialDirectory: isDesktopPlatform ? initialDirectory : null,
+        lockParentWindow: true,
+      );
+    } catch (e) {
+      // file_picker 的 Windows COM 弹窗偶发 WindowsException（上游
+      // 长期存在的线程/初始化类 issue，无稳定复现路径）：降级到
+      // PowerShell 的 WinForms 弹窗——弹窗机制完全独立，不受影响；
+      // 取消返回 null 与主路径语义一致。
+      if (!Platform.isWindows) rethrow;
+      debugPrint('[设置] 文件夹选择器异常，降级 WinForms 弹窗: $e');
+      return _pickDirectoryFallback(initialDirectory);
+    }
+  }
+
+  /// 探测可写并保存目录（调用方负责 loading 态与异常提示）。
+  ///
+  /// 先探测可写再保存：选到不可写目录（权限不足/只读介质）时当场报错，
+  /// 而不是存下来等下载时才失败。Android 公共目录还需「所有文件访问」，
+  /// 探测失败时引导授权后重试。
+  Future<void> _applyDirectory(String directory) async {
+    if (!await _ensureWritable(directory)) return;
+    await DownloadService.setCustomDownloadDir(directory);
+    Toast.success('下载位置已更新，之后下载的歌曲将保存到该文件夹');
+    await _load();
+  }
+
+  /// file_picker 失败时的兜底：PowerShell 跑 WinForms 路径输入框（可再开
+  /// 目录浏览器），stdout 回传所选路径；用户取消返回 null，PowerShell
+  /// 异常原样抛出。
+  Future<String?> _pickDirectoryFallback(String? initialDirectory) async {
+    final result = await Process.run('powershell.exe', [
+      '-NoProfile',
+      '-STA',
+      '-EncodedCommand',
+      encodePowerShellScript(buildFolderBrowserScript(initialDirectory)),
+    ]);
     if (result.exitCode != 0) {
       throw StateError(
         'PowerShell exit ${result.exitCode}: '
@@ -340,6 +370,17 @@ class _DownloadLocationSettingsState extends State<DownloadLocationSettings> {
           loading: _picking,
           onTap: _pick,
         ),
+        SettingsDivider(),
+        // 系统选择器在深层目录只能逐级点选：额外给一条「粘贴路径」的
+        // 捷径，不改变原有「浏览选择」的行为。
+        SettingsTile(
+          icon: Icons.edit_location_alt_outlined,
+          iconColor: const Color(0xFF5E35B1),
+          title: '手动输入下载位置',
+          subtitle: '直接粘贴文件夹路径，免去逐级点选',
+          loading: _picking,
+          onTap: () => unawaited(_inputPath()),
+        ),
         if (custom != null && !customActive) ...[
           SettingsDivider(),
           // 已配置但未生效时给「修复」与「重新选」两条路，避免用户以为
@@ -375,22 +416,62 @@ class _DownloadLocationSettingsState extends State<DownloadLocationSettings> {
   }
 }
 
-/// 兜底弹窗的 PowerShell 脚本（WinForms FolderBrowserDialog）。
+/// 兜底弹窗的 PowerShell 脚本（WinForms 输入框 + 可选目录浏览器）。
+///
+/// 旧实现直接用 `FolderBrowserDialog`：只能逐级点选、不能输入/粘贴路径，
+/// 深层目录非常费劲。现在主窗口是一个可编辑的路径输入框，「浏览...」仍
+/// 打开原来的目录树供不熟悉路径的用户使用。
 ///
 /// [initialDirectory] 里的 `'` 转义为 `''`（PS 单引号字符串规则）。
 @visibleForTesting
 String buildFolderBrowserScript(String? initialDirectory) {
   final setInitial = initialDirectory == null
       ? ''
-      : "\$dlg.SelectedPath = '${initialDirectory.replaceAll("'", "''")}'\n";
+      : "\$text.Text = '${initialDirectory.replaceAll("'", "''")}'\n";
   return '''
 Add-Type -AssemblyName System.Windows.Forms
-\$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-\$dlg.Description = '选择下载位置'
-\$dlg.ShowNewFolderButton = \$true
-${setInitial}if (\$dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-  Write-Output \$dlg.SelectedPath
+Add-Type -AssemblyName System.Drawing
+\$form = New-Object System.Windows.Forms.Form
+\$form.Text = '选择下载位置'
+\$form.ClientSize = New-Object System.Drawing.Size(560, 136)
+\$form.StartPosition = 'CenterScreen'
+\$form.FormBorderStyle = 'FixedDialog'
+\$form.MaximizeBox = \$false
+\$form.MinimizeBox = \$false
+\$label = New-Object System.Windows.Forms.Label
+\$label.Text = '输入或粘贴文件夹路径（不存在会自动创建）：'
+\$label.SetBounds(14, 14, 520, 20)
+\$text = New-Object System.Windows.Forms.TextBox
+\$text.SetBounds(14, 40, 430, 24)
+$setInitial\$browse = New-Object System.Windows.Forms.Button
+\$browse.Text = '浏览...'
+\$browse.SetBounds(452, 38, 92, 26)
+\$ok = New-Object System.Windows.Forms.Button
+\$ok.Text = '确定'
+\$ok.DialogResult = [System.Windows.Forms.DialogResult]::OK
+\$ok.SetBounds(350, 92, 92, 28)
+\$cancel = New-Object System.Windows.Forms.Button
+\$cancel.Text = '取消'
+\$cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+\$cancel.SetBounds(452, 92, 92, 28)
+\$form.Controls.AddRange(@(\$label, \$text, \$browse, \$ok, \$cancel))
+\$form.AcceptButton = \$ok
+\$form.CancelButton = \$cancel
+\$browse.Add_Click({
+  \$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+  \$dlg.Description = '选择下载位置'
+  \$dlg.ShowNewFolderButton = \$true
+  if ([System.IO.Directory]::Exists(\$text.Text)) {
+    \$dlg.SelectedPath = \$text.Text
+  }
+  if (\$dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    \$text.Text = \$dlg.SelectedPath
+  }
+})
+if (\$form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+  Write-Output \$text.Text
 }
+\$form.Dispose()
 ''';
 }
 

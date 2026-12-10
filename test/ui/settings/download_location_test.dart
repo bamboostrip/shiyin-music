@@ -2,34 +2,72 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shiyin_music/ui/settings/download_location_settings.dart';
+import 'package:shiyin_music/ui/settings/download_path_input_dialog.dart';
 
-/// 「下载位置」file_picker 失败时的 PowerShell WinForms 兜底：
-/// 脚本构造与 -EncodedCommand 编码的确定性。
+/// 「下载位置」的确定性部分：路径规范化、file_picker 失败时的
+/// PowerShell WinForms 兜底脚本构造与 -EncodedCommand 编码。
 void main() {
+  group('normalizeDirectoryInput', () {
+    test('去首尾空白', () {
+      expect(normalizeDirectoryInput('  D:\\Music\\dl  '), r'D:\Music\dl');
+    });
+
+    test('去掉「复制为路径」带的成对引号', () {
+      expect(normalizeDirectoryInput(r'"D:\Music\dl"'), r'D:\Music\dl');
+      expect(normalizeDirectoryInput("'D:\\Music\\dl'"), r'D:\Music\dl');
+      // 引号内外的空白一起清掉。
+      expect(normalizeDirectoryInput(r'  "D:\Music\dl"  '), r'D:\Music\dl');
+    });
+
+    test('不成对的引号原样保留（可能是合法文件名）', () {
+      expect(normalizeDirectoryInput(r'D:\Music"'), r'D:\Music"');
+    });
+
+    test('去掉末尾多余分隔符，保留盘符根与 Unix 根', () {
+      expect(normalizeDirectoryInput(r'D:\Music\dl\'), r'D:\Music\dl');
+      expect(normalizeDirectoryInput('D:/Music/dl//'), 'D:/Music/dl');
+      expect(normalizeDirectoryInput(r'C:\'), r'C:\');
+      expect(normalizeDirectoryInput('C:/'), 'C:/');
+      expect(normalizeDirectoryInput('/'), '/');
+    });
+
+    test('空串与纯空白返回空串', () {
+      expect(normalizeDirectoryInput(''), '');
+      expect(normalizeDirectoryInput('   '), '');
+    });
+
+    test('UNC 路径只去尾分隔符', () {
+      expect(
+        normalizeDirectoryInput(r'\\nas\share\music\'),
+        r'\\nas\share\music',
+      );
+    });
+  });
+
   group('buildFolderBrowserScript', () {
-    test('含初始目录时设置 SelectedPath，路径原样保留', () {
+    test('含初始目录时预填输入框，路径原样保留', () {
       final script = buildFolderBrowserScript(
         r'D:\SyncUp\Downloads\shiyin_downloads',
       );
       expect(
         script,
-        contains(
-          r"$dlg.SelectedPath = 'D:\SyncUp\Downloads\shiyin_downloads'",
-        ),
+        contains(r"$text.Text = 'D:\SyncUp\Downloads\shiyin_downloads'"),
       );
+      // 仍保留目录树浏览器，供不熟悉路径的用户点选。
       expect(script, contains('FolderBrowserDialog'));
-      // 取消时不输出：stdout 为空即 null。
+      // 只有点「确定」才输出；取消时 stdout 为空即 null。
       expect(script, contains('DialogResult]::OK'));
+      expect(script, contains(r'Write-Output $text.Text'));
     });
 
-    test('无初始目录时不设置 SelectedPath', () {
+    test('无初始目录时不预填输入框', () {
       final script = buildFolderBrowserScript(null);
-      expect(script, isNot(contains('SelectedPath =')));
+      expect(script, isNot(contains("\$text.Text = '")));
     });
 
     test("路径含单引号时转义为 '' 防止 PS 字符串提前闭合", () {
       final script = buildFolderBrowserScript(r"D:\Hank's Music");
-      expect(script, contains(r"$dlg.SelectedPath = 'D:\Hank''s Music'"));
+      expect(script, contains(r"$text.Text = 'D:\Hank''s Music'"));
     });
   });
 
