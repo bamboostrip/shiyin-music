@@ -199,6 +199,17 @@ class _PersonalizationSettingsPageState
                     subtitle: tc.startupPage.label,
                     onTap: () => _selectStartupPage(context),
                   ),
+                  const SettingsDivider(),
+                  // 云盘入口位置（issue #45 的布局改动做成可选项）：默认回到
+                  // 改动前的「我的页底部折叠分组」，喜欢的用户可在这里打开。
+                  SettingsSwitchTile(
+                    icon: Icons.cloud_rounded,
+                    iconColor: const Color(0xFF3378FF),
+                    title: '云盘入口并入快捷区',
+                    subtitle: '关闭时在「我的」页底部单独显示（默认）；打开后并入顶部快捷区',
+                    value: tc.libraryCloudInQuickGrid,
+                    onChanged: (value) => tc.setLibraryCloudInQuickGrid(value),
+                  ),
                   if (!isDesktopFormFactor) ...[
                     const SettingsDivider(),
                     SettingsSwitchTile(
