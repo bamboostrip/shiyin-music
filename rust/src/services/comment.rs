@@ -54,9 +54,13 @@ pub async fn music_comments(
 
 /// 发送歌曲评论（issue #47）。
 ///
-/// 走酷狗官方 Android 身份的 `commentsv3/add`：key 不是常规 signature，而是
-/// `md5(appid + OfficialSalt + clientver + clienttime + mid + body)`
+/// 走 `commentsv3/add`：key 不是常规 signature，而是
+/// `md5(appid + salt + clientver + clienttime + mid + body)`
 /// （KuGouMusicApi 的 `signParamsKey`），其余表单参数与评论列表同一套。
+///
+/// 身份必须用**概念版**（appid 3116 / clientver 11440 + LITE salt）：
+/// 本 App 的登录 token 由概念版签发，用官方身份（1005/20489）调用时上游
+/// 会在内容校验之后回 err_code=10000「请登录后发送」。
 /// 返回上游原始信封，status/error_code 由 Dart 侧判定。
 pub async fn music_comment_send(
     client: &reqwest::Client,
@@ -91,7 +95,10 @@ pub async fn music_comment_send(
     .to_string();
     // 与 transport 注入的 mid 同源：都按 dfid 现算（header 与参数一致）。
     let mid = KgSession::derive_device_identity(&session.dfid).0;
-    let key = signer::calc_official_data_key(&format!("{client_time}{mid}{body}"));
+    // 用「概念版」身份（appid 3116 / clientver 11440 + LITE 盐）签名：
+    // 本 App 的登录 token 就是概念版签发的，用官方身份（1005/20489）会被
+    // 评论服务判成「请登录后发送」（err 10000）。
+    let key = signer::calc_lite_data_key(&format!("{client_time}{mid}{body}"));
 
     let params = params! {
         "r" => "commentsv3/add",
@@ -101,8 +108,8 @@ pub async fn music_comment_send(
         "kugouid" => session.userid.as_str(),
         "ver" => "6",
         "clienttoken" => session.token.as_str(),
-        "appid" => config::OFFICIAL_APP_ID,
-        "clientver" => config::OFFICIAL_CLIENT_VER,
+        "appid" => config::APP_ID,
+        "clientver" => config::CLIENT_VER,
         "clienttime" => client_time.to_string(),
         "key" => key,
     };

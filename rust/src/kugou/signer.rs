@@ -136,17 +136,18 @@ pub fn calc_official_key(clienttime: i64) -> String {
     crypto::md5_str(&raw)
 }
 
-/// 参数密钥签名（KuGouMusicApi `signParamsKey`，标准客户端身份）：
-/// `md5(OfficialAppId + OfficialSalt + OfficialClientVer + data)`。
+/// 参数密钥签名（KuGouMusicApi `signParamsKey`，概念版身份）：
+/// `md5(AppId + LiteSalt + ClientVer + data)`。
 ///
-/// 与 [`calc_official_key`] 同一条公式，区别是尾串不是纯 clienttime：
-/// 评论发送要传 `clienttime + mid + body`（见 services/comment.rs）。
-pub fn calc_official_data_key(data: &str) -> String {
+/// 评论发送用这条：本 App 的登录 token 是概念版（appid=3116）签发的，
+/// 用官方身份（1005/20489 + OfficialSalt）会被判成「请登录后发送」。
+/// `data` = `clienttime + mid + body`（见 services/comment.rs）。
+pub fn calc_lite_data_key(data: &str) -> String {
     let raw = format!(
         "{}{}{}{}",
-        config::OFFICIAL_APP_ID,
-        config::OFFICIAL_SALT,
-        config::OFFICIAL_CLIENT_VER,
+        config::APP_ID,
+        config::LITE_SALT,
+        config::CLIENT_VER,
         data
     );
     crypto::md5_str(&raw)
