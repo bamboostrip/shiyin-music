@@ -570,7 +570,6 @@ class _SongInfoState extends State<SongInfo> {
                         PlayerCommentButton(
                           player: widget.player,
                           song: song,
-                          auth: widget.auth,
                           iconSize: 18.0,
                           iconColor: iconColor,
                           // 有歌曲详情页入口时，评论按钮直达「评论」tab；

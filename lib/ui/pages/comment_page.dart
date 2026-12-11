@@ -1,25 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../controllers/auth_controller.dart';
 import '../../services/music_api.dart';
 import 'comment_list_view.dart';
 
 class CommentPage extends StatelessWidget {
-  const CommentPage({
-    super.key,
-    required this.api,
-    required this.mixsongid,
-    this.auth,
-    this.songName,
-  });
+  const CommentPage({super.key, required this.api, required this.mixsongid});
 
   final MusicApi api;
   final String mixsongid;
-
-  /// 登录态与歌名：评论输入条用（缺省时发送失败由上游 401 兜底）。
-  final AuthController? auth;
-  final String? songName;
 
   @override
   Widget build(BuildContext context) {
@@ -33,12 +22,7 @@ class CommentPage extends StatelessWidget {
       ),
       child: Scaffold(
         appBar: AppBar(title: const Text('评论'), centerTitle: false),
-        body: CommentListView(
-          api: api,
-          mixsongid: mixsongid,
-          auth: auth,
-          songName: songName,
-        ),
+        body: CommentListView(api: api, mixsongid: mixsongid),
       ),
     );
   }

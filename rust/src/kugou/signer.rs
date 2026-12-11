@@ -136,23 +136,6 @@ pub fn calc_official_key(clienttime: i64) -> String {
     crypto::md5_str(&raw)
 }
 
-/// 参数密钥签名（KuGouMusicApi `signParamsKey`，概念版身份）：
-/// `md5(AppId + LiteSalt + ClientVer + data)`。
-///
-/// 评论发送用这条：本 App 的登录 token 是概念版（appid=3116）签发的，
-/// 用官方身份（1005/20489 + OfficialSalt）会被判成「请登录后发送」。
-/// `data` = `clienttime + mid + body`（见 services/comment.rs）。
-pub fn calc_lite_data_key(data: &str) -> String {
-    let raw = format!(
-        "{}{}{}{}",
-        config::APP_ID,
-        config::LITE_SALT,
-        config::CLIENT_VER,
-        data
-    );
-    crypto::md5_str(&raw)
-}
-
 /// KgSigner.CalcCloudKey —— 云盘 key。
 ///
 /// `md5("musicclound" + hash + pid + salt)`，salt 为硬编码常量。

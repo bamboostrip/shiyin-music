@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../models/music_models.dart';
 import '../desktop/player_bar_widgets.dart';
@@ -67,7 +66,6 @@ class PlayerCommentButton extends StatefulWidget {
     super.key,
     required this.player,
     required this.song,
-    this.auth,
     this.iconSize = 20.0,
     this.iconColor = Colors.white,
     this.onOpenComment,
@@ -75,9 +73,6 @@ class PlayerCommentButton extends StatefulWidget {
 
   final PlayerController? player;
   final Song? song;
-
-  /// 登录态：评论页输入条用（可为空，缺省交给上游 401 兜底）。
-  final AuthController? auth;
   final double iconSize;
   final Color iconColor;
   final ValueChanged<String>? onOpenComment;
@@ -148,12 +143,7 @@ class _PlayerCommentButtonState extends State<PlayerCommentButton> {
               }
               Navigator.of(context).push(
                 MaterialPageRoute<void>(
-                  builder: (_) => CommentPage(
-                    api: api,
-                    mixsongid: id,
-                    auth: widget.auth,
-                    songName: widget.song?.title,
-                  ),
+                  builder: (_) => CommentPage(api: api, mixsongid: id),
                 ),
               );
             },

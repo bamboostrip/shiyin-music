@@ -765,32 +765,6 @@ impl KugouEngine {
                 )
                 .await
             }
-            ("POST", "/comment/music/send") => {
-                // 发表歌曲评论（issue #47）：Dart 走 body:
-                // content / mixsongid / childrenid / name。
-                let body_val: Value =
-                    serde_json::from_str(body.unwrap_or("{}")).unwrap_or_default();
-                let content = first_str(&[&body_val], params, &["content"]).unwrap_or_default();
-                let mixsongid =
-                    first_str(&[&body_val], params, &["mixsongid"]).unwrap_or_default();
-                let special_id = first_str(
-                    &[&body_val],
-                    params,
-                    &["childrenid", "special_id"],
-                )
-                .unwrap_or_default();
-                let name =
-                    first_str(&[&body_val], params, &["name", "songName"]).unwrap_or_default();
-                comment::music_comment_send(
-                    client,
-                    session,
-                    &content,
-                    &special_id,
-                    &name,
-                    &mixsongid,
-                )
-                .await
-            }
 
             ("GET", "/user/vip/detail") => user::user_vip_detail(client, session).await,
             ("GET", "/youth/month/vip/record") => youth::month_vip_record(client, session).await,

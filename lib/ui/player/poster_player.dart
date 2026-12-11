@@ -381,7 +381,6 @@ class PosterActionRail extends StatelessWidget {
         PlayerCommentButton(
           player: player,
           song: song,
-          auth: auth,
           iconSize: 22,
           iconColor: Colors.white.withValues(alpha: .85),
         ),
