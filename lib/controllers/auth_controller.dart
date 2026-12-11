@@ -447,6 +447,8 @@ class AuthController extends ChangeNotifier {
     required String albumId,
     String? singerId,
   }) async {
+    final gen = _accountGeneration;
+    final uid = session?.userId;
     await _run(() async {
       final resp = await _api.collectAlbum(
         name: name,
@@ -458,11 +460,22 @@ class AuthController extends ChangeNotifier {
       final msg = resp['msg'] ?? resp['message'];
       AppLogService.instance.log(
         '[album] /album/sub 响应: status=$status error_code=$errorCode '
-        'msg=$msg singerId=$singerId data=${_briefJson(resp['data'])}',
+        'msg=$msg singerId=$singerId data=${_briefJson(resp)}',
       );
-      playlists = await _loadUserPlaylistsWithCache();
+      final refreshed = await _loadUserPlaylistsWithCache(uid);
+      // 切号后这份结果属于旧账号，不能落到新会话上。
+      if (!_sameAccount(gen, uid)) return;
+      // 空结果说明列表暂时拿不到（接口失败/缓存回退）：保留原列表，
+      // 既不误报收藏失败，也不能把用户的歌单库清空。
+      if (refreshed.isNotEmpty) playlists = refreshed;
       if (findCollectedAlbum(albumId) == null) {
         _logAlbumCollectFailure(albumId);
+        if (refreshed.isEmpty) {
+          AppLogService.instance.log(
+            '[album] 收藏结果无法确认：/user/playlist 返回空列表',
+          );
+          return;
+        }
         throw ApiException(
           '收藏专辑失败（status=$status, error_code=$errorCode, msg=$msg）',
         );
@@ -495,7 +508,6 @@ class AuthController extends ChangeNotifier {
 
   /// 取消收藏专辑（issue #47）：与取消收藏歌单同一条上游路径，
   /// 库内条目按 listid 删除（收藏专辑的 listid 由 `/user/playlist` 带回）。
-
   Future<void> deleteOrUncollectPlaylist(PlaylistSummary playlist) async {
     final target = findUserPlaylist(playlist) ?? playlist;
     if (target.isLikedPlaylist || target.isSystemDefaultCollect) {
@@ -768,9 +780,13 @@ class AuthController extends ChangeNotifier {
     if (raw != null && raw.isNotEmpty && int.tryParse(raw) != null) {
       return raw;
     }
-    // 自建歌单 list_create_listid 通常等于 listid
+    // 自建歌单 list_create_listid 通常等于 listid。
+    // 收藏专辑的 sourceListId 是**专辑 id**，绝不能当 listid 用来删除歌单。
     final source = playlist.sourceListId?.trim();
-    if (source != null && source.isNotEmpty && int.tryParse(source) != null) {
+    if (!playlist.isCollectedAlbum &&
+        source != null &&
+        source.isNotEmpty &&
+        int.tryParse(source) != null) {
       return source;
     }
     // collection_3_{userid}_{listid}_0
