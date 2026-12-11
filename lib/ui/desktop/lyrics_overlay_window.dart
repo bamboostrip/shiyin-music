@@ -24,6 +24,8 @@ import 'dart:convert';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show MethodCall;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -31,6 +33,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../../services/desktop_lyrics_service.dart';
 import '../../services/windows_desktop_lyrics_bridge.dart';
+import '../app_theme.dart';
 import '../design_tokens.dart';
 import 'lyrics_karaoke_line.dart';
 
@@ -2105,6 +2108,12 @@ Widget buildOverlayLyricsBody({
 }) {
   final playedColor = Color(settings.playedTextColor);
   final unplayedColor = Color(settings.unplayedTextColor);
+  // 子窗是独立 Flutter 引擎，不继承主窗 ThemeData：显式复用主窗字体族与
+  // CJK 回退链，否则每个汉字都要走引擎逐字 fallback（同一行混多种字形）。
+  final isWindows = defaultTargetPlatform == TargetPlatform.windows;
+  final lyricFontFamily = isWindows ? AppTheme.windowsFontFamily : null;
+  final lyricFontFamilyFallback =
+      isWindows ? AppTheme.fontFamilyFallback : null;
   final isSplit = DesktopLyricsAlignment.isSplit(settings.alignment);
   // 单行下 split 无"上下两行"可分，渲染等价居中。
   final singleLineAlign = switch (settings.alignment) {
@@ -2141,6 +2150,8 @@ Widget buildOverlayLyricsBody({
       alignment: singleLineAlign,
       textOpacity: settings.textOpacity,
       fontWeight: FontWeight.bold,
+      fontFamily: lyricFontFamily,
+      fontFamilyFallback: lyricFontFamilyFallback,
     );
   } else {
     // 双行交替排版：上行取设置字号原值，下行打 [dualLineStaggerFactor]
@@ -2177,6 +2188,8 @@ Widget buildOverlayLyricsBody({
           alignment: textAlign,
           textOpacity: settings.textOpacity,
           fontWeight: FontWeight.bold,
+          fontFamily: lyricFontFamily,
+          fontFamilyFallback: lyricFontFamilyFallback,
         ),
       );
     }

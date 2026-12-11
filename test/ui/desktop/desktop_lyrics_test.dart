@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shiyin_music/services/desktop_lyrics_service.dart';
 import 'package:shiyin_music/services/windows_desktop_lyrics_bridge.dart';
+import 'package:shiyin_music/ui/app_theme.dart';
 import 'package:shiyin_music/ui/desktop/lyrics_karaoke_line.dart';
 import 'package:shiyin_music/ui/desktop/lyrics_overlay_window.dart';
 import 'package:window_manager/window_manager.dart' show DragToMoveArea;
@@ -1293,6 +1294,31 @@ void main() {
       expect(karaokeLines.length, 1);
       expect(karaokeLines.first.text, '当前句歌词内容');
       expect(karaokeLines.first.fontWeight, FontWeight.bold);
+    });
+
+    testWidgets('歌词显式复用主窗字体族与 CJK 回退链（子窗独立引擎不继承主题）', (
+      tester,
+    ) async {
+      // 桌面歌词子窗是独立 Flutter 引擎：Windows 上必须显式带上主窗字体，
+      // 否则中文字形逐字落到不同系统回退字体（「字体没覆盖全」）。
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      try {
+        await pumpCustomOverlay(
+          tester,
+          settings: const DesktopLyricsSettings(singleLine: true),
+          current: '当前句歌词内容',
+          next: '',
+        );
+
+        final line = tester.widget<LyricsKaraokeLine>(
+          find.byType(LyricsKaraokeLine),
+        );
+        expect(line.fontFamily, AppTheme.windowsFontFamily);
+        expect(line.fontFamilyFallback, AppTheme.fontFamilyFallback);
+      } finally {
+        // 测试框架会在测试体结束时校验 foundation 调试变量已复位。
+        debugDefaultTargetPlatformOverride = null;
+      }
     });
 
     testWidgets('双行交错模式 (singleLine: false)：当前句居左交错，下一句居右交错', (tester) async {

@@ -142,6 +142,56 @@ void main() {
       }
     });
 
+    testWidgets('applies explicit font family/fallback to every text layer', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        const Directionality(
+          textDirection: TextDirection.ltr,
+          child: LyricsKaraokeLine(
+            text: '字体覆盖测试',
+            fontSize: 24,
+            playedColor: Colors.amber,
+            unplayedColor: Colors.white,
+            progress: 0.5,
+            availableWidth: 500,
+            fontFamily: 'Microsoft YaHei UI',
+            fontFamilyFallback: ['Microsoft YaHei'],
+          ),
+        ),
+      );
+
+      final texts = tester.widgetList<Text>(find.byType(Text)).toList();
+      expect(texts.length, 4);
+      for (final text in texts) {
+        // 描边层与填充层、未播放层与已播放层都必须用同一字体。
+        expect(text.style?.fontFamily, 'Microsoft YaHei UI');
+        expect(text.style?.fontFamilyFallback, ['Microsoft YaHei']);
+      }
+    });
+
+    testWidgets('keeps ambient font when no family is given', (tester) async {
+      await tester.pumpWidget(
+        const Directionality(
+          textDirection: TextDirection.ltr,
+          child: LyricsKaraokeLine(
+            text: '默认字体测试',
+            fontSize: 24,
+            playedColor: Colors.amber,
+            unplayedColor: Colors.white,
+            progress: 0.5,
+            availableWidth: 500,
+          ),
+        ),
+      );
+
+      final texts = tester.widgetList<Text>(find.byType(Text));
+      for (final text in texts) {
+        expect(text.style?.fontFamily, isNull);
+        expect(text.style?.fontFamilyFallback, isNull);
+      }
+    });
+
     testWidgets('renders both unplayed base layer and played highlight layer', (tester) async {
       await tester.pumpWidget(
         const Directionality(

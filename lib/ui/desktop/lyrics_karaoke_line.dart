@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 /// Calculates marquee scroll offset for long lyrics.
@@ -60,6 +61,8 @@ class LyricsKaraokeLine extends StatefulWidget {
     this.alignment = TextAlign.center,
     this.textOpacity = 1.0,
     this.fontWeight = FontWeight.bold,
+    this.fontFamily,
+    this.fontFamilyFallback,
   });
 
   final String text;
@@ -71,6 +74,14 @@ class LyricsKaraokeLine extends StatefulWidget {
   final TextAlign alignment;
   final double textOpacity;
   final FontWeight fontWeight;
+
+  /// 字体族/回退链：桌面歌词子窗是独立引擎，不继承主窗 ThemeData，
+  /// 必须显式传入，否则中文字形会逐字落到不同系统回退字体上。
+  ///
+  /// 测量用的 [TextPainter] 与绘制的 [Text] 必须用同一份样式，否则
+  /// 跑马灯宽度与逐字高亮边界会错位。
+  final String? fontFamily;
+  final List<String>? fontFamilyFallback;
 
   /// 计算跑马灯平移量（负值向左平移）。
   static double calculateMarqueeOffset({
@@ -107,20 +118,22 @@ class _LyricsKaraokeLineState extends State<LyricsKaraokeLine> {
 
   void _initTextPainter() {
     _textPainter = TextPainter(
-      text: TextSpan(
-        text: widget.text,
-        style: TextStyle(
-          decoration: TextDecoration.none,
-          fontSize: widget.fontSize,
-          fontWeight: widget.fontWeight,
-        ),
-      ),
+      text: TextSpan(text: widget.text, style: _baseStyle),
       textDirection: TextDirection.ltr,
       textScaler: _textScaler,
       maxLines: 1,
     )..layout();
     _textWidth = _textPainter.width;
   }
+
+  /// 测量与绘制共用的基础样式：两边字段必须完全一致。
+  TextStyle get _baseStyle => TextStyle(
+    decoration: TextDecoration.none,
+    fontSize: widget.fontSize,
+    fontWeight: widget.fontWeight,
+    fontFamily: widget.fontFamily,
+    fontFamilyFallback: widget.fontFamilyFallback,
+  );
 
   @override
   void didChangeDependencies() {
@@ -138,7 +151,9 @@ class _LyricsKaraokeLineState extends State<LyricsKaraokeLine> {
     super.didUpdateWidget(oldWidget);
     if (widget.text != oldWidget.text ||
         widget.fontSize != oldWidget.fontSize ||
-        widget.fontWeight != oldWidget.fontWeight) {
+        widget.fontWeight != oldWidget.fontWeight ||
+        widget.fontFamily != oldWidget.fontFamily ||
+        !listEquals(widget.fontFamilyFallback, oldWidget.fontFamilyFallback)) {
       _textPainter.dispose();
       _initTextPainter();
     }
@@ -183,11 +198,7 @@ class _LyricsKaraokeLineState extends State<LyricsKaraokeLine> {
     }
 
     Widget lyricLayer(Color color) {
-      final baseStyle = TextStyle(
-        decoration: TextDecoration.none,
-        fontSize: widget.fontSize,
-        fontWeight: widget.fontWeight,
-      );
+      final baseStyle = _baseStyle;
       return Stack(
         fit: StackFit.passthrough,
         children: [

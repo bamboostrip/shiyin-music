@@ -12,6 +12,33 @@ class AppTheme {
   static const gold = Color(0xFFF6A200);
   static const musicRed = Color(0xFFFF2D55);
 
+  /// Windows 主 UI 字体。
+  ///
+  /// 桌面歌词悬浮窗是独立 Flutter 引擎的子窗，不继承主窗 ThemeData，需要
+  /// 显式复用同一字体（见 `lyrics_overlay_window.dart`）。
+  static const String windowsFontFamily = 'Microsoft YaHei UI';
+
+  /// CJK 字体回退链：主窗主题与独立引擎的子窗共用。
+  ///
+  /// 不显式指定时，中文字形会逐字落到引擎的系统回退上，同一行可能混排
+  /// 多种字体（用户反馈的桌面歌词「字体没覆盖全」）。
+  static const List<String> fontFamilyFallback = [
+    'Microsoft YaHei UI',
+    'Microsoft YaHei',
+    'SimHei',
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Noto Sans CJK SC',
+    'Noto Sans SC',
+    'Source Han Sans SC',
+    'Segoe UI',
+    'SF Pro Display',
+    'SF Pro Text',
+    'Roboto',
+    'Arial',
+    'sans-serif',
+  ];
+
   /// 桌面形态的页面转场：三桌面平台统一为轻快 fade。
   static const Map<TargetPlatform, PageTransitionsBuilder>
       _desktopPageTransitions = <TargetPlatform, PageTransitionsBuilder>{
@@ -68,7 +95,7 @@ class AppTheme {
     return ThemeData(
       useMaterial3: true,
       fontFamily: defaultTargetPlatform == TargetPlatform.windows
-          ? 'Microsoft YaHei UI'
+          ? windowsFontFamily
           : null,
       colorScheme: scheme,
       scaffoldBackgroundColor: transparentBackground
@@ -88,22 +115,7 @@ class AppTheme {
         headlineMedium: TextStyle(fontSize: 22, height: 1.4, fontWeight: FontWeight.w700),
         displaySmall: TextStyle(fontSize: 22, height: 1.4, fontWeight: FontWeight.w700),
       ),
-      fontFamilyFallback: const [
-        'Microsoft YaHei UI',
-        'Microsoft YaHei',
-        'SimHei',
-        'PingFang SC',
-        'Hiragino Sans GB',
-        'Noto Sans CJK SC',
-        'Noto Sans SC',
-        'Source Han Sans SC',
-        'Segoe UI',
-        'SF Pro Display',
-        'SF Pro Text',
-        'Roboto',
-        'Arial',
-        'sans-serif',
-      ],
+      fontFamilyFallback: fontFamilyFallback,
       appBarTheme: AppBarTheme(
         centerTitle: false,
         elevation: 0,
