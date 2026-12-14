@@ -52,6 +52,7 @@ void main() {
 
     expect(find.text('车机显示'), findsOneWidget);
     expect(find.text('界面缩放'), findsOneWidget);
+    expect(find.text('隐藏系统栏'), findsOneWidget);
     expect(find.text('顶部安全留白'), findsOneWidget);
     expect(find.text('底部安全留白'), findsOneWidget);
     expect(find.text('恢复默认车机显示'), findsOneWidget);
@@ -138,15 +139,38 @@ void main() {
     expect(find.textContaining('为底部悬浮条让位'), findsOneWidget);
   });
 
+  testWidgets('隐藏系统栏开关（issue #48）：默认关，点击即时生效并落盘', (tester) async {
+    final theme = await _loadedTheme();
+    await _pumpSection(tester, theme);
+
+    // 本分节只有这一个开关。
+    final switchFinder = find.byType(Switch);
+    expect(tester.widget<Switch>(switchFinder).value, isFalse);
+    expect(find.text('隐藏车机状态栏 / 按键条，避免压住界面（默认关闭）'), findsOneWidget);
+
+    await tester.tap(find.text('隐藏系统栏'));
+    await tester.pumpAndSettle();
+
+    expect(theme.carHideSystemBar, isTrue);
+    expect(tester.widget<Switch>(switchFinder).value, isTrue);
+    expect(
+      find.text('已隐藏，界面铺满整屏；从屏幕边缘滑入可临时唤出'),
+      findsOneWidget,
+    );
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool('theme.car_hide_system_bar'), isTrue);
+  });
+
   testWidgets('恢复默认车机显示：复位缩放与留白并弹出 Toast', (tester) async {
     final theme = await _loadedTheme();
     await theme.setCarDisplayScale(1.15);
     await theme.setCarMarginTop(20);
     await theme.setCarMarginBottom(10);
+    await theme.setCarHideSystemBar(true);
     expect(theme.hasCustomCarDisplay, isTrue);
 
     await _pumpSection(tester, theme);
-    expect(find.text('缩放 100%、上下留白 0'), findsOneWidget);
+    expect(find.text('缩放 100%、上下留白 0、隐藏系统栏关闭'), findsOneWidget);
 
     await tester.tap(find.text('恢复默认车机显示'));
     await tester.pump();
@@ -155,6 +179,7 @@ void main() {
     expect(theme.carDisplayScale, 1.0);
     expect(theme.carMarginTop, 0);
     expect(theme.carMarginBottom, 0);
+    expect(theme.carHideSystemBar, isFalse);
     expect(theme.hasCustomCarDisplay, isFalse);
 
     // 复位后瓦片变为不可点并给出默认态文案。

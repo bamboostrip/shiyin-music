@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import '../../controllers/auth_controller.dart';
@@ -56,7 +55,6 @@ class _PlayerPageState extends State<PlayerPage> {
       _isScreenOn = false;
       unawaited(_setKeepScreenOn(false));
     }
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     super.dispose();
   }
 
@@ -200,7 +198,6 @@ class _PlayerBodyState extends State<_PlayerBody>
   final _pageController = PageController(initialPage: 0);
   var _page = 0;
   var _pageScrolling = false;
-  bool? _lastSystemUiLandscape;
 
   double _dragDownY = 0.0;
   double _dragDistance = 0.0;
@@ -244,7 +241,6 @@ class _PlayerBodyState extends State<_PlayerBody>
   void dispose() {
     ThemeController.instance.removeListener(_onThemeChanged);
     _dismissController.dispose();
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _pageController.dispose();
     super.dispose();
   }
@@ -316,8 +312,12 @@ class _PlayerBodyState extends State<_PlayerBody>
         body: SizedBox.shrink(),
       );
     }
+    // 系统栏模式（edgeToEdge / 车机隐藏系统栏）全局只有 SystemUiModeController
+    // 一个下发点（issue #48）：本页不再私自调用 SystemChrome——过去这里的
+    // edgeToEdge 会把整个窗口切成铺满整屏且永不回退，返回车机主界面后左侧
+    // 面板被系统按键条压住。本页内容由下方 SafeArea 统一让位。
     final landscape = size.width > size.height;
-    _syncSystemUi(landscape);
+
     // PC 桌面端（宽屏）与开启车机模式的横屏场景，均采用大屏布局：
     // - PC：双拼分栏（左侧封面/操作，右侧全高度歌词面板）+ 底部常驻播放栏；
     // - 车机：按「播放页版式」设置走沉浸（默认，issue #42）或分栏。
@@ -502,19 +502,6 @@ class _PlayerBodyState extends State<_PlayerBody>
         ),
       ),
     );
-  }
-
-  void _syncSystemUi(bool landscape) {
-    if (_lastSystemUiLandscape == landscape) {
-      return;
-    }
-    _lastSystemUiLandscape = landscape;
-    SchedulerBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) {
-        return;
-      }
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    });
   }
 
   bool _handlePageScrollNotification(ScrollNotification notification) {

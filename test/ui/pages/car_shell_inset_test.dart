@@ -1,0 +1,319 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shiyin_music/controllers/auth_controller.dart';
+import 'package:shiyin_music/controllers/download_controller.dart';
+import 'package:shiyin_music/controllers/local_music_controller.dart';
+import 'package:shiyin_music/controllers/player_controller.dart';
+import 'package:shiyin_music/controllers/theme_controller.dart';
+import 'package:shiyin_music/models/music_models.dart';
+import 'package:shiyin_music/services/cache_service.dart';
+import 'package:shiyin_music/services/music_api.dart';
+import 'package:shiyin_music/ui/form_factor.dart';
+import 'package:shiyin_music/ui/pages/app_shell.dart';
+import 'package:shiyin_music/ui/widgets/car_left_player_panel.dart';
+
+/// 系统栏 inset 消费（issue #48）。
+///
+/// 车机的系统导航栏在横屏时可能竖着贴在屏幕左侧，而窗口处于 edge-to-edge 时
+/// 会铺到它下面；车机布局最左边正是 30% 宽的播放面板，壳子不消费
+/// `MediaQuery.padding` 就会被整块盖住（标题/歌手/最左控制键消失）。
+///
+/// 修复口径：壳子用 SafeArea 统一让位左右 inset，并把 inset 从子树
+/// MediaQuery 里摘掉（避免内层 SafeArea 重复让位）。
+class _FakeMusicApi implements MusicApi {
+  List<Song> dailySongs = const [];
+  List<Song> topSongsData = const [];
+  List<PlaylistSummary> playlists = const [];
+
+  @override
+  Future<List<Song>> playlistSongs(
+    String id, {
+    int page = 1,
+    int pageSize = 30,
+    bool fetchAll = false,
+  }) async => const [];
+
+  @override
+  Future<DailyRecommend> dailyRecommend() async =>
+      DailyRecommend(title: '每日推荐', songs: dailySongs);
+
+  @override
+  Future<List<PlaylistSummary>> recommendedPlaylists({
+    int categoryId = 0,
+    int page = 1,
+  }) async => playlists;
+
+  @override
+  Future<List<Song>> topSongs({int type = 21608, int page = 1}) async =>
+      topSongsData;
+
+  @override
+  Future<List<RecommendedSongCard>> recommendedSongCards() async => const [];
+
+  @override
+  Future<List<RankCategory>> rankList({int withSong = 0}) async => const [];
+
+  @override
+  Future<List<Song>> newSongs({int rankId = 0, int page = 1}) async => const [];
+
+  @override
+  Future<List<FmStation>> fmRecommendedStations() async => const [];
+
+  @override
+  Future<List<FmClassGroup>> fmClassGroups() async => const [];
+
+  @override
+  Future<Map<String, FmImage>> fmImages(List<String> fmids) async => const {};
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakePlayerController extends ChangeNotifier
+    implements PlayerController {
+  @override
+  bool isPersonalFmActive = false;
+
+  @override
+  bool isLoadingPersonalFm = false;
+
+  @override
+  Future<bool> startPersonalFm({List<Song>? initialSongs}) async => false;
+
+  @override
+  Song? currentSong;
+
+  @override
+  bool isPlaying = false;
+
+  @override
+  bool isPreparing = false;
+
+  @override
+  Duration position = Duration.zero;
+
+  @override
+  Duration duration = Duration.zero;
+
+  @override
+  String? errorMessage;
+
+  @override
+  List<Song> queue = [];
+
+  @override
+  bool autoPlayOnStartupEnabled = false;
+
+  @override
+  bool hasRestoredPlaybackState = false;
+
+  @override
+  final ValueNotifier<Duration> positionListenable = ValueNotifier(
+    Duration.zero,
+  );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeAuthController extends ChangeNotifier implements AuthController {
+  @override
+  bool isRestoring = false;
+
+  @override
+  bool get isLoggedIn => true;
+
+  @override
+  String? get currentUserId => 'test_uid';
+
+  @override
+  int identityRevision = 0;
+
+  @override
+  bool isLiked(Song song) => false;
+
+  @override
+  Future<void> toggleLike(Song song) async {}
+
+  @override
+  List<PlaylistSummary> get createdPlaylists => const [];
+
+  @override
+  List<PlaylistSummary> get collectedPlaylists => const [];
+
+  @override
+  List<PlaylistSummary> get collectedAlbums => const [];
+
+  @override
+  PlaylistSummary? get likedPlaylist => null;
+
+  @override
+  int get likedCount => 0;
+
+  @override
+  UserProfile? get profile => null;
+
+  @override
+  UserVipInfo? get vipInfo => null;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeCache implements CacheService {
+  @override
+  Future<CacheResult<T>?> read<T>(
+    String key, {
+    required T Function(Map<String, dynamic> json) decode,
+    Duration ttl = const Duration(hours: 24),
+  }) async => null;
+
+  @override
+  Future<void> write(String key, Map<String, dynamic> payload) async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeDownloadController extends ChangeNotifier
+    implements DownloadController {
+  @override
+  List<Song> get downloadedSongs => const [];
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeLocalMusicController extends ChangeNotifier
+    implements LocalMusicController {
+  @override
+  List<Song> get songs => const [];
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+Song _song(int i) =>
+    Song(id: 'id_$i', title: '新歌$i', artist: '歌手$i', hash: 'hash_$i');
+
+/// 按给定左右 inset 挂载移动形态壳子。
+Future<void> _pumpShell(
+  WidgetTester tester, {
+  required ThemeController theme,
+  required EdgeInsets padding,
+  Size size = const Size(900, 500),
+}) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+
+  final api = _FakeMusicApi()
+    ..dailySongs = List.generate(8, (i) => _song(i))
+    ..topSongsData = List.generate(8, (i) => _song(100 + i))
+    ..playlists = List.generate(
+      6,
+      (i) => PlaylistSummary(id: 'pl_$i', title: '歌单$i', coverUrl: null),
+    );
+
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            padding: padding,
+            viewPadding: padding,
+          ),
+          child: AppShell(
+            api: api,
+            auth: _FakeAuthController(),
+            player: _FakePlayerController(),
+            cache: _FakeCache(),
+            theme: theme,
+            downloads: _FakeDownloadController(),
+            localMusic: _FakeLocalMusicController(),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    debugDesktopFormFactorOverride = false;
+  });
+
+  tearDown(() {
+    debugDesktopFormFactorOverride = null;
+  });
+
+  testWidgets('车机横屏：左右系统栏 inset 由壳子消费，左侧面板整体让位', (tester) async {
+    final theme = ThemeController();
+    await theme.load();
+    await theme.setCarModeEnabled(true);
+    addTearDown(() async {
+      await ThemeController.instance.setCarModeEnabled(false);
+    });
+
+    await _pumpShell(
+      tester,
+      theme: theme,
+      padding: const EdgeInsets.only(left: 60, right: 24),
+    );
+
+    // 面板（车机布局最左边、issue #48 被压住的那块）起点 = 左侧系统栏宽度。
+    expect(tester.getTopLeft(find.byType(CarLeftPlayerPanel)).dx, 60);
+
+    // 壳子整体也被系统栏让开，右侧同样收在 inset 之内。
+    final shellRect = tester.getRect(find.byType(Scaffold).first);
+    expect(shellRect.left, 60);
+    expect(shellRect.right, 900 - 24);
+
+    // inset 不能留给子树再消费一次（否则内层 SafeArea 会多让一条空白）。
+    final innerPadding = MediaQuery.paddingOf(
+      tester.element(find.byType(CarLeftPlayerPanel)),
+    );
+    expect(innerPadding.left, 0);
+    expect(innerPadding.right, 0);
+  });
+
+  testWidgets('车机横屏无 inset：SafeArea 不产生任何位移（回归护栏）', (tester) async {
+    final theme = ThemeController();
+    await theme.load();
+    await theme.setCarModeEnabled(true);
+    addTearDown(() async {
+      await ThemeController.instance.setCarModeEnabled(false);
+    });
+
+    await _pumpShell(tester, theme: theme, padding: EdgeInsets.zero);
+
+    expect(tester.getTopLeft(find.byType(CarLeftPlayerPanel)).dx, 0);
+    final shellRect = tester.getRect(find.byType(Scaffold).first);
+    expect(shellRect.left, 0);
+    expect(shellRect.right, 900);
+  });
+
+  testWidgets('竖屏同样消费左右系统栏（横屏手机侧边导航栏是同一类问题）', (tester) async {
+    final theme = ThemeController();
+    await theme.load();
+
+    await _pumpShell(
+      tester,
+      theme: theme,
+      padding: const EdgeInsets.only(left: 30, right: 30),
+      size: const Size(400, 800),
+    );
+
+    final shellRect = tester.getRect(find.byType(Scaffold).first);
+    expect(shellRect.left, 30);
+    expect(shellRect.right, 370);
+    expect(
+      MediaQuery.paddingOf(tester.element(find.byType(Scaffold).first)).left,
+      0,
+    );
+  });
+}

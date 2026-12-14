@@ -142,6 +142,7 @@ class _AppShellState extends State<AppShell> {
     // 桌面形态（Windows 等）：独立的桌面骨架（侧栏 + 底部播放栏）。
     // 判定只看平台（form_factor.dart），Android 车机/平板/手机不受影响；
     // 车机模式在桌面形态下不生效（本分支先行返回）。
+    // 桌面窗口的系统栏（标题栏/边框）由原生管理，不走下面的 inset 处理。
     if (isDesktopFormFactor) {
       return DesktopShell(
         api: widget.api,
@@ -155,6 +156,32 @@ class _AppShellState extends State<AppShell> {
       );
     }
 
+    // issue #48：消费左右系统栏 inset。
+    //
+    // 车机/平板的系统导航栏在横屏时可能竖着贴在屏幕左侧或右侧（本例车机就是
+    // 左侧一条按键条），而窗口处在 edge-to-edge 时会铺到它下面；车机布局的
+    // 最左边正是 30% 宽的播放面板，不消费 inset 就会被整块盖住（标题/歌手/
+    // 最左控制键消失）。之前只有播放页切 edge-to-edge 才触发，所以表现为
+    // 「第一次正常、进过播放页再返回就坏」（issue #48）。
+    //
+    // 顶/底刻意不在这里消费：车机顶栏已手动让出 topInset，左侧面板内部也自己
+    // 算 sysPadding.top/bottom，竖屏底部另有悬浮播放条；在这里再消费一次会多
+    // 出一整条空白。SafeArea 同时把左右 inset 从子树 MediaQuery 里摘掉，
+    // 避免内层 SafeArea 重复让位。
+    // 用 Builder 取「SafeArea 之下」的 context：车机分支会把 MediaQuery
+    // copyWith 一次再下发（只改 textScaler），若用外层 context 读，会把已
+    // 被摘掉的左右 inset 原样写回去，面板又落回系统栏下面。
+    return SafeArea(
+      top: false,
+      bottom: false,
+      child: Builder(builder: _buildMobileShell),
+    );
+  }
+
+  /// 移动形态壳（车机横屏 / 手机竖屏 / 平板侧栏）。
+  ///
+  /// 左右系统栏 inset 已由 [_buildShell] 统一消费，本方法内按原始 inset 布局。
+  Widget _buildMobileShell(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final isLandscape = size.width > size.height;
 

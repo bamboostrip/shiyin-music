@@ -78,6 +78,24 @@ class CarDisplaySettingsSection extends StatelessWidget {
               ),
               const SettingsDivider(),
             ],
+            // 隐藏系统栏（issue #48）：后装车机的系统栏可能竖着贴在一侧，
+            // 车机布局最左边就是播放面板，藏起来才能整块看清。
+            SettingsSwitchTile(
+              icon: Icons.visibility_off_rounded,
+              iconColor: const Color(0xFF546E7A),
+              title: '隐藏系统栏',
+              subtitle: theme.carHideSystemBar
+                  ? '已隐藏，界面铺满整屏；从屏幕边缘滑入可临时唤出'
+                  : '隐藏车机状态栏 / 按键条，避免压住界面（默认关闭）',
+              value: theme.carHideSystemBar,
+              onChanged: (value) async {
+                final persisted = await theme.setCarHideSystemBar(value);
+                if (!persisted) {
+                  Toast.error('隐藏系统栏设置未能保存，重启后可能恢复原状');
+                }
+              },
+            ),
+            const SettingsDivider(),
             SettingsTile(
               icon: Icons.vertical_align_top_rounded,
               iconColor: const Color(0xFF00897B),
@@ -99,7 +117,7 @@ class CarDisplaySettingsSection extends StatelessWidget {
               iconColor: const Color(0xFFEF6C00),
               title: '恢复默认车机显示',
               subtitle: theme.hasCustomCarDisplay
-                  ? '缩放 100%、上下留白 0'
+                  ? '缩放 100%、上下留白 0、隐藏系统栏关闭'
                   : '当前已是默认设置',
               onTap: theme.hasCustomCarDisplay
                   ? () async {
@@ -435,5 +453,4 @@ class _CarMarginSheetState extends State<_CarMarginSheet> {
     );
   }
 }
-
 

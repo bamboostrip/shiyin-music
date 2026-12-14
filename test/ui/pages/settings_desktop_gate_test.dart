@@ -680,6 +680,9 @@ class _FakeTheme extends ChangeNotifier implements ThemeController {
   bool get hasCustomCarDisplay => false;
 
   @override
+  bool get carHideSystemBar => false;
+
+  @override
   Future<void> setCarDisplayScale(double scale) async {}
 
   @override
@@ -687,6 +690,9 @@ class _FakeTheme extends ChangeNotifier implements ThemeController {
 
   @override
   Future<void> setCarMarginBottom(double margin) async {}
+
+  @override
+  Future<bool> setCarHideSystemBar(bool enabled) async => true;
 
   @override
   Future<void> resetCarDisplay() async {}

@@ -32,6 +32,7 @@ import 'services/music_audio_handler.dart';
 import 'services/music_api.dart';
 import 'services/network_monitor.dart';
 import 'services/notification_button_slots.dart';
+import 'services/system_ui_mode_controller.dart';
 import 'services/voice_search_service.dart';
 import 'models/music_models.dart';
 import 'ui/adaptive_layout.dart';
@@ -343,6 +344,9 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
   late final ThemeController _theme;
   late final LocalMusicController _localMusic;
 
+  /// 系统栏模式的唯一 owner（issue #48）：车机隐藏系统栏 / 其余 edgeToEdge。
+  late final SystemUiModeController _systemUiMode;
+
   /// AI/外部 DeepLink（shiyin://）：仅 Android 原生侧注册，其余平台为 null。
   DeepLinkService? _deepLink;
 
@@ -582,6 +586,13 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
     // 手动切换外观模式时父级 build 不会重建（MaterialApp 由 AnimatedBuilder
     // 局部重建），需监听控制器同步主窗原生擦除底色。
     _theme.addListener(_syncWindowEraseBackground);
+    // 系统栏模式统一在这里下发给平台（issue #48）：
+    // - 之前播放页私自把窗口切成 edge-to-edge 且永不回退，返回车机主界面后
+    //   左侧面板被车机系统按键条压住；现在由本控制器按「车机模式 + 隐藏
+    //   系统栏」一条规则计算，播放页不再碰 SystemChrome。
+    // - _theme 在 main() 里已 load 完成，此处的车机模式/开关都是真实值，
+    //   首帧前就下发，不会先按默认值闪一下。
+    _systemUiMode = SystemUiModeController(theme: _theme)..start();
     _auth.restore();
     // AI/外部 DeepLink（shiyin://）：仅 Android 原生侧有 MethodChannel 实现，
     // 桌面平台不注册。start() 内部异步读取冷启动链接、对缺原生实现/非法
@@ -717,6 +728,7 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
     NotificationButtonSlots.current.removeListener(
       _onNotificationSlotsChanged,
     );
+    _systemUiMode.dispose();
     _theme.removeListener(_syncWindowEraseBackground);
     WidgetsBinding.instance.removeObserver(this);
     unawaited(NetworkMonitor.instance.stop());
