@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -11,6 +13,8 @@ import 'package:shiyin_music/services/cache_service.dart';
 import 'package:shiyin_music/services/music_api.dart';
 import 'package:shiyin_music/ui/form_factor.dart';
 import 'package:shiyin_music/ui/pages/app_shell.dart';
+import 'package:shiyin_music/ui/pages/player_page.dart';
+import 'package:shiyin_music/ui/player/player_route.dart';
 import 'package:shiyin_music/ui/widgets/car_left_player_panel.dart';
 
 /// 系统栏 inset 消费（issue #48）。
@@ -83,6 +87,16 @@ class _FakePlayerController extends ChangeNotifier
 
   @override
   Song? currentSong;
+
+  /// 播放页 `_syncKeepScreenOn` 会读这个开关。
+  @override
+  bool keepScreenOnEnabled = true;
+
+  @override
+  Future<void> setKeepScreenOnEnabled(bool enabled) async {
+    keepScreenOnEnabled = enabled;
+    notifyListeners();
+  }
 
   @override
   bool isPlaying = false;
@@ -203,6 +217,8 @@ Future<void> _pumpShell(
   required ThemeController theme,
   required EdgeInsets padding,
   Size size = const Size(900, 500),
+  _FakePlayerController? player,
+  _FakeAuthController? auth,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
@@ -227,8 +243,8 @@ Future<void> _pumpShell(
           ),
           child: AppShell(
             api: api,
-            auth: _FakeAuthController(),
-            player: _FakePlayerController(),
+            auth: auth ?? _FakeAuthController(),
+            player: player ?? _FakePlayerController(),
             cache: _FakeCache(),
             theme: theme,
             downloads: _FakeDownloadController(),
@@ -256,7 +272,7 @@ void main() {
     await theme.load();
     await theme.setCarModeEnabled(true);
     addTearDown(() async {
-      await ThemeController.instance.setCarModeEnabled(false);
+      await theme.setCarModeEnabled(false);
     });
 
     await _pumpShell(
@@ -286,7 +302,7 @@ void main() {
     await theme.load();
     await theme.setCarModeEnabled(true);
     addTearDown(() async {
-      await ThemeController.instance.setCarModeEnabled(false);
+      await theme.setCarModeEnabled(false);
     });
 
     await _pumpShell(tester, theme: theme, padding: EdgeInsets.zero);
@@ -313,6 +329,69 @@ void main() {
     expect(shellRect.right, 370);
     expect(
       MediaQuery.paddingOf(tester.element(find.byType(Scaffold).first)).left,
+      0,
+    );
+  });
+
+  testWidgets('只让位左右：top/bottom inset 仍留给页面自己消费', (tester) async {
+    final theme = ThemeController();
+    await theme.load();
+    await theme.setCarModeEnabled(true);
+    addTearDown(() async {
+      await theme.setCarModeEnabled(false);
+    });
+
+    await _pumpShell(
+      tester,
+      theme: theme,
+      padding: const EdgeInsets.only(left: 60, top: 40, bottom: 24),
+    );
+
+    // 壳子只摘 left/right：top/bottom 必须原样保留（车机顶栏与左侧面板内部
+    // 各自消费；壳子再生效一次就会多出一条空白）。
+    final padding = MediaQuery.paddingOf(
+      tester.element(find.byType(CarLeftPlayerPanel)),
+    );
+    expect(padding.left, 0);
+    expect(padding.right, 0);
+    expect(padding.top, 40);
+    expect(padding.bottom, 24);
+    // 壳子不被顶部 inset 下推（顶栏自己让位）。
+    expect(tester.getTopLeft(find.byType(CarLeftPlayerPanel)).dy, 0);
+  });
+
+  testWidgets('进播放页再返回：左右让位保持不变（issue #48 的复现路径）', (tester) async {
+    final theme = ThemeController();
+    await theme.load();
+    await theme.setCarModeEnabled(true);
+    addTearDown(() async {
+      await theme.setCarModeEnabled(false);
+    });
+
+    final player = _FakePlayerController();
+    final auth = _FakeAuthController();
+    await _pumpShell(
+      tester,
+      theme: theme,
+      player: player,
+      auth: auth,
+      padding: const EdgeInsets.only(left: 60),
+    );
+    expect(tester.getTopLeft(find.byType(CarLeftPlayerPanel)).dx, 60);
+
+    // 车机横屏走 DesktopPlayerPageRoute（根导航整屏覆盖），复现用户路径。
+    final ctx = tester.element(find.byType(CarLeftPlayerPanel));
+    final rootNav = Navigator.of(ctx, rootNavigator: true);
+    unawaited(PlayerPageRoute.open<void>(ctx, player: player, auth: auth));
+    await tester.pumpAndSettle();
+    expect(find.byType(PlayerPage), findsOneWidget);
+
+    rootNav.pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(PlayerPage), findsNothing);
+    expect(tester.getTopLeft(find.byType(CarLeftPlayerPanel)).dx, 60);
+    expect(
+      MediaQuery.paddingOf(tester.element(find.byType(CarLeftPlayerPanel))).left,
       0,
     );
   });

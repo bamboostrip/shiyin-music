@@ -154,7 +154,7 @@ void main() {
     expect(theme.carHideSystemBar, isTrue);
     expect(tester.widget<Switch>(switchFinder).value, isTrue);
     expect(
-      find.text('已隐藏，界面铺满整屏；从屏幕边缘滑入可临时唤出'),
+      find.text('已请求隐藏；Android 15+ 可能被系统忽略，从屏幕边缘滑入可临时唤出'),
       findsOneWidget,
     );
     final prefs = await SharedPreferences.getInstance();

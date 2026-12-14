@@ -152,3 +152,16 @@ flutter test
 6. 关闭车机模式后所有页面恢复原样（普通用户路径）。
 7. 搜索/重命名等输入场景（若车机有输入法）候选栏与文字位置正常。
 8. PC 桌面端行为完全不变（车机显示分节不出现）。
+
+## 增补：issue #48（2026-12-14）
+
+「非目标」里的「不做沉浸式全屏」已有条件解除：
+
+- 播放页三处无条件 `edgeToEdge` 已收敛到唯一 owner `SystemUiModeController`
+  （`lib/services/system_ui_mode_controller.dart`）：车机模式 + 新增开关
+  `theme.car_hide_system_bar`（设置 → 车机显示 → 隐藏系统栏，默认关）才下发
+  `immersiveSticky`，其余一律 `edgeToEdge`。
+- 车机/竖屏壳子开始消费左右 `MediaQuery.padding`（`AppShell` 外层 `SafeArea`），
+  修掉「进过播放页返回后左侧面板被车机系统按键条压住」。
+- 仍然成立的部分：`immersiveSticky` 管不到 launcher 自绘的悬浮条，也不保证在
+  Android 15+（targetSdk 36）生效；那两种场景继续用手动留白 + 左右 inset 兜底。

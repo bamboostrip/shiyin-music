@@ -18,10 +18,17 @@ import '../ui/form_factor.dart';
 /// - 车机模式 + 用户开了「隐藏系统栏」→ [SystemUiMode.immersiveSticky]；
 /// - 其余情况一律 [SystemUiMode.edgeToEdge]。
 ///
+/// 注意：`immersiveSticky` 是**尽力而为**。Flutter 文档明确写着 targetSdk
+/// 35+ 需要走 edge-to-edge 迁移、API 36+ 起系统会直接忽略 leanBack /
+/// immersive / immersiveSticky —— 老车机（Android ≤14）能藏起来，新的
+/// Android 15/16 设备可能藏不住。因此真正兜住 issue #48 的是壳子对左右
+/// `MediaQuery.padding` 的消费（见 ui/pages/app_shell.dart），隐藏开关只是
+/// 车机用户的可选增强。
+///
 /// 为什么默认也要 edgeToEdge：这是 App 打开过播放页之后本来就一直所处的
 /// 状态（也是 Android 15+ / targetSdk 35+ 的默认形态），统一到这里可以
 /// 顺带消掉「首次进入与之后不一致」以及播放页切换时整窗重排一次的跳变。
-/// 必须配合壳子消费 `MediaQuery.padding`（见 [AppShell]，issue #48 已加）。
+/// 必须配合壳子消费 `MediaQuery.padding`（AppShell，issue #48 已加）。
 ///
 /// 桌面形态完全不碰系统栏（Windows 的标题栏/边框由原生窗口管理）。
 class SystemUiModeController with WidgetsBindingObserver {
@@ -69,6 +76,16 @@ class SystemUiModeController with WidgetsBindingObserver {
     sync();
   }
 
+  /// 忽略去重再下发一次。
+  ///
+  /// 用于「引擎可能还没就绪」的时机（车机开机自启时引擎先于 Activity 起来，
+  /// 生命周期已经是 resumed，不会再回调一次）：首帧后补一发即可，不必等用户
+  /// 切前台。
+  void reapply() {
+    _applied = null;
+    sync();
+  }
+
   /// 按当前设置计算并下发系统栏模式（同值去重）。
   ///
   /// 车机模式下两个设置项任一翻转都会经 ThemeController 通知触发本方法，
@@ -92,7 +109,10 @@ class SystemUiModeController with WidgetsBindingObserver {
     try {
       await SystemChrome.setEnabledSystemUIMode(mode);
     } catch (e) {
-      debugPrint('[CAR] 系统栏模式下发失败（宿主无实现，已忽略）：$e');
+      // 下发失败：清掉去重标记，等下一次 sync（设置变化 / 回前台 / reapply）
+      // 重试；否则会一直认为「已经是我要的状态」而再也不发。
+      if (_applied == mode) _applied = null;
+      debugPrint('[CAR] 系统栏模式下发失败（宿主无实现则忽略），下次重试：$e');
     }
   }
 }

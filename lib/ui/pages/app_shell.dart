@@ -180,7 +180,8 @@ class _AppShellState extends State<AppShell> {
 
   /// 移动形态壳（车机横屏 / 手机竖屏 / 平板侧栏）。
   ///
-  /// 左右系统栏 inset 已由 [_buildShell] 统一消费，本方法内按原始 inset 布局。
+  /// 左右系统栏 inset 已由外层的 `SafeArea` 摘除（子树读到的 left/right 为 0），
+  /// 本方法内只有 top/bottom 仍按原始 inset 布局。
   Widget _buildMobileShell(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final isLandscape = size.width > size.height;

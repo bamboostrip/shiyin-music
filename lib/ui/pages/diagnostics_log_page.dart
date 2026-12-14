@@ -480,8 +480,15 @@ class _DiagnosticsLogPageState extends State<DiagnosticsLogPage> {
 
   Widget _buildActionBar(List<LogEntry> entries, ColorScheme colorScheme) {
     final hasFilter = _hasFilter;
+    // issue #48：App 从启动起就是 edge-to-edge，底部按钮要给系统导航栏 /
+    // 手势条让位（12dp 是原有视觉留白，系统 inset 另外叠加）。
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        4,
+        16,
+        12 + MediaQuery.paddingOf(context).bottom,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

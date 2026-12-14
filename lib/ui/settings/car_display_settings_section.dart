@@ -85,7 +85,10 @@ class CarDisplaySettingsSection extends StatelessWidget {
               iconColor: const Color(0xFF546E7A),
               title: '隐藏系统栏',
               subtitle: theme.carHideSystemBar
-                  ? '已隐藏，界面铺满整屏；从屏幕边缘滑入可临时唤出'
+                  // Android 15+ / targetSdk 35+ 起系统会强制 edge-to-edge，
+                  // 部分版本会忽略隐藏请求，这里如实说明，别给用户「开关坏了」
+                  // 的错觉（真正兜底的是壳子对左右 inset 的消费）。
+                  ? '已请求隐藏；Android 15+ 可能被系统忽略，从屏幕边缘滑入可临时唤出'
                   : '隐藏车机状态栏 / 按键条，避免压住界面（默认关闭）',
               value: theme.carHideSystemBar,
               onChanged: (value) async {
@@ -453,4 +456,3 @@ class _CarMarginSheetState extends State<_CarMarginSheet> {
     );
   }
 }
-

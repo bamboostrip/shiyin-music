@@ -279,7 +279,7 @@ class ThemeController extends ChangeNotifier {
 
   /// 车机模式是否隐藏系统栏（issue #48；桌面恒 false）。
   ///
-  /// 由 [SystemUiModeController] 消费：开启且车机模式生效时整个 App 切到
+  /// 由 SystemUiModeController 消费：开启且车机模式生效时整个 App 切到
   /// `immersiveSticky`，系统栏不再压住界面。
   bool get carHideSystemBar =>
       isDesktopFormFactor ? false : _carHideSystemBar;
@@ -659,6 +659,9 @@ class ThemeController extends ChangeNotifier {
   /// [setCarModeEnabled]），由调用方提示用户——否则「重启后自己又变回去」
   /// 又会变成一个无解谜案（issue #24）。
   Future<bool> setCarHideSystemBar(bool enabled) async {
+    // 与 getter 对齐：桌面形态恒中性，不写盘（否则会出现「写得进、读不出」，
+    // 「恢复默认」瓦片还一直是灰的）。
+    if (isDesktopFormFactor) return true;
     if (_carHideSystemBar == enabled) return true;
     _carHideSystemBar = enabled;
     final persisted = await _persistBool(_carHideSystemBarKey, enabled);

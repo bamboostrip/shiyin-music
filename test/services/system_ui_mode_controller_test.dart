@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -181,5 +183,24 @@ void main() {
 
     expect(modes, isEmpty);
     expect(controller.appliedMode, isNull);
+  });
+
+  test('全仓库只有 SystemUiModeController 下发系统栏模式（防止再次散落回页面）', () {
+    // issue #48 的根因就是播放页私自下发；这条守卫让「又有人加一处
+    // setEnabledSystemUIMode」在 CI 立刻暴露，而不是等用户报「返回后左边
+    // 显示不全」。
+    const allowed = 'lib/services/system_ui_mode_controller.dart';
+    final lib = Directory('lib');
+    expect(lib.existsSync(), isTrue, reason: 'flutter test 的工作目录应是工程根');
+    final offenders = <String>[];
+    for (final entity in lib.listSync(recursive: true)) {
+      if (entity is! File || !entity.path.endsWith('.dart')) continue;
+      final path = entity.path.replaceAll(r'\', '/');
+      if (path == allowed) continue;
+      if (entity.readAsStringSync().contains('setEnabledSystemUIMode')) {
+        offenders.add(path);
+      }
+    }
+    expect(offenders, isEmpty);
   });
 }

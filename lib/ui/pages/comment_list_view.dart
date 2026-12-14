@@ -200,8 +200,13 @@ class _CommentListViewState extends State<CommentListView>
       );
     }
 
+    // issue #48：App 从启动起就是 edge-to-edge，滚动体末尾要给系统导航栏 /
+    // 手势条让位，否则最后一条评论会被压在系统栏下面。
     return ListView.builder(
       controller: _scrollController,
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.paddingOf(context).bottom + 8,
+      ),
       itemCount: _comments.length + (_hasMore ? 1 : 0),
       itemBuilder: (context, index) {
         if (index == _comments.length) {

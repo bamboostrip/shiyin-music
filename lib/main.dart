@@ -593,6 +593,12 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
     // - _theme 在 main() 里已 load 完成，此处的车机模式/开关都是真实值，
     //   首帧前就下发，不会先按默认值闪一下。
     _systemUiMode = SystemUiModeController(theme: _theme)..start();
+    // 首帧后补发一次：车机开机自启场景下引擎可能先于 Activity 就绪，
+    // initState 这次调用若打到还没注册的通道，生命周期也不会再给 resumed
+    // 回调，只能靠这里兜底（否则「隐藏系统栏」会静默不生效）。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _systemUiMode.reapply();
+    });
     _auth.restore();
     // AI/外部 DeepLink（shiyin://）：仅 Android 原生侧有 MethodChannel 实现，
     // 桌面平台不注册。start() 内部异步读取冷启动链接、对缺原生实现/非法
