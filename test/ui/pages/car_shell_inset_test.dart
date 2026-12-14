@@ -11,6 +11,7 @@ import 'package:shiyin_music/controllers/theme_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/services/cache_service.dart';
 import 'package:shiyin_music/services/music_api.dart';
+import 'package:shiyin_music/ui/car_display_viewport.dart';
 import 'package:shiyin_music/ui/form_factor.dart';
 import 'package:shiyin_music/ui/pages/app_shell.dart';
 import 'package:shiyin_music/ui/pages/player_page.dart';
@@ -219,6 +220,9 @@ Future<void> _pumpShell(
   Size size = const Size(900, 500),
   _FakePlayerController? player,
   _FakeAuthController? auth,
+  /// 非 null 时按 main.dart 的层级再包一层 [CarDisplayViewport]
+  /// （车机显示缩放 / 上下留白），验证 inset 让位在变换之后依然成立。
+  ({double scale, double marginTop, double marginBottom})? viewport,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
@@ -233,24 +237,43 @@ Future<void> _pumpShell(
       (i) => PlaylistSummary(id: 'pl_$i', title: '歌单$i', coverUrl: null),
     );
 
+  final shell = AppShell(
+    api: api,
+    auth: auth ?? _FakeAuthController(),
+    player: player ?? _FakePlayerController(),
+    cache: _FakeCache(),
+    theme: theme,
+    downloads: _FakeDownloadController(),
+    localMusic: _FakeLocalMusicController(),
+  );
+  MediaQuery withPadding(BuildContext context, Widget child) => MediaQuery(
+    data: MediaQuery.of(
+      context,
+    ).copyWith(padding: padding, viewPadding: padding),
+    child: child,
+  );
+
   await tester.pumpWidget(
     MaterialApp(
+      builder: viewport == null
+          ? null
+          // 与 main.dart 同构：padding 在 viewport 之上，viewport 在 shell 之上。
+          : (context, child) => withPadding(
+              context,
+              CarDisplayViewport.maybe(
+                enabled: true,
+                scale: viewport.scale,
+                marginTop: viewport.marginTop,
+                marginBottom: viewport.marginBottom,
+                child: child ?? const SizedBox.shrink(),
+              ),
+            ),
       home: Builder(
-        builder: (context) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(
-            padding: padding,
-            viewPadding: padding,
-          ),
-          child: AppShell(
-            api: api,
-            auth: auth ?? _FakeAuthController(),
-            player: player ?? _FakePlayerController(),
-            cache: _FakeCache(),
-            theme: theme,
-            downloads: _FakeDownloadController(),
-            localMusic: _FakeLocalMusicController(),
-          ),
-        ),
+        // viewport 分支里 padding 已经在 builder 层注入（与 main.dart 同构）；
+        // 这里再注一次会把真实 inset 写回已折算的虚拟 MediaQuery，让物理让位
+        // 被缩放多放大一次（60 → 69）。
+        builder: (context) =>
+            viewport == null ? withPadding(context, shell) : shell,
       ),
     ),
   );
@@ -394,5 +417,67 @@ void main() {
       MediaQuery.paddingOf(tester.element(find.byType(CarLeftPlayerPanel))).left,
       0,
     );
+  });
+
+  testWidgets('车机显示缩放 / 上下留白开启时，让位在变换之后依然成立', (tester) async {
+    final theme = ThemeController();
+    await theme.load();
+    await theme.setCarModeEnabled(true);
+    addTearDown(() async {
+      await theme.setCarModeEnabled(false);
+    });
+
+    // 真机路径：main.dart 把 CarDisplayViewport 包在壳子外面（缩放 115% +
+    // 上下留白 20/10）。虚拟 MediaQuery 的 inset 会先除以 scale，再由变换
+    // 乘回去，物理坐标必须仍等于系统栏宽度。
+    await _pumpShell(
+      tester,
+      theme: theme,
+      padding: const EdgeInsets.only(left: 60),
+      size: const Size(960, 500),
+      viewport: (scale: 1.15, marginTop: 20, marginBottom: 10),
+    );
+
+    final panel = find.byType(CarLeftPlayerPanel);
+    expect(tester.getTopLeft(panel).dx, moreOrLessEquals(60, epsilon: 0.6));
+    expect(tester.getTopLeft(panel).dy, moreOrLessEquals(20, epsilon: 0.6));
+    expect(MediaQuery.paddingOf(tester.element(panel)).left, 0);
+    // 面板没有跑出屏幕右边界。
+    expect(tester.getRect(panel).right, lessThanOrEqualTo(960));
+  });
+
+  testWidgets('修复后布局 == 首次进入（未 edge-to-edge）的布局，只是整体右移系统栏宽度', (tester) async {
+    final theme = ThemeController();
+    await theme.load();
+    await theme.setCarModeEnabled(true);
+    addTearDown(() async {
+      await theme.setCarModeEnabled(false);
+    });
+
+    // 基线：窗口已被系统栏让开（用户说的「第一次进入正常」），padding=0。
+    // 两侧都取 ≥960 逻辑宽，避开面板最小宽度档位（<960 → 320）的翻转，
+    // 这样「可用宽度相同」才是同口径比较。
+    await _pumpShell(
+      tester,
+      theme: theme,
+      padding: EdgeInsets.zero,
+      size: const Size(1000, 500),
+    );
+    final fitted = tester.getRect(find.byType(CarLeftPlayerPanel));
+
+    // 修复后：窗口铺满整屏（edge-to-edge），左侧系统栏 60 由壳子消费。
+    await _pumpShell(
+      tester,
+      theme: theme,
+      padding: const EdgeInsets.only(left: 60),
+      size: const Size(1060, 500),
+    );
+    final fixed = tester.getRect(find.byType(CarLeftPlayerPanel));
+
+    // 可用宽度相同 → 面板宽度一致；整块正好右移一个系统栏宽度。
+    expect(fixed.width, moreOrLessEquals(fitted.width, epsilon: 0.5));
+    expect(fixed.left - fitted.left, moreOrLessEquals(60, epsilon: 0.5));
+    expect(fixed.right, moreOrLessEquals(fitted.right + 60, epsilon: 0.5));
+    expect(fixed.right, lessThanOrEqualTo(1060));
   });
 }
