@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shiyin_music/controllers/player_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
+import 'package:shiyin_music/ui/player/karaoke_painter.dart';
 import 'package:shiyin_music/ui/player/lyric_line_motion.dart';
+import 'package:shiyin_music/ui/player/lyric_karaoke_text.dart';
 import 'package:shiyin_music/ui/player/mobile_lyric_list.dart';
 
 class _FakePlayerController extends ChangeNotifier implements PlayerController {
@@ -668,5 +670,87 @@ void main() {
       );
       expect(inlineStyleOf(tester, '第二句歌词').fontWeight, FontWeight.w500);
     });
+  });
+
+  // issue #49：非当前行是 Text（靠 Column 居中也能"看起来居中"），当前行却是
+  // KaraokeLinePainter 自绘——对齐必须真的传进 painter 并撑满段宽，否则高亮行
+  // 会恒靠左，用户在设置里选「居中」也毫无反应。
+  group('逐字高亮行跟随对齐设置（issue #49）', () {
+    LyricLine wordedLine() => const LyricLine(
+      time: Duration.zero,
+      // 故意用短句：短句的段宽最容易收缩成固有宽（issue #49 的触发形态），
+      // 长句撑满行宽反而看不出问题。
+      text: 'Oh hey',
+      words: [
+        LyricWord(
+          time: Duration.zero,
+          duration: Duration(milliseconds: 400),
+          text: 'Oh ',
+        ),
+        LyricWord(
+          time: Duration(milliseconds: 400),
+          duration: Duration(milliseconds: 800),
+          text: 'hey',
+        ),
+      ],
+    );
+
+    /// 播放中且有逐字时间戳 → 当前行走 LyricText / KaraokeLinePainter。
+    Future<KaraokeLinePainter> pumpPlayingLine(
+      WidgetTester tester,
+      LyricTextAlignment alignment,
+    ) async {
+      final lyrics = [wordedLine()];
+      await tester.pumpWidget(
+        _wrap(
+          MobileLyricList(
+            player: _FakePlayerController(
+              initialIsPlaying: true,
+              initialPosition: const Duration(milliseconds: 900),
+            )..lyrics = lyrics,
+            songHash: 'hash1',
+            lyrics: lyrics,
+            activeIndex: 0,
+            showTranslation: false,
+            showRomanization: false,
+            lyricScale: 1.0,
+            isPageVisible: true,
+            appearance: LyricAppearance(alignment: alignment),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final customPaint = tester.widget<CustomPaint>(
+        find
+            .descendant(
+              of: find.byType(LyricText),
+              matching: find.byType(CustomPaint),
+            )
+            .first,
+      );
+      // 排版资源由 LyricText 的 State 持有并释放，测试不要插手。
+      return customPaint.painter! as KaraokeLinePainter;
+    }
+
+    for (final alignment in LyricTextAlignment.values) {
+      testWidgets('${alignment.label}：高亮行拿到同一对齐且段宽撑满整行', (tester) async {
+        final painter = await pumpPlayingLine(tester, alignment);
+
+        expect(
+          tester.widget<LyricText>(find.byType(LyricText)).textAlign,
+          alignment.textAlign,
+          reason: '对齐必须传进 LyricText（漏传会退回 TextAlign.start，高亮行恒靠左）',
+        );
+        expect(painter.textAlign, alignment.textAlign);
+        // SizedBox 360 - ListView 左右各 20 内边距 = 320：段宽必须等于整行宽，
+        // textAlign 才有分配空间（见 karaoke_painter 的 minWidth 说明）。
+        expect(
+          painter.width,
+          320,
+          reason: '${alignment.label} 的段宽应撑满整行，而不是收缩成文本固有宽',
+        );
+      });
+    }
   });
 }

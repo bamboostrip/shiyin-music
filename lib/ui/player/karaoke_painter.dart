@@ -22,6 +22,20 @@ class KaraokeLinePainter extends CustomPainter {
     required this.maxLines,
     required this.maxWidth,
   }) : _ownsPainters = true {
+    // 对齐修复（issue #49）。TextPainter 的对齐不只靠段落内部：它还会按
+    // `paintOffset = alignment × (contentWidth − paragraph.width)` 平移绘制，
+    // 而 `contentWidth = clamp(最长行固有宽, minWidth, maxWidth)`。原来只传
+    // maxWidth、minWidth 缺省 0，于是「不换行的短句」contentWidth 收缩成文本
+    // 固有宽，差值变负数，偏移正好把段落内的居中抵消掉——字形落回行首。
+    // 这就是「居中/向右」对普通 Text 行有效（由 Column 居中兜底）、对当前逐字
+    // 高亮行却无效的原因（换行的长句固有宽已到 maxWidth，看不出问题）。
+    // 整页多行路径把 minWidth 也撑到 maxWidth：contentWidth == paragraph.width，
+    // 偏移恒为 0，对齐完全由段落按整行宽分配。
+    // 单行/海报跑马灯（maxLines == 1 或宽度无界）必须保持固有宽，否则
+    // MarqueeSingleLine 会拿到整行宽、跑马灯不再滚动。
+    final double layoutMaxWidth = maxLines == 1 ? double.infinity : maxWidth;
+    final bool stretchToRowWidth = maxLines != 1 && maxWidth.isFinite;
+    final double layoutMinWidth = stretchToRowWidth ? maxWidth : 0.0;
     _textPainter = TextPainter(
       text: TextSpan(
         text: line.text,
@@ -30,7 +44,7 @@ class KaraokeLinePainter extends CustomPainter {
       textDirection: textDirection,
       textAlign: textAlign,
       maxLines: maxLines,
-    )..layout(maxWidth: maxLines == 1 ? double.infinity : maxWidth);
+    )..layout(minWidth: layoutMinWidth, maxWidth: layoutMaxWidth);
     // 高亮 painter 必须与主 painter 共享同一份排版参数（仅颜色不同），
     // 否则逐字裁剪矩形会与高亮文字错位。paint() 只做裁剪与复绘。
     _highlightPainter = TextPainter(
@@ -41,7 +55,7 @@ class KaraokeLinePainter extends CustomPainter {
       textDirection: textDirection,
       textAlign: textAlign,
       maxLines: maxLines,
-    )..layout(maxWidth: maxLines == 1 ? double.infinity : maxWidth);
+    )..layout(minWidth: layoutMinWidth, maxWidth: layoutMaxWidth);
   }
 
   KaraokeLinePainter._reuse({
@@ -152,6 +166,14 @@ class KaraokeLinePainter extends CustomPainter {
     return oldDelegate.position != position ||
         oldDelegate.line != line ||
         oldDelegate.style != style ||
-        oldDelegate.maxWidth != maxWidth;
+        oldDelegate.maxWidth != maxWidth ||
+        // 排版参数/颜色变更必须重绘（issue #49）：位置不变时（暂停、同一帧内
+        // 刚改完设置）CustomPaint 会因 shouldRepaint 为 false 保留旧图层，
+        // 高亮行就停在旧对齐上，直到下一次位置回调。
+        oldDelegate.maxLines != maxLines ||
+        oldDelegate.textAlign != textAlign ||
+        oldDelegate.textDirection != textDirection ||
+        oldDelegate.baseColor != baseColor ||
+        oldDelegate.activeColor != activeColor;
   }
 }
