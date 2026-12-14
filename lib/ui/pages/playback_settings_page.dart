@@ -65,8 +65,14 @@ class PlaybackSettingsPage extends StatelessWidget {
       body: AnimatedBuilder(
         animation: player,
         builder: (context, _) {
+          // 底部留白之外再给系统导航栏让位（窗口在系统栏下面时，issue #48）。
           return ListView(
-            padding: const EdgeInsets.fromLTRB(18, 10, 18, 32),
+            padding: EdgeInsets.fromLTRB(
+              18,
+              10,
+              18,
+              32 + MediaQuery.paddingOf(context).bottom,
+            ),
             children: [
               PlaybackSettingsSection(
                 api: api,

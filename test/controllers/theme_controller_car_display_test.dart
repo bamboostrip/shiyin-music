@@ -24,6 +24,7 @@ void main() {
     expect(theme.carDisplayScale, 1.0);
     expect(theme.carMarginTop, 0.0);
     expect(theme.carMarginBottom, 0.0);
+    expect(theme.carHideSystemBar, isFalse);
     expect(theme.hasCustomCarDisplay, isFalse);
   });
 
@@ -94,6 +95,7 @@ void main() {
       'theme.car_display_scale': 1.3,
       'theme.car_margin_top': 40.0,
       'theme.car_margin_bottom': 20.0,
+      'theme.car_hide_system_bar': true,
     });
     final theme = ThemeController();
     await theme.load();
@@ -101,6 +103,44 @@ void main() {
     expect(theme.carDisplayScale, 1.0);
     expect(theme.carMarginTop, 0.0);
     expect(theme.carMarginBottom, 0.0);
+    expect(theme.carHideSystemBar, isFalse);
     expect(theme.hasCustomCarDisplay, isFalse);
+  });
+
+  test('隐藏系统栏（issue #48）：默认关、可持久化、随恢复默认一并复位', () async {
+    SharedPreferences.setMockInitialValues({});
+    final first = ThemeController();
+    await first.load();
+    expect(first.carHideSystemBar, isFalse);
+    expect(first.hasCustomCarDisplay, isFalse);
+
+    expect(await first.setCarHideSystemBar(true), isTrue);
+    expect(first.carHideSystemBar, isTrue);
+    // 只开这一个开关，也算「偏离默认」，恢复默认瓦片不能是灰的。
+    expect(first.hasCustomCarDisplay, isTrue);
+
+    final second = ThemeController();
+    await second.load();
+    expect(second.carHideSystemBar, isTrue);
+
+    await second.resetCarDisplay();
+    expect(second.carHideSystemBar, isFalse);
+    expect(second.hasCustomCarDisplay, isFalse);
+
+    final third = ThemeController();
+    await third.load();
+    expect(third.carHideSystemBar, isFalse);
+  });
+
+  test('隐藏系统栏同值幂等：重复设置不写盘也不抛错', () async {
+    SharedPreferences.setMockInitialValues({});
+    final theme = ThemeController();
+    await theme.load();
+
+    expect(await theme.setCarHideSystemBar(false), isTrue);
+    expect(theme.carHideSystemBar, isFalse);
+    expect(await theme.setCarHideSystemBar(true), isTrue);
+    expect(await theme.setCarHideSystemBar(true), isTrue);
+    expect(theme.carHideSystemBar, isTrue);
   });
 }

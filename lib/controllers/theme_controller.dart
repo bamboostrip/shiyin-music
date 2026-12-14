@@ -115,6 +115,14 @@ class ThemeController extends ChangeNotifier {
   static const _carMarginTopKey = 'theme.car_margin_top';
   static const _carMarginBottomKey = 'theme.car_margin_bottom';
 
+  /// 车机模式「隐藏系统栏」（issue #48）：把状态栏 / 导航栏整个藏起来。
+  ///
+  /// 后装车机的系统栏可能贴在左右侧（本例是左侧竖排按键条），而且播放页
+  /// 一旦切到 edge-to-edge，主界面就会落到系统栏下面。隐藏系统栏是最直接
+  /// 的回避方式；默认关闭——藏起来后部分车机要从屏幕边缘滑入才能找回
+  /// Home/返回键。
+  static const _carHideSystemBarKey = 'theme.car_hide_system_bar';
+
   /// 全局字体大小档位（1.0 标准 / 1.1 大 / 1.2 特大 / 1.3 超大）。
   ///
   /// 车机模式会再乘 [carModeFontScaleFactor]（1.12），四档在车机上分别是
@@ -183,6 +191,7 @@ class ThemeController extends ChangeNotifier {
   double _carDisplayScale = 1.0;
   double _carMarginTop = 0;
   double _carMarginBottom = 0;
+  bool _carHideSystemBar = false;
   // 车机检测结果缓存（设备不变，启动时检测一次）。
   bool _isAutomotiveDevice = false;
 
@@ -268,9 +277,19 @@ class ThemeController extends ChangeNotifier {
   /// 车机底部安全留白（逻辑像素，0 = 仅依赖系统 inset）。
   double get carMarginBottom => isDesktopFormFactor ? 0 : _carMarginBottom;
 
+  /// 车机模式是否隐藏系统栏（issue #48；桌面恒 false）。
+  ///
+  /// 由 SystemUiModeController 消费：开启且车机模式生效时整个 App 切到
+  /// `immersiveSticky`，系统栏不再压住界面。
+  bool get carHideSystemBar =>
+      isDesktopFormFactor ? false : _carHideSystemBar;
+
   /// 车机显示是否偏离默认值（用于设置页「恢复默认」置灰与副标题）。
   bool get hasCustomCarDisplay =>
-      carDisplayScale != 1.0 || carMarginTop != 0 || carMarginBottom != 0;
+      carDisplayScale != 1.0 ||
+      carMarginTop != 0 ||
+      carMarginBottom != 0 ||
+      carHideSystemBar;
 
   /// 是否使用了非默认种子色。
   bool get hasCustomSeedColor => _seedColor != defaultSeedColor;
@@ -471,6 +490,7 @@ class ThemeController extends ChangeNotifier {
     _carMarginBottom = (prefs.getDouble(_carMarginBottomKey) ?? 0.0)
         .clamp(0.0, carMarginMax)
         .toDouble();
+    _carHideSystemBar = prefs.getBool(_carHideSystemBarKey) ?? false;
     final opacity = prefs.getDouble(_bgOpacityKey);
     if (opacity != null) {
       _backgroundOpacity = opacity.clamp(0.0, 0.8);
@@ -633,20 +653,39 @@ class ThemeController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 恢复车机显示默认值（缩放 1.0、上下留白 0）。
+  /// 设置车机模式是否隐藏系统栏（issue #48）。
+  ///
+  /// 返回是否已成功落盘。写失败时本次会话仍按用户选择生效（同
+  /// [setCarModeEnabled]），由调用方提示用户——否则「重启后自己又变回去」
+  /// 又会变成一个无解谜案（issue #24）。
+  Future<bool> setCarHideSystemBar(bool enabled) async {
+    // 与 getter 对齐：桌面形态恒中性，不写盘（否则会出现「写得进、读不出」，
+    // 「恢复默认」瓦片还一直是灰的）。
+    if (isDesktopFormFactor) return true;
+    if (_carHideSystemBar == enabled) return true;
+    _carHideSystemBar = enabled;
+    final persisted = await _persistBool(_carHideSystemBarKey, enabled);
+    notifyListeners();
+    return persisted;
+  }
+
+  /// 恢复车机显示默认值（缩放 1.0、上下留白 0、关闭隐藏系统栏）。
   Future<void> resetCarDisplay() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_carDisplayScaleKey);
     await prefs.remove(_carMarginTopKey);
     await prefs.remove(_carMarginBottomKey);
+    await prefs.remove(_carHideSystemBarKey);
     if (_carDisplayScale == 1.0 &&
         _carMarginTop == 0.0 &&
-        _carMarginBottom == 0.0) {
+        _carMarginBottom == 0.0 &&
+        !_carHideSystemBar) {
       return;
     }
     _carDisplayScale = 1.0;
     _carMarginTop = 0;
     _carMarginBottom = 0;
+    _carHideSystemBar = false;
     notifyListeners();
   }
 

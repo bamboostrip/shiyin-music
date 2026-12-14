@@ -429,11 +429,15 @@ class _FakeTheme extends ChangeNotifier implements ThemeController {
   @override
   bool get hasCustomCarDisplay => false;
   @override
+  bool get carHideSystemBar => false;
+  @override
   Future<void> setCarDisplayScale(double scale) async {}
   @override
   Future<void> setCarMarginTop(double margin) async {}
   @override
   Future<void> setCarMarginBottom(double margin) async {}
+  @override
+  Future<bool> setCarHideSystemBar(bool enabled) async => true;
   @override
   Future<void> resetCarDisplay() async {}
 

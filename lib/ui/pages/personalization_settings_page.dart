@@ -52,8 +52,14 @@ class _PersonalizationSettingsPageState
         animation: widget.themeController,
         builder: (context, _) {
           final tc = widget.themeController;
+          // 底部留白之外再给系统导航栏让位（窗口在系统栏下面时，issue #48）。
           return ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+            padding: EdgeInsets.fromLTRB(
+              16,
+              8,
+              16,
+              32 + MediaQuery.paddingOf(context).bottom,
+            ),
             children: [
               // ===== 外观模式 =====
               SectionHeader(title: '外观模式'),

@@ -152,3 +152,46 @@ flutter test
 6. 关闭车机模式后所有页面恢复原样（普通用户路径）。
 7. 搜索/重命名等输入场景（若车机有输入法）候选栏与文字位置正常。
 8. PC 桌面端行为完全不变（车机显示分节不出现）。
+
+## 增补：issue #48（2026-12-14）
+
+「非目标」里的「不做沉浸式全屏」已有条件解除：
+
+- 播放页三处无条件 `edgeToEdge` 已收敛到唯一 owner `SystemUiModeController`
+  （`lib/services/system_ui_mode_controller.dart`）：车机模式 + 新增开关
+  `theme.car_hide_system_bar`（设置 → 车机显示 → 隐藏系统栏，默认关）才下发
+  `immersiveSticky`，其余一律 `edgeToEdge`。
+- 车机/竖屏壳子开始消费左右 `MediaQuery.padding`（`AppShell` 外层 `SafeArea`），
+  修掉「进过播放页返回后左侧面板被车机系统按键条压住」。
+- 仍然成立的部分：`immersiveSticky` 管不到 launcher 自绘的悬浮条，也不保证在
+  Android 15+（targetSdk 36）生效；那两种场景继续用手动留白 + 左右 inset 兜底。
+
+### 增补二：系统栏模式在各 Android 版本上的实际行为（2026-12-14 审查后补）
+
+按 Flutter 3.44.8 引擎 `PlatformPlugin.java` 源码核实（改 Flutter 版本需复核）：
+
+| Android 版本 | `edgeToEdge` | `immersiveSticky` | 退出沉浸的正确发法 |
+| --- | --- | --- | --- |
+| 8.0–9（API 26–28） | **空操作**（引擎只在 API 29+ 处理） | 生效 | 先 `manual(top,bottom)`，`edgeToEdge` 可有可无 |
+| 10–14（API 29–34） | 生效 | 生效 | `manual` 与 `edgeToEdge` 连发，中间不等回包 |
+| 15+（API 35+） | 系统默认已是 | 被忽略 | 同上 |
+
+- API 26–28 上窗口永远停在 fitted 形态、`MediaQuery.padding` 左右恒为 0，
+  issue #48 在这些版本上本来就不会出现；但只发 `edgeToEdge` 退不出沉浸，
+  系统栏会藏到进程重启。所以 `_apply` 在退出沉浸时先用 `SystemUiMode.manual`
+  复位引擎记的 flag（Dart 侧的 `setSystemUIOverlays` 已被移除，`manual` +
+  `overlays` 是仅存的公开入口）。
+- 为什么两条要连发：`manual` 把 flag 置为 1280（去掉 `LAYOUT_HIDE_NAVIGATION`），
+  窗口先缩回 fitted、`MediaQuery.size` 少一条导航栏；`edgeToEdge` 再铺回整屏。
+  两条之间若隔一次平台往返，主线程可能刚好遍历一次，屏幕上就是一帧布局不同
+  的画面（车机左面板按全屏宽算，宽度落在 960 档位附近时会跳 60）。连发时
+  两条在同一段主线程消息里处理完，窗口管理器只看到终态。
+- 软键盘：Android 上键盘一弹出系统就强制放回系统栏，收起后不恢复，且收起后
+  1 秒内不受理隐藏请求（防恶意软件锁死导航键，见 `setEnabledSystemUIMode`
+  文档）。控制器监听 `didChangeMetrics`，在键盘收起 1.5 秒后重放；锁定期内
+  任何切到沉浸的请求（新开、关了又开）都压着不发，等定时器到点。
+- 并发：恢复的两条调用发出后不再有任何补发，平台消息按发送顺序处理，后发
+  的新请求必然最后落地。回包时只按请求序号决定要不要清「平台在沉浸态」
+  标记：已被新请求取代就不动；任一条失败则保持该标记，下次同步两条重来。
+- 「窗口在系统栏下面」的页面底部让位补齐到：外观与个性化 / 后台打断机制 /
+  播放设置 / 播放统计 / 状态栏歌词 / 桌面歌词设置（宽窄两套）。

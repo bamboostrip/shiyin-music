@@ -107,7 +107,7 @@ void main() {
     expect(find.text('分栏 · 左封面右歌词，歌名压在歌词上方'), findsOneWidget);
   });
 
-  testWidgets('分隔线不重复，且版式行与顶部留白行之间有分隔', (tester) async {
+  testWidgets('分隔线不重复，且相邻两行之间恰好一条分隔线', (tester) async {
     await tester.pumpWidget(
       _host(
         SingleChildScrollView(
@@ -138,10 +138,17 @@ void main() {
           .length,
       1,
     );
-    // 「播放页版式」与「顶部安全留白」之间应有一条（修复前没有）。
+    // 版式行与顶部留白行之间在 issue #48 后插入了「隐藏系统栏」行：
+    // 版式 → 隐藏系统栏 → 顶部留白，两侧各一条分隔线，不能缺也不能连两条。
     expect(
       dividerYs
-          .where((y) => y > bottomOf('播放页版式') && y < topOf('顶部安全留白'))
+          .where((y) => y > bottomOf('播放页版式') && y < topOf('隐藏系统栏'))
+          .length,
+      1,
+    );
+    expect(
+      dividerYs
+          .where((y) => y > bottomOf('隐藏系统栏') && y < topOf('顶部安全留白'))
           .length,
       1,
     );

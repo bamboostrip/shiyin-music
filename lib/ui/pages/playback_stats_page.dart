@@ -109,8 +109,14 @@ class _StatsContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 底部留白之外再给系统导航栏让位（窗口在系统栏下面时，issue #48）。
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        8,
+        16,
+        32 + MediaQuery.paddingOf(context).bottom,
+      ),
       children: [
         _SectionHeader(title: '总览'),
         const SizedBox(height: 8),

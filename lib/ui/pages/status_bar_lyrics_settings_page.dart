@@ -62,8 +62,14 @@ class _StatusBarLyricsSettingsPageState
 
     return Scaffold(
       appBar: AppBar(title: const Text('状态栏歌词')),
+      // 底部留白之外再给系统导航栏让位（窗口在系统栏下面时，issue #48）。
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 40),
+        padding: EdgeInsets.fromLTRB(
+          16,
+          8,
+          16,
+          40 + MediaQuery.paddingOf(context).bottom,
+        ),
         children: [
           Text(
             '将在歌曲播放时展示歌词',
