@@ -27,8 +27,14 @@ class AudioInterruptionSettingsPage extends StatelessWidget {
         body: AnimatedBuilder(
           animation: player,
           builder: (context, _) {
+            // 底部留白之外再给系统导航栏让位（窗口在系统栏下面时，issue #48）。
             return ListView(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+              padding: EdgeInsets.fromLTRB(
+                16,
+                12,
+                16,
+                32 + MediaQuery.paddingOf(context).bottom,
+              ),
               children: [
                 // Info banner
                 Container(

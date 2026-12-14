@@ -411,6 +411,9 @@ class _DesktopLyricsSettingsPageState
       body: LayoutBuilder(
         builder: (context, constraints) {
           final isWide = constraints.maxWidth >= 720;
+          // 三处滚动体的底部留白都另加系统导航栏让位（窗口在系统栏下面时，
+          // issue #48）；宽窄两套在手机横竖屏下都会出现。
+          final bottomInset = MediaQuery.paddingOf(context).bottom;
           final Widget content;
           if (isWide) {
             content = Row(
@@ -419,7 +422,7 @@ class _DesktopLyricsSettingsPageState
                 Expanded(
                   flex: 5,
                   child: ListView(
-                    padding: const EdgeInsets.fromLTRB(20, 12, 12, 24),
+                    padding: EdgeInsets.fromLTRB(20, 12, 12, 24 + bottomInset),
                     children: [
                       _buildAppearanceSection(context, colorScheme),
                       const SizedBox(height: 16),
@@ -431,7 +434,7 @@ class _DesktopLyricsSettingsPageState
                 Expanded(
                   flex: 4,
                   child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(4, 12, 20, 24),
+                    padding: EdgeInsets.fromLTRB(4, 12, 20, 24 + bottomInset),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -448,7 +451,7 @@ class _DesktopLyricsSettingsPageState
             );
           } else {
             content = ListView(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
+              padding: EdgeInsets.fromLTRB(16, 10, 16, 24 + bottomInset),
               children: [
                 const _SectionHeader(title: '效果预览'),
                 const SizedBox(height: 8),

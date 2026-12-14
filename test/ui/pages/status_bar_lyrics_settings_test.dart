@@ -118,4 +118,36 @@ void main() {
       greaterThan(const StatusBarLyricsSettings().fontSize),
     );
   });
+
+  testWidgets('底部留白叠加系统导航栏 inset（issue #48）', (tester) async {
+    Future<EdgeInsets> scrollPadding(double bottomInset) async {
+      tester.view.physicalSize = const Size(800, 1800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => bottomInset == 0
+              ? child!
+              : MediaQuery(
+                  // 三键导航栏 48dp：窗口铺到它下面时，列表末尾要能让开。
+                  data: MediaQuery.of(
+                    context,
+                  ).copyWith(padding: EdgeInsets.only(bottom: bottomInset)),
+                  child: child!,
+                ),
+          home: StatusBarLyricsSettingsPage(player: _FakePlayerController()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final padding = tester.widget<ListView>(find.byType(ListView)).padding;
+      return padding!.resolve(TextDirection.ltr);
+    }
+
+    expect(await scrollPadding(0), const EdgeInsets.fromLTRB(16, 8, 16, 40));
+    expect(
+      await scrollPadding(48),
+      const EdgeInsets.fromLTRB(16, 8, 16, 40 + 48),
+    );
+  });
 }

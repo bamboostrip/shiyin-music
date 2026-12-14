@@ -60,6 +60,7 @@ void main() {
   Future<void> pumpSettingsPage(
     WidgetTester tester, {
     Size size = const Size(1200, 1600),
+    double bottomInset = 0,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1.0;
@@ -70,6 +71,14 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
+        builder: (context, child) => bottomInset == 0
+            ? child!
+            : MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(padding: EdgeInsets.only(bottom: bottomInset)),
+                child: child!,
+              ),
         home: DesktopLyricsSettingsPage(player: player),
       ),
     );
@@ -678,5 +687,29 @@ void main() {
         expect(find.byType(LyricsKaraokeLine), findsNWidgets(2));
       },
     );
+
+    // issue #48：窗口铺到系统导航栏下面时，三处滚动体的底部留白都要叠加系统
+    // inset；宽窄两套在手机横竖屏下都会出现（分界 720）。
+    testWidgets('窄屏单列：底部留白叠加系统导航栏 inset', (tester) async {
+      await pumpSettingsPage(tester, size: const Size(600, 1600));
+      var padding = tester.widget<ListView>(find.byType(ListView)).padding;
+      expect(padding!.resolve(TextDirection.ltr), const EdgeInsets.fromLTRB(16, 10, 16, 24));
+
+      await pumpSettingsPage(tester, size: const Size(600, 1600), bottomInset: 48);
+      padding = tester.widget<ListView>(find.byType(ListView)).padding;
+      expect(padding!.resolve(TextDirection.ltr), const EdgeInsets.fromLTRB(16, 10, 16, 24 + 48));
+    });
+
+    testWidgets('宽屏双列：两处滚动体都叠加系统导航栏 inset', (tester) async {
+      await pumpSettingsPage(tester, bottomInset: 48);
+
+      final listPadding = tester.widget<ListView>(find.byType(ListView)).padding;
+      expect(listPadding!.resolve(TextDirection.ltr), const EdgeInsets.fromLTRB(20, 12, 12, 24 + 48));
+
+      final previewPadding = tester
+          .widget<SingleChildScrollView>(find.byType(SingleChildScrollView))
+          .padding;
+      expect(previewPadding!.resolve(TextDirection.ltr), const EdgeInsets.fromLTRB(4, 12, 20, 24 + 48));
+    });
   });
 }

@@ -192,8 +192,9 @@ class _AboutPageState extends State<AboutPage> {
           ] else if (_changelogLoaded) ...[
             const SliverToBoxAdapter(child: SizedBox(height: 32)),
           ],
-          // issue #48：App 从启动起就是 edge-to-edge，滚到底时最后一行要给
-          // 系统导航栏 / 手势条让位（顶部由 SliverAppBar 自己消费状态栏 inset）。
+          // issue #48：窗口在系统栏下面时（Android 10+ 启动即 edge-to-edge，iOS /
+          // Android 15+ 亦然），滚到底时最后一行要给系统导航栏 / 手势条让位
+          // （顶部由 SliverAppBar 自己消费状态栏 inset）。
           SliverToBoxAdapter(
             child: SizedBox(height: MediaQuery.paddingOf(context).bottom),
           ),

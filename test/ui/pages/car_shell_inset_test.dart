@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -213,6 +214,10 @@ Song _song(int i) =>
     Song(id: 'id_$i', title: '新歌$i', artist: '歌手$i', hash: 'hash_$i');
 
 /// 按给定左右 inset 挂载移动形态壳子。
+///
+/// [inset] 非 null 时由它驱动 MediaQuery 的 padding（调用方持有、可在测试中途
+/// 改值，用来模拟「进播放页时窗口才铺满整屏、inset 这时才出现」）；传 null 则
+/// 用恒定的 [padding]。
 Future<void> _pumpShell(
   WidgetTester tester, {
   required ThemeController theme,
@@ -220,6 +225,7 @@ Future<void> _pumpShell(
   Size size = const Size(900, 500),
   _FakePlayerController? player,
   _FakeAuthController? auth,
+  ValueListenable<EdgeInsets>? inset,
   /// 非 null 时按 main.dart 的层级再包一层 [CarDisplayViewport]
   /// （车机显示缩放 / 上下留白），验证 inset 让位在变换之后依然成立。
   ({double scale, double marginTop, double marginBottom})? viewport,
@@ -228,6 +234,15 @@ Future<void> _pumpShell(
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
+
+  final ValueListenable<EdgeInsets> insets;
+  if (inset == null) {
+    final own = ValueNotifier<EdgeInsets>(padding);
+    addTearDown(own.dispose);
+    insets = own;
+  } else {
+    insets = inset;
+  }
 
   final api = _FakeMusicApi()
     ..dailySongs = List.generate(8, (i) => _song(i))
@@ -246,12 +261,18 @@ Future<void> _pumpShell(
     downloads: _FakeDownloadController(),
     localMusic: _FakeLocalMusicController(),
   );
-  MediaQuery withPadding(BuildContext context, Widget child) => MediaQuery(
-    data: MediaQuery.of(
-      context,
-    ).copyWith(padding: padding, viewPadding: padding),
-    child: child,
-  );
+  Widget withPadding(BuildContext context, Widget child) {
+    return ValueListenableBuilder<EdgeInsets>(
+      valueListenable: insets,
+      child: child,
+      builder: (context, value, child) => MediaQuery(
+        data: MediaQuery.of(
+          context,
+        ).copyWith(padding: value, viewPadding: value),
+        child: child!,
+      ),
+    );
+  }
 
   await tester.pumpWidget(
     MaterialApp(
@@ -383,7 +404,7 @@ void main() {
     expect(tester.getTopLeft(find.byType(CarLeftPlayerPanel)).dy, 0);
   });
 
-  testWidgets('进播放页再返回：左右让位保持不变（issue #48 的复现路径）', (tester) async {
+  testWidgets('issue #48 的真实路径：进播放页时窗口才铺满整屏，返回后壳子接住新出现的 inset', (tester) async {
     final theme = ThemeController();
     await theme.load();
     await theme.setCarModeEnabled(true);
@@ -391,6 +412,10 @@ void main() {
       await theme.setCarModeEnabled(false);
     });
 
+    // 首次进入：窗口被系统按键条让开（1600 宽），Flutter 读不到任何 inset。
+    // 这正是用户说的「第一次进入正常」。
+    final inset = ValueNotifier<EdgeInsets>(EdgeInsets.zero);
+    addTearDown(inset.dispose);
     final player = _FakePlayerController();
     final auth = _FakeAuthController();
     await _pumpShell(
@@ -398,25 +423,40 @@ void main() {
       theme: theme,
       player: player,
       auth: auth,
-      padding: const EdgeInsets.only(left: 60),
+      padding: EdgeInsets.zero,
+      inset: inset,
+      size: const Size(1600, 900),
     );
-    expect(tester.getTopLeft(find.byType(CarLeftPlayerPanel)).dx, 60);
+    expect(tester.getRect(find.byType(CarLeftPlayerPanel)).left, 0);
 
-    // 车机横屏走 DesktopPlayerPageRoute（根导航整屏覆盖），复现用户路径。
+    // 车机横屏走 DesktopPlayerPageRoute（根导航整屏覆盖）。
     final ctx = tester.element(find.byType(CarLeftPlayerPanel));
     final rootNav = Navigator.of(ctx, rootNavigator: true);
     unawaited(PlayerPageRoute.open<void>(ctx, player: player, auth: auth));
     await tester.pumpAndSettle();
     expect(find.byType(PlayerPage), findsOneWidget);
 
+    // 旧实现在这一步把窗口切成 edge-to-edge 且永不回退：屏幕变成整屏
+    // （1660 宽），左侧出现 60 的系统栏 inset。壳子在播放页底下收到新的
+    // MediaQuery，必须即时让位，而不是停在首帧的布局上。
+    tester.view.physicalSize = const Size(1660, 900);
+    inset.value = const EdgeInsets.only(left: 60);
+    await tester.pumpAndSettle();
+
     rootNav.pop();
     await tester.pumpAndSettle();
     expect(find.byType(PlayerPage), findsNothing);
-    expect(tester.getTopLeft(find.byType(CarLeftPlayerPanel)).dx, 60);
-    expect(
-      MediaQuery.paddingOf(tester.element(find.byType(CarLeftPlayerPanel))).left,
-      0,
-    );
+
+    final panel = find.byType(CarLeftPlayerPanel);
+    final afterReturn = tester.getRect(panel);
+    // 面板整块站在系统栏右侧，右缘不出屏。
+    expect(afterReturn.left, 60);
+    expect(afterReturn.right, lessThanOrEqualTo(1660));
+    expect(MediaQuery.paddingOf(tester.element(panel)).left, 0);
+    // 壳子整体收在 inset 之内：左缘贴系统栏右沿，右缘贴屏幕右沿。
+    final shellRect = tester.getRect(find.byType(Scaffold).first);
+    expect(shellRect.left, 60);
+    expect(shellRect.right, 1660);
   });
 
   testWidgets('车机显示缩放 / 上下留白开启时，让位在变换之后依然成立', (tester) async {
@@ -446,7 +486,7 @@ void main() {
     expect(tester.getRect(panel).right, lessThanOrEqualTo(960));
   });
 
-  testWidgets('修复后布局 == 首次进入（未 edge-to-edge）的布局，只是整体右移系统栏宽度', (tester) async {
+  testWidgets('面板落在最小宽度档位时：可用宽度相同，修复后只是整体右移一个系统栏宽度', (tester) async {
     final theme = ThemeController();
     await theme.load();
     await theme.setCarModeEnabled(true);
@@ -455,8 +495,10 @@ void main() {
     });
 
     // 基线：窗口已被系统栏让开（用户说的「第一次进入正常」），padding=0。
-    // 两侧都取 ≥960 逻辑宽，避开面板最小宽度档位（<960 → 320）的翻转，
-    // 这样「可用宽度相同」才是同口径比较。
+    // 两侧都取 ≥960 逻辑宽，避开面板最小宽度档位（<960 → 320）的翻转；
+    // 本例两侧的面板宽都被下限 380 兜住，所以「可用宽度相同」时逐像素等价。
+    // 不在下限档位的宽屏上，面板按全屏宽的 30% 计算，会比首次进入最多宽
+    // 0.3 × 系统栏宽度——那是既有设计（≈30% 屏宽），不是本修复引入的。
     await _pumpShell(
       tester,
       theme: theme,

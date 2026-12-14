@@ -21,13 +21,25 @@ void main() {
     debugDesktopFormFactorOverride = null;
   });
 
-  Future<void> pumpPage(WidgetTester tester, ThemeController theme) async {
+  Future<void> pumpPage(
+    WidgetTester tester,
+    ThemeController theme, {
+    double bottomInset = 0,
+  }) async {
     tester.view.physicalSize = const Size(1080, 20000);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light(),
+        builder: (context, child) => bottomInset == 0
+            ? child!
+            : MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(padding: EdgeInsets.only(bottom: bottomInset)),
+                child: child!,
+              ),
         home: PersonalizationSettingsPage(themeController: theme),
       ),
     );
@@ -210,5 +222,29 @@ void main() {
     await tester.tap(find.byTooltip('取消'));
     await tester.pumpAndSettle();
     expect(find.byType(BackgroundCropPage), findsNothing);
+  });
+
+  testWidgets('底部留白叠加系统导航栏 inset（issue #48）', (tester) async {
+    // 页面自己的列表是子树里第一个 ListView（前序遍历）。
+    EdgeInsets scrollPadding() {
+      final listView = find
+          .descendant(
+            of: find.byType(PersonalizationSettingsPage),
+            matching: find.byType(ListView),
+          )
+          .first;
+      return tester
+          .widget<ListView>(listView)
+          .padding!
+          .resolve(TextDirection.ltr);
+    }
+
+    final theme = ThemeController();
+    await pumpPage(tester, theme);
+    expect(scrollPadding(), const EdgeInsets.fromLTRB(16, 8, 16, 32));
+
+    // 三键导航栏 48dp：窗口铺到它下面时，列表末尾要能让开。
+    await pumpPage(tester, theme, bottomInset: 48);
+    expect(scrollPadding(), const EdgeInsets.fromLTRB(16, 8, 16, 32 + 48));
   });
 }
