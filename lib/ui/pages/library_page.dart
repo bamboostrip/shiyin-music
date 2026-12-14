@@ -573,7 +573,7 @@ class LibraryPageState extends State<LibraryPage> {
                     ),
                   ),
 
-                  const SliverToBoxAdapter(child: SizedBox(height: 16)),
+                  const SliverToBoxAdapter(child: SizedBox(height: _kSectionGap)),
 
                   // 5. 折叠分组 2：我收藏的歌单
                   SliverToBoxAdapter(
@@ -597,7 +597,7 @@ class LibraryPageState extends State<LibraryPage> {
 
                   // 6. 折叠分组 3：收藏的专辑（若有或需要展示）
                   if (albums.isNotEmpty) ...[
-                    const SliverToBoxAdapter(child: SizedBox(height: 16)),
+                    const SliverToBoxAdapter(child: SizedBox(height: _kSectionGap)),
                     SliverToBoxAdapter(
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 18),
@@ -622,7 +622,7 @@ class LibraryPageState extends State<LibraryPage> {
                   // 默认位置（issue #45 把它前移到快捷网格，这里做成可选：
                   // 关掉开关就回到改动前的底部折叠分组）。
                   if (!widget.theme.libraryCloudInQuickGrid) ...[
-                    const SliverToBoxAdapter(child: SizedBox(height: 16)),
+                    const SliverToBoxAdapter(child: SizedBox(height: _kSectionGap)),
                     SliverToBoxAdapter(
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 18),
@@ -1211,6 +1211,33 @@ class _QuickHubTileState extends State<_QuickHubTile> {
 
 // --- 3. 折叠分组组件 (Collapsible Section) ---
 
+// --- 折叠分组的纵向节奏（issue #43 反馈「间距太大，而且各不相同」）---
+//
+// 改动前四处间距各自为政：标题上下内边距 8 + 分组内 SizedBox(6) + 分组间
+// Sliver 间隙 16 + 下一个标题的上内边距 8 —— 折叠态相邻标题之间留下 38px
+// 纯空白；更糟的是「我创建的歌单」标题行挂了两个 IconButton（行高 32），
+// 其余分组只有文字（行高 24），实测相邻两组是 70 / 62 两种节奏。
+//
+// 现在标题行强制同高、分组间距共用一个常量：
+//   折叠态标题间距 = _kSectionHeaderVerticalPadding * 2
+//                 + _kSectionHeaderMinHeight
+//                 + _kSectionGap = 4+40+4+4 = 52（四组完全一致）
+// 展开态的内容与下一个标题之间 = _kSectionContentGap + _kSectionGap
+//                 + _kSectionHeaderVerticalPadding = 16。
+// 调节奏只改这三个值，别再把间距散落回调用点。
+
+/// 标题行上下内边距。与 [_kSectionHeaderMinHeight] 相加保证可点区域 48。
+const double _kSectionHeaderVerticalPadding = 4;
+
+/// 标题行最小高度：让带 IconButton 与纯文字的分组标题一样高（原本 32 vs 24）。
+const double _kSectionHeaderMinHeight = 40;
+
+/// 相邻分组之间的纵向间距（Sliver 层）。
+const double _kSectionGap = 4;
+
+/// 展开时内容与标题之间的留白（折叠态不占位）。
+const double _kSectionContentGap = 8;
+
 class _CollapsibleSection extends StatelessWidget {
   const _CollapsibleSection({
     required this.title,
@@ -1247,49 +1274,61 @@ class _CollapsibleSection extends StatelessWidget {
               mouseCursor: SystemMouseCursors.click,
               borderRadius: BorderRadius.circular(10),
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
-                child: Row(
-                  children: [
-                    AnimatedRotation(
-                      turns: isExpanded ? 0.0 : -0.25,
-                      duration: const Duration(milliseconds: 200),
-                      curve: Curves.easeOutCubic,
-                      child: Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        size: 22,
-                        color: colorScheme.onSurface,
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      title,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w900,
-                        fontSize: 16,
-                      ),
-                    ),
-                    if (count != null) ...[
-                      const SizedBox(width: 6),
-                      Text(
-                        '$count',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: colorScheme.onSurfaceVariant,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
+                padding: const EdgeInsets.symmetric(
+                  vertical: _kSectionHeaderVerticalPadding,
+                  horizontal: 2,
+                ),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    minHeight: _kSectionHeaderMinHeight,
+                  ),
+                  child: Row(
+                    children: [
+                      AnimatedRotation(
+                        turns: isExpanded ? 0.0 : -0.25,
+                        duration: const Duration(milliseconds: 200),
+                        curve: Curves.easeOutCubic,
+                        child: Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 22,
+                          color: colorScheme.onSurface,
                         ),
                       ),
+                      const SizedBox(width: 4),
+                      Text(
+                        title,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 16,
+                        ),
+                      ),
+                      if (count != null) ...[
+                        const SizedBox(width: 6),
+                        Text(
+                          '$count',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onSurfaceVariant,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                      const Spacer(),
+                      ...?trailingActions,
                     ],
-                    const Spacer(),
-                    ...?trailingActions,
-                  ],
+                  ),
                 ),
               ),
             ),
           ),
         ),
-        const SizedBox(height: 6),
         AnimatedCrossFade(
-          firstChild: child,
+          // 内容与标题之间的留白只在展开时才有：折叠态不该为它留 6px 空转
+          // （issue #43「间距太大」的一部分）。
+          firstChild: Padding(
+            padding: const EdgeInsets.only(top: _kSectionContentGap),
+            child: child,
+          ),
           secondChild: const SizedBox.shrink(),
           crossFadeState: isExpanded
               ? CrossFadeState.showFirst

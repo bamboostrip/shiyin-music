@@ -36,6 +36,7 @@ import 'services/voice_search_service.dart';
 import 'models/music_models.dart';
 import 'ui/adaptive_layout.dart';
 import 'ui/car_display_viewport.dart';
+import 'ui/pages/library_section_controller.dart';
 import 'ui/desktop/desktop_tray.dart';
 import 'ui/desktop/desktop_window.dart';
 import 'ui/desktop/lyrics_overlay_window.dart';
@@ -135,6 +136,15 @@ Future<void> main(List<String> args) async {
     final themeWatch = Stopwatch()..start();
     await themeController.load();
     logStartup('主题读盘 +${themeWatch.elapsedMilliseconds}ms');
+    // 「我的」页分组折叠状态：必须在 runApp 之前预读一次（issue #43）。
+    // 页面的 initState 只可能异步读盘，首帧就会先按默认值画出「全部展开」，
+    // 读盘回来再演 220ms 收起——即用户报的「切到我的页歌单栏伸缩一下」。
+    // 预读后 load() 同步命中缓存，首帧即持久化状态。启动页可设为「我的」
+    // （StartupPage.mine），那种配置下闪的是冷启动第一帧，所以不能用
+    // 「AppShell 里预热」替代。内部已吞掉读盘异常，不阻断启动。
+    final sectionWatch = Stopwatch()..start();
+    await LibrarySectionController.prime();
+    logStartup('我的页折叠读盘 +${sectionWatch.elapsedMilliseconds}ms');
     // 桌面端可改键（设置 → 键盘快捷键，issue #31）：启动即读一次
     // 持久化配置，坏数据在内部回退默认表，不阻断启动。全局表同理，
     // 读完后 GlobalHotkeyService 会因控制器通知自动重新同步注册。
