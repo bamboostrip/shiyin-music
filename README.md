@@ -220,6 +220,10 @@
 
 > 各平台 Rust 交叉编译目标的完整配置，请参考 [flutter_rust_bridge 官方文档](https://cjycode.com/flutter_rust_bridge/guides/miscellaneous/setup)。
 
+> 桌面端（Windows / Linux）本版默认仍使用 Skia，避免老 GPU/驱动在桌面
+> Impeller 上出现黑屏或崩溃；需要验证 Impeller 时以环境变量
+> `SHIYIN_ENABLE_IMPELLER=1` 启动。
+
 ### 安装与运行
 
 ```bash

@@ -6,6 +6,7 @@
 #include <window_manager/window_manager_plugin.h>
 
 #include <map>
+#include <string>
 
 #include "flutter_window.h"
 #include "overlay_focus_guard.h"
@@ -145,6 +146,16 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
+
+  // Flutter 3.47+ 桌面默认启用 Impeller。3.50 首个版本先保持 Skia，
+  // 避免老 GPU/驱动在透明歌词悬浮窗、模糊背景和多窗口场景出现黑屏/崩溃；
+  // 需要验证 Impeller 时以 SHIYIN_ENABLE_IMPELLER=1 启动。
+  wchar_t enable_impeller[2] = {};
+  const DWORD enable_impeller_len = ::GetEnvironmentVariableW(
+      L"SHIYIN_ENABLE_IMPELLER", enable_impeller, 2);
+  if (enable_impeller_len != 1 || enable_impeller[0] != L'1') {
+    project.set_impeller_switch(flutter::ImpellerSwitch::Disabled);
+  }
 
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();

@@ -129,6 +129,13 @@ static void my_application_activate(GApplication* application) {
   gtk_window_set_default_size(window, 1280, 720);
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
+  // 与 Windows runner 同策略：首个 3.50 版本默认 Skia，避免老 GPU/驱动
+  // 在桌面 Impeller(OpenGLES) 路径上黑屏/崩溃；SHIYIN_ENABLE_IMPELLER=1
+  // 可显式启用 Impeller 做验证。
+  const gchar* enable_impeller = g_getenv("SHIYIN_ENABLE_IMPELLER");
+  if (enable_impeller == nullptr || g_strcmp0(enable_impeller, "1") != 0) {
+    fl_dart_project_set_enable_impeller(project, FALSE);
+  }
   fl_dart_project_set_dart_entrypoint_arguments(
       project, self->dart_entrypoint_arguments);
 
