@@ -13,7 +13,10 @@ permissions:
 
 env:
   FLUTTER_VERSION: '3.50.3'
-  JAVA_VERSION: '17'
+  # AGP 9.3.1 的 release lint 会调用 Java 21 的 List.removeLast()；
+  # 用 JDK 17 会在 image_picker_android:lintVitalAnalyzeRelease 崩溃。
+  # JDK 21 仍按 build.gradle.kts 的 source/target 17 编译。
+  JAVA_VERSION: '21'
   NDK_VERSION: '28.2.13676358'
 
 jobs:
@@ -44,7 +47,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Java (JDK 17)
+      - name: Setup Java (JDK 21)
         uses: actions/setup-java@v4
         with:
           distribution: zulu
