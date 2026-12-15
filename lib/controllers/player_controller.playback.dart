@@ -991,7 +991,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       // 返回空地址：按智能音质策略降级重试
       final fallback = PlayerQualityLogic.nextLowerQuality(audioQuality);
       if (fallback == null) return playUrl;
-      return _api.songUrl(
+      return await _api.songUrl(
         song,
         quality: fallback,
         hashOnly: _isPersonalFmQueue,

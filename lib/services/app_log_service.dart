@@ -538,12 +538,12 @@ class AppLogService {
     try {
       final custom = customDestinationDir?.trim();
       if (custom != null && custom.isNotEmpty) {
-        return _ensureDir(Directory(custom));
+        return await _ensureDir(Directory(custom));
       }
       if (!kIsWeb && Platform.isAndroid) {
         final external = await getExternalStorageDirectory();
         if (external != null) {
-          return _ensureDir(
+          return await _ensureDir(
             Directory('${external.path}${Platform.pathSeparator}shiyin_logs'),
           );
         }
@@ -551,13 +551,15 @@ class AppLogService {
           (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
         final downloads = await getDownloadsDirectory();
         if (downloads != null) {
-          return _ensureDir(
+          return await _ensureDir(
             Directory('${downloads.path}${Platform.pathSeparator}shiyin_logs'),
           );
         }
       }
       final base = await getApplicationDocumentsDirectory();
-      return _ensureDir(Directory('${base.path}${Platform.pathSeparator}logs'));
+      return await _ensureDir(
+        Directory('${base.path}${Platform.pathSeparator}logs'),
+      );
     } catch (_) {
       return null;
     }

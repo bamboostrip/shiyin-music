@@ -71,12 +71,12 @@ class PrefsCompaction {
         if (!probe.contains(migratedLyricPrefix)) return null;
         final decoded = jsonDecode(probe);
         if (decoded is! Map<String, dynamic>) return null;
-        return _apply(file, decoded, originalBytes);
+        return await _apply(file, decoded, originalBytes);
       }
 
       final decoded = jsonDecode(await file.readAsString());
       if (decoded is! Map<String, dynamic>) return null;
-      return _apply(file, decoded, originalBytes);
+      return await _apply(file, decoded, originalBytes);
     } catch (error, stack) {
       debugPrint('[时音][prefs] 启动瘦身失败（已跳过）: $error\n$stack');
       return null;
