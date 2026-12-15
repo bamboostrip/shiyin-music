@@ -12,7 +12,9 @@ permissions:
   contents: write
 
 env:
-  FLUTTER_VERSION: '3.50.3'
+  # 3.50.x 缺少 Windows ANGLE 跨引擎修复（flutter/flutter#197347），
+  # 桌面歌词创建第二个引擎会闪退；统一使用包含修复的 3.52 beta。
+  FLUTTER_VERSION: '3.52.0-0.1.pre'
   # AGP 9.3.1 的 release lint 会调用 Java 21 的 List.removeLast()；
   # 用 JDK 17 会在 image_picker_android:lintVitalAnalyzeRelease 崩溃。
   # JDK 21 仍按 build.gradle.kts 的 source/target 17 编译。
@@ -66,7 +68,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
+          channel: beta
           cache: true
 
       - name: Flutter pub get

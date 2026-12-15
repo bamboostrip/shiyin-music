@@ -212,7 +212,7 @@
 
 ### 环境要求
 
-- Flutter SDK >= 3.50.3 / Dart SDK >= 3.14.3（FVM 可通过仓库根 `.fvmrc` 自动选用）
+- Flutter SDK 3.52.0-0.1.pre（beta）/ Dart SDK 3.15.0-beta（FVM 可通过仓库根 `.fvmrc` 自动选用）
 - **Rust 工具链**（`rustup` / `rustc` / `cargo`）— 安装见 [rustup.rs](https://rustup.rs)
 - **flutter_rust_bridge 代码生成器**（仅在修改 Rust 接口时需要）：`cargo install flutter_rust_bridge_codegen --version 2.12.0`
 - **JDK 21**（Android 构建；AGP 9.3.1 的 release lint 依赖 Java 21 API，编译目标仍为 Java 17）
@@ -224,6 +224,13 @@
 > 桌面端（Windows / Linux）本版默认仍使用 Skia，避免老 GPU/驱动在桌面
 > Impeller 上出现黑屏或崩溃；需要验证 Impeller 时以环境变量
 > `SHIYIN_ENABLE_IMPELLER=1` 启动。
+
+> **为什么暂时使用 3.52 beta**：Flutter 3.50.x 在 Windows 上创建第二个
+> Flutter 引擎（桌面歌词子窗）时，会与主窗共享同一套 ANGLE/D3D11 状态并
+> 触发跨引擎竞态，表现为桌面歌词白屏并很快在 `flutter_windows.dll`
+> 内崩溃（`0xC0000005`，上游 flutter/flutter#197347）。上游的 ANGLE
+> 修复只进入了后续版本，未回补到 3.50.x；当前固定在包含该修复的
+> `3.52.0-0.1.pre`，待 3.52 稳定版发布后升级并移除本说明。
 
 ### 安装与运行
 

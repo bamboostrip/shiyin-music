@@ -18,7 +18,8 @@
     build\dist\shiyin-vX.Y.Z-windows-x64-setup.exe     # 安装版（Inno Setup，装到 %LocalAppData%\ShiYinMusic）
 
   要求:
-    - Flutter 可被找到（PATH 里有，或设置 FLUTTER_ROOT；详见 scripts/flutter-env.ps1）
+    - Flutter 可被找到（环境变量 → 项目本地 FVM `.fvm/flutter_sdk` → PATH；
+      详见 scripts/flutter-env.ps1）
     - Inno Setup 6 已安装（winget: JRSoftware.InnoSetup，或官网 jrsoftware.org/isinfo.php）
       本机 winget 精简版缺 ChineseSimplified.isl 时，脚本会自动用随仓的
       installer\Languages\ChineseSimplified.isl 补齐，保证编出中文向导。

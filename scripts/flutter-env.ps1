@@ -19,8 +19,9 @@
 .DESCRIPTION
   查找顺序：
     1. 环境变量 $env:FLUTTER_ROOT / $env:FLUTTER_HOME（Flutter 官方约定 SDK 根）
-    2. PATH 里的 flutter
-    3. 常见安装位置（含旧脚本用过的 E:\flutter\flutter，兼容老机器）
+    2. 项目本地 FVM SDK（.fvm/flutter_sdk，由 .fvmrc 决定）
+    3. PATH 里的 flutter
+    4. 常见安装位置（含旧脚本用过的 E:\flutter\flutter，兼容老机器）
 .PARAMETER SearchRoots
   自定义探测根目录（SDK 根，即 bin 的上一级）。一般不用传。
 #>
@@ -34,6 +35,11 @@ function Resolve-FlutterPath {
         $candidate = Join-Path $root 'bin\flutter.bat'
         if (Test-Path -LiteralPath $candidate) { return $candidate }
     }
+
+    # 项目本地 FVM 优先于 PATH：PATH 里可能还是旧版 Flutter，而 .fvmrc 已
+    # 切到包含 Windows ANGLE 修复的版本；不优先使用会把旧引擎打进安装包。
+    $localFvm = Join-Path (Split-Path -Parent $PSScriptRoot) '.fvm\flutter_sdk\bin\flutter.bat'
+    if (Test-Path -LiteralPath $localFvm) { return $localFvm }
 
     $cmd = Get-Command flutter -ErrorAction SilentlyContinue
     if ($cmd -and $cmd.Source) { return $cmd.Source }

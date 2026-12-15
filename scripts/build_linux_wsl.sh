@@ -34,7 +34,7 @@
 set -euo pipefail
 
 REPO_WIN_PATH="${REPO_WIN_PATH:-/mnt/d/AllCode/flutter/shiyin-music}"
-FLUTTER_VERSION="${FLUTTER_VERSION:-3.50.3}"
+FLUTTER_VERSION="${FLUTTER_VERSION:-3.52.0-0.1.pre}"
 BUILD_TYPE="release"
 DO_SYNC=1
 
@@ -89,7 +89,7 @@ cargo --version >/dev/null 2>&1 || { echo "cargo 不可用，无法继续" >&2; 
 
 # ---------- 3. Flutter SDK（Linux 版，勿复用 /mnt/c 的 Windows SDK，会互写坏 cache） ----------
 if [ ! -x "$FLUTTER_DIR/bin/flutter" ]; then
-  log "下载 Flutter $FLUTTER_VERSION (Linux stable)"
+  log "下载 Flutter $FLUTTER_VERSION (Linux)"
   RELEASES_JSON=$(curl -fsSL \
     https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json)
   ARCHIVE=$(echo "$RELEASES_JSON" | python3 -c "
@@ -99,7 +99,7 @@ base = data['base_url']
 target = None
 stable_hash = data['current_release']['stable']
 for r in data['releases']:
-    if r.get('version') == '$FLUTTER_VERSION' and r.get('channel') == 'stable':
+    if r.get('version') == '$FLUTTER_VERSION':
         target = r
         break
 if target is None:

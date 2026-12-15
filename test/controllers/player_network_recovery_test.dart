@@ -352,9 +352,11 @@ void main() {
       api = _MockMusicApi();
       controller = PlayerController(api, handler);
       disposedOnce = false;
-      // 生产 5s 太慢：每个用例只关心「周期到了以后做什么」。
+      // 生产 5s 太慢：每个用例只关心「周期到了以后做什么」。留足 20 次
+      // 零延时让出的余量：3.52 测试绑定下 settle() 可能超过 20ms，周期
+      // 太短会在断言前就自动探测并续播，导致测试抢跑。
       controller.networkRecoveryProbeInterval = const Duration(
-        milliseconds: 20,
+        milliseconds: 200,
       );
     });
 
@@ -409,7 +411,7 @@ void main() {
       expect(handler.loadedHashes, [song.hash], reason: '前置：武装阶段还没重播');
 
       // 出隧道：下一个探测周期即可达 → 从 42s 续播。
-      await advance(120);
+      await advance(300);
       await settle();
 
       expect(handler.loadedHashes, [song.hash, song.hash], reason: '应重新加载同一首歌');
@@ -441,8 +443,8 @@ void main() {
       await interruptByNetworkError();
       expect(controller.isNetworkRecoveryArmed, isTrue);
 
-      // 隧道里连续 5 个周期（≈100ms）：探测全失败。
-      await advance(120);
+      // 隧道里连续 5 个周期（5×200ms）：探测全失败。
+      await advance(1100);
       await settle();
 
       expect(handler.loadedHashes, [
@@ -458,7 +460,7 @@ void main() {
 
       // 出隧道。
       NetworkMonitor.instance.probeOverride = (_) async => true;
-      await advance(120);
+      await advance(300);
       await settle();
 
       expect(handler.loadedHashes, [song.hash, song.hash]);
@@ -484,7 +486,7 @@ void main() {
 
       // 再等若干个周期：不得出现任何自动 loadSong（用户接管后只剩他点的这一次）。
       final loadsAfterTakeover = handler.loadedHashes.length;
-      await advance(150);
+      await advance(900);
       await settle();
       expect(handler.loadedHashes.length, loadsAfterTakeover);
       expect(controller.networkRecoveryAttempts, 0);
@@ -501,7 +503,7 @@ void main() {
       controller.armNetworkRecoveryForTest(song, const Duration(seconds: 10));
       expect(controller.isNetworkRecoveryArmed, isTrue);
 
-      await advance(400);
+      await advance(1200);
       await settle();
 
       expect(
@@ -512,7 +514,7 @@ void main() {
       expect(controller.isNetworkRecoveryArmed, isFalse, reason: '次数用尽后彻底收手');
       expect(controller.isPlaying, isFalse);
 
-      await advance(200);
+      await advance(600);
       await settle();
       expect(api.songUrlCalls, 4, reason: '收手后不得再有任何解析请求');
     });

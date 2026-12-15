@@ -18,7 +18,7 @@ permissions:
   contents: write
 
 env:
-  FLUTTER_VERSION: '3.50.3'
+  FLUTTER_VERSION: '3.52.0-0.1.pre'
 
 jobs:
   build-linux:
@@ -45,7 +45,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
+          channel: beta
           cache: true
 
       # Flutter Linux 构建工具链（ninja/libgtk-3）+ system_tray 托盘插件的
