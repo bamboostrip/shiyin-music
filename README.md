@@ -212,7 +212,7 @@
 
 ### 环境要求
 
-- Flutter SDK >= 3.11.5 / Dart SDK >= 3.11.5
+- Flutter SDK >= 3.50.3 / Dart SDK >= 3.14.3（FVM 可通过仓库根 `.fvmrc` 自动选用）
 - **Rust 工具链**（`rustup` / `rustc` / `cargo`）— 安装见 [rustup.rs](https://rustup.rs)
 - **flutter_rust_bridge 代码生成器**（仅在修改 Rust 接口时需要）：`cargo install flutter_rust_bridge_codegen --version 2.12.0`
 - Android 构建额外需要：[`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk) （`cargo install cargo-ndk`）+ 对应 Rust 目标（如 `rustup target add aarch64-linux-android`）+ Android NDK

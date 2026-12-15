@@ -14,7 +14,7 @@ permissions:
   contents: write
 
 env:
-  FLUTTER_VERSION: '3.44.8'
+  FLUTTER_VERSION: '3.50.3'
 
 jobs:
   build-windows:

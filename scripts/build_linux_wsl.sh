@@ -34,7 +34,7 @@
 set -euo pipefail
 
 REPO_WIN_PATH="${REPO_WIN_PATH:-/mnt/d/AllCode/flutter/shiyin-music}"
-FLUTTER_VERSION="${FLUTTER_VERSION:-3.44.8}"
+FLUTTER_VERSION="${FLUTTER_VERSION:-3.50.3}"
 BUILD_TYPE="release"
 DO_SYNC=1
 

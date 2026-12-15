@@ -12,7 +12,7 @@ permissions:
   contents: write
 
 env:
-  FLUTTER_VERSION: '3.44.8'
+  FLUTTER_VERSION: '3.50.3'
   JAVA_VERSION: '17'
   NDK_VERSION: '28.2.13676358'
 
