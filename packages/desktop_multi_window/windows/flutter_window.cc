@@ -33,7 +33,11 @@ void RegisterWindowClass(WNDPROC wnd_proc) {
     window_class.hInstance = GetModuleHandle(nullptr);
     window_class.hIcon =
         LoadIcon(window_class.hInstance, IDI_APPLICATION);
-    window_class.hbrBackground = (HBRUSH) (COLOR_WINDOW + 1);
+    // Flutter 会完整绘制客户区；桌面歌词是透明无框悬浮窗，窗口顶边越过
+    // 屏幕上沿后再向下拖时，新露出的窗口条带会先走 DefWindowProc 擦背景，
+    // 系统白色画刷会闪出一条纯白横条。设为空画刷（与引擎顶层/子视图
+    // 窗口类一致），让透明区域露出下层，不再被 GDI 涂白。
+    window_class.hbrBackground = nullptr;
     window_class.lpszMenuName = nullptr;
     window_class.lpfnWndProc = wnd_proc;
     RegisterClass(&window_class);
