@@ -381,10 +381,10 @@ void WindowManagerPlugin::HandleMethodCall(
     // 供悬浮窗自定义拖动收尾：引擎在左键按下时 SetCapture(FLUTTERVIEW)，
     // 捕获被系统或其它窗口抢走后，引擎会丢弃后续 mouse move 且**不补发**
     // pointer up（flutter_window.cc 里的 GetCapture() 守卫，
-    // flutter/flutter#189583），Dart 侧的 onPanEnd 永远不来。悬浮窗是
-    // WS_EX_NOACTIVATE，收不到 WM_NCACTIVATE，原有失焦兜底失效，只能直接
-    // 查这个线程级的捕获状态。GetCapture() 与引擎判据同源，不注入输入、
-    // 不依赖窗口激活。
+    // flutter/flutter#189583），Dart 侧的 onPanEnd 永远不来。悬浮窗虽是
+    // WS_EX_NOACTIVATE，但程序化移动窗口仍会触发 WM_NCACTIVATE(FALSE) 的
+    // 伪 blur，不能靠失焦判定捕获丢失，只能直接查这个线程级的捕获状态。
+    // GetCapture() 与引擎判据同源，不注入输入、不依赖窗口激活。
     result->Success(flutter::EncodableValue(::GetCapture() != nullptr));
   } else if (method_name.compare("show") == 0) {
     window_manager->Show();
