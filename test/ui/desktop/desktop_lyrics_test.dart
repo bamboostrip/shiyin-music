@@ -11,7 +11,8 @@ import 'package:shiyin_music/services/windows_desktop_lyrics_bridge.dart';
 import 'package:shiyin_music/ui/app_theme.dart';
 import 'package:shiyin_music/ui/desktop/lyrics_karaoke_line.dart';
 import 'package:shiyin_music/ui/desktop/lyrics_overlay_window.dart';
-import 'package:window_manager/window_manager.dart' show DragToMoveArea;
+import 'package:window_manager/window_manager.dart'
+    show DragToMoveArea, kWindowEventBlur;
 
 /// 快捷菜单测试假具：窗口 780x408 画布（恒定窗口高）、窗口原点 (0,0)，
 /// hover 由光标轮询 mock 驱动（未锁定态命中测试不再走 MouseRegion）。
@@ -3204,6 +3205,7 @@ void main() {
       required Offset startTopLeft,
       required List<Offset> writes,
       required Offset Function() cursor,
+      List<bool>? ignoreCalls,
       List<Rect> visibleAreas = const [primary],
       DesktopLyricsSettings settings = const DesktopLyricsSettings(),
     }) async {
@@ -3253,7 +3255,9 @@ void main() {
                 position = next;
                 writes.add(next);
               },
-              ignoreMouseEventsSetter: (ignore) async {},
+              ignoreMouseEventsSetter: (ignore) async {
+                ignoreCalls?.add(ignore);
+              },
             ),
           ),
         ),
@@ -3497,6 +3501,53 @@ void main() {
       await tester.pump();
       expect(writes, [const Offset(500, -68), const Offset(500, -284)]);
     });
+
+    testWidgets('按下尚未移动时光标移出卡片带：不得把整窗切成穿透', (tester) async {
+      final writes = <Offset>[];
+      final ignoreCalls = <bool>[];
+      var cursor = const Offset(890, 540);
+      await pumpDraggable(
+        tester,
+        startTopLeft: const Offset(500, 200),
+        writes: writes,
+        cursor: () => cursor,
+        ignoreCalls: ignoreCalls,
+      );
+
+      // 首拍轮询：光标在卡片带内 → 窗口进入可交互态（ignore=false）。
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.pump();
+      expect(ignoreCalls, isNotEmpty);
+      expect(ignoreCalls.last, isFalse);
+
+      // 按下：单成员手势竞技场立即派发 onPanStart → _dragArmed=true；
+      // 还没有任何 pointer move，_dragging 仍为 false。
+      final gesture = await tester.startGesture(
+        const Offset(390, 340),
+        kind: PointerDeviceKind.mouse,
+      );
+      addTearDown(gesture.cancel);
+      await tester.pump();
+
+      // 按下后光标已移出卡片带，但首条 pan update 尚未到达。
+      cursor = const Offset(890, 300);
+      final ignoreCount = ignoreCalls.length;
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump();
+      expect(
+        ignoreCalls.length,
+        ignoreCount,
+        reason: '已按下但尚未拖动：轮询必须被冻结，不能把窗口切回穿透',
+      );
+
+      // 首条 pan update 到达后应正常进入拖动并跟随光标。
+      cursor = const Offset(890, 510);
+      await gesture.moveBy(const Offset(0, -30));
+      await tester.pump();
+      await tester.pump();
+      expect(writes, isNotEmpty, reason: '首个 pan update 后应开始拖动');
+      expect(writes.last.dy, lessThan(200), reason: '窗口应跟随光标上移');
+    });
   });
 
   group('菜单临时位移不污染落盘位置', () {
@@ -3539,8 +3590,9 @@ void main() {
   });
 
   // ── 卡片自定义拖动的"丢鼠标捕获"收尾（flutter/flutter#189583）──────────
-  // 悬浮窗是 WS_EX_NOACTIVATE，永远收不到 WM_NCACTIVATE（window_manager 的
-  // blur 事件源），原来靠失焦结束拖动的兜底已失效；改为轮询线程级鼠标捕获。
+  // 悬浮窗虽是 WS_EX_NOACTIVATE，但程序化移动窗口仍会触发 WM_NCACTIVATE(FALSE)
+  // 的伪 blur，不能靠失焦判丢捕获；改为轮询线程级鼠标捕获，伪 blur 时仍持有
+  // 捕获则忽略。
   group('卡片拖动：鼠标捕获丢失后自动收尾', () {
     Future<_DragHarness> pumpAndStartDrag(
       WidgetTester tester, {
@@ -3695,6 +3747,64 @@ void main() {
         h.writes.length,
         greaterThan(before),
         reason: '查询异常只关闭兜底，不能影响拖动本身',
+      );
+    });
+
+    testWidgets('移动窗口引发的伪 blur：仍持有捕获时继续拖动', (tester) async {
+      final h = await pumpAndStartDrag(
+        tester,
+        captured: () async => true,
+        mouse: true,
+      );
+      expect(h.writes, isNotEmpty);
+
+      // Windows 上每次 setPosition 移动窗口，window_manager 都会因
+      // WM_NCACTIVATE(FALSE) 向 WindowListener 派发 blur；鼠标其实还按着。
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'window_manager',
+        const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('onEvent', {'eventName': kWindowEventBlur}),
+        ),
+        (_) {},
+      );
+      await tester.pump();
+      await tester.pump();
+
+      final before = h.writes.length;
+      await h.move(const Offset(0, -40));
+      expect(
+        h.writes.length,
+        greaterThan(before),
+        reason: '伪 blur 时鼠标捕获仍在，不得结束拖动（否则窗口只动一帧就停）',
+      );
+    });
+
+    testWidgets('失焦且捕获已丢失：立即收尾，不再跟随光标', (tester) async {
+      var captured = true;
+      final h = await pumpAndStartDrag(
+        tester,
+        captured: () async => captured,
+        mouse: true,
+      );
+      expect(h.writes, isNotEmpty);
+      final before = h.writes.length;
+
+      captured = false;
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'window_manager',
+        const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('onEvent', {'eventName': kWindowEventBlur}),
+        ),
+        (_) {},
+      );
+      await tester.pump();
+      await tester.pump();
+
+      await h.move(const Offset(0, -40));
+      expect(
+        h.writes.length,
+        before,
+        reason: '真失焦且捕获已丢失时必须立即收尾，不能继续拖',
       );
     });
 

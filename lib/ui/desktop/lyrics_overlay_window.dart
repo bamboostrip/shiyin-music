@@ -1213,8 +1213,9 @@ class _HoverableOverlay extends StatefulWidget {
 
   /// 本线程是否仍持有鼠标捕获（默认 windowManager.isMouseCaptured）。
   ///
-  /// 拖动看门狗用：悬浮窗是 WS_EX_NOACTIVATE，收不到 WM_NCACTIVATE，
-  /// 捕获丢失后引擎既不补发 pointer up 也会丢弃后续 move
+  /// 拖动看门狗用：悬浮窗虽是 WS_EX_NOACTIVATE，但程序化移动窗口仍会触发
+  /// window_manager 的 blur（WM_NCACTIVATE(FALSE)），不能把失焦当作捕获
+  /// 丢失。捕获真丢失后引擎既不补发 pointer up 也会丢弃后续 move
   /// （flutter/flutter#189583），只能靠这个信号结束拖动。
   final Future<bool> Function()? mouseCapturedProvider;
 
@@ -1339,15 +1340,29 @@ class _HoverableOverlayState extends State<_HoverableOverlay> with WindowListene
 
   /// 失焦兜底：拖动是左键按住不放的模态交互，若中途 Alt+Tab 等操作让窗口
   /// 丢掉鼠标捕获，Flutter 收不到 pointer up（onPanEnd 不触发），
-  /// `_dragging` 会一直为真、光标轮询被永久冻结。失焦即结束拖动。
+  /// `_dragging` 会一直为真、光标轮询被永久冻结。
   ///
-  /// 注意：Windows 悬浮窗是 `WS_EX_NOACTIVATE`，永远不会被激活，也就永远
-  /// 收不到 `WM_NCACTIVATE`（window_manager 的 focus/blur 事件源），这条
-  /// 兜底在 Windows 上实际不会触发——那里由 [_startDragCaptureGuard] 用
-  /// 线程级鼠标捕获状态判定。保留本回调是为了其它平台（若将来启用）仍能
-  /// 按激活态收尾。
+  /// 但不能直接把 `onWindowBlur` 当作拖动结束：Windows 悬浮窗虽是
+  /// `WS_EX_NOACTIVATE`，程序化 `setPosition` 移动窗口仍会让 window_manager
+  /// 的 `WM_NCACTIVATE(FALSE)` 发出 `blur`（拖动时每次移动窗口都会触发）——
+  /// 无条件收尾会让窗口只跟光标移动一帧就停住。失焦后先查询线程级鼠标
+  /// 捕获：仍持有说明只是移动窗口带来的伪 blur，继续拖动；确实丢了捕获
+  /// （或拿不到查询能力）才收尾。
   @override
   void onWindowBlur() {
+    if (!_dragging && !_dragArmed) return;
+    unawaited(_endDragIfCaptureLost());
+  }
+
+  Future<void> _endDragIfCaptureLost() async {
+    var captured = false;
+    try {
+      captured = await _mouseCaptured();
+    } on Exception {
+      // 查询能力不可用（非 Windows/插件未移植）：退回失焦即收尾。
+    }
+    if (!mounted || (!_dragging && !_dragArmed)) return;
+    if (captured) return;
     _handleDragEnd();
   }
 
@@ -1537,10 +1552,10 @@ class _HoverableOverlayState extends State<_HoverableOverlay> with WindowListene
   /// `_dragging` 卡真 → [_pollCursor] 被门禁冻结（hover/穿透/解锁胶囊全部
   /// 失灵）、位置也不落盘。
   ///
-  /// 原实现的兜底是 [onWindowBlur]，但悬浮窗改成 `WS_EX_NOACTIVATE` 后永不
-  /// 激活，收不到 `WM_NCACTIVATE`，这条兜底在 Windows 上已经不可能触发。
-  /// 这里改为只读查询"本线程是否仍持有捕获"（与引擎判据同源），丢失即收尾；
-  /// 不注入任何合成输入，也不依赖窗口激活。
+  /// [onWindowBlur] 在 Windows 上并不可靠：移动窗口本身就会触发伪 blur，
+  /// 不能作为丢失捕获的判据（见 [_endDragIfCaptureLost]）。这里用只读查询
+  /// "本线程是否仍持有捕获"（与引擎判据同源），丢失即收尾；不注入任何
+  /// 合成输入，也不依赖窗口激活。
   ///
   /// 防误伤：只有**观测到过**"持有捕获"之后，才把"未持有"当成丢失
   /// （[_dragCaptureSeenHeld]）。若查询本身取不到值（插件未移植/线程不符），
@@ -1691,12 +1706,18 @@ class _HoverableOverlayState extends State<_HoverableOverlay> with WindowListene
     // 拖动期间冻结命中判定：窗口正跟着指针移动，此刻若把整窗切成穿透
     // （WS_EX_TRANSPARENT）会立刻丢指针事件、卡片 hover 也闪断；拖动结束
     // 后会补一拍校准（见 [_handleDragEnd]）。
-    if (_dragging) return;
+    // 已按下但尚未产生第一次 move（_dragArmed）同样冻结：此时窗口还没有
+    // 开始跟随光标，光标一旦快速移出卡片带，命中判定会把整窗切成穿透，
+    // Flutter 后续的 pointer move 直接断流——表现为"按住一拖就松手"。
+    if (_dragging || _dragArmed) return;
     _polling = true;
     try {
       final cursorPos = await _getCursorPosition();
       final windowPos = await _getWindowPosition();
       if (!mounted || cursorPos == null || windowPos == null) return;
+      // 读取坐标期间可能已按下滑动：异步返回后必须再判一次，否则用按下前
+      // 读到的旧光标/旧窗口位置把正在拖动的窗口切回穿透。
+      if (_dragging || _dragArmed) return;
 
       const windowHeight = WindowsDesktopLyricsBridge.overlayFixedWindowHeight;
       final cardBandHeight = WindowsDesktopLyricsBridge.overlayHeightFor(
