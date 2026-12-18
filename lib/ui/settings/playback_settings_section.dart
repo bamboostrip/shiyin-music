@@ -13,6 +13,7 @@ import '../pages/desktop_lyrics_settings_page.dart';
 import '../pages/playback_history_page.dart';
 import '../pages/playback_stats_page.dart';
 import '../pages/status_bar_lyrics_settings_page.dart';
+import '../player/folia_lyrics_availability.dart';
 import '../widgets/audio_effects_sheet.dart';
 import '../widgets/toast.dart';
 import 'notification_buttons_settings.dart';
@@ -336,14 +337,15 @@ class PlaybackSettingsSection extends StatelessWidget {
 
     // ---- 歌词与设备 ----
     // 歌词动效不依赖桌面歌词开关，移动端/PC 播放页都有，恒显示。
+    final motionStyle = effectiveLyricMotionStyle(player.lyricMotionStyle);
     final lyricTiles = <Widget>[
       SettingsTile(
         icon: Icons.animation_rounded,
         iconColor: const Color(0xFF00897B),
         title: '歌词动效',
         subtitle:
-            '${player.lyricMotionStyle.label} · '
-            '${player.lyricMotionStyle.description}',
+            '${motionStyle.label} · '
+            '${motionStyle.description}',
         onTap: onSelectLyricMotionStyle,
       ),
       // 歌词样式（issue #42）：车机用户反馈字重/行距/对齐都改不了。

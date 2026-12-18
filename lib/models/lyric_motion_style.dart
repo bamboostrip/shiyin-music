@@ -6,9 +6,12 @@
 ///   辉光强调、弹簧滚动，值取自 md3Music 移植实现）；
 /// - [depth]：景深模糊（非当前行按距离逐行加重高斯模糊，无弹性缩放，
 ///   焦点线与滚动动画沿用参考实现参数）。
+/// - [folia]：Folia「绘光」风格的手机端原生轻量版（流光、星尘与逐字点亮）。
+///   只在 Android 非车机设备生效，其他环境读取到该值时按标准样式显示；
+///   持久化值保留，不因临时回退被覆盖。
 ///
-/// 样式只影响播放页歌词（移动端全屏 + 车机/横屏分栏）；桌面歌词悬浮窗
-/// 暂不跟进（见设置弹层的说明文案）。
+/// 样式只影响播放页歌词（移动端全屏 + 车机/横屏分栏）；其中 Folia 仅接入
+/// 非车机 Android 的手机歌词页。桌面歌词悬浮窗均不跟进。
 enum LyricMotionStyle {
   /// 现有默认样式（性能最好）。
   standard(
@@ -29,6 +32,13 @@ enum LyricMotionStyle {
     storageValue: 'depth',
     label: '景深',
     description: '非当前行随距离逐行加重模糊，无弹性放大（较吃性能）',
+  ),
+
+  /// Folia 风格：流光舞台（issue #50），Flutter 原生绘制，无 WebView。
+  folia(
+    storageValue: 'folia',
+    label: 'Folia',
+    description: '流光舞台：光束、星尘与逐字点亮（Android 非车机实验样式）',
   );
 
   const LyricMotionStyle({

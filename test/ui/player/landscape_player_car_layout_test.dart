@@ -2,6 +2,7 @@
 // 译文行不再吃 flutter_lyric 默认的 12dp。
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_lyric/flutter_lyric.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shiyin_music/controllers/auth_controller.dart';
 import 'package:shiyin_music/controllers/download_controller.dart';
@@ -9,6 +10,8 @@ import 'package:shiyin_music/controllers/player_controller.dart';
 import 'package:shiyin_music/controllers/theme_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/ui/form_factor.dart';
+import 'package:shiyin_music/ui/player/apple_lyrics_adapter.dart';
+import 'package:shiyin_music/ui/player/folia_lyrics_adapter.dart';
 import 'package:shiyin_music/ui/player/landscape_player.dart';
 import 'package:shiyin_music/ui/widgets/artwork.dart';
 
@@ -136,6 +139,9 @@ class _FakePlayerController extends ChangeNotifier implements PlayerController {
 }
 
 class _FakeAuthController extends ChangeNotifier implements AuthController {
+  @override
+  bool isLiked(Song song) => false;
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -277,4 +283,26 @@ void main() {
       expect(style.textStyle.fontSize, 18);
     });
   });
+
+  testWidgets(
+    '车机分栏读到已保存的 Folia 也不挂载舞台，继续用既有歌词视图',
+    (tester) async {
+      await ThemeController.instance.setCarModeEnabled(true);
+      try {
+        player.lyricMotionStyle = LyricMotionStyle.folia;
+        await pumpContent(tester, desktop: false);
+
+        expect(find.byType(ShiyinFoliaLyrics), findsNothing);
+        expect(find.byType(ShiyinAppleLyrics), findsNothing);
+        expect(find.byType(LyricView), findsOneWidget);
+        expect(
+          player.lyricMotionStyle,
+          LyricMotionStyle.folia,
+          reason: '分栏渲染器回退不改写持久化样式',
+        );
+      } finally {
+        await ThemeController.instance.setCarModeEnabled(false);
+      }
+    },
+  );
 }

@@ -1,8 +1,11 @@
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shiyin_music/controllers/auth_controller.dart';
 import 'package:shiyin_music/controllers/player_controller.dart';
+import 'package:shiyin_music/controllers/theme_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/ui/form_factor.dart';
 import 'package:shiyin_music/ui/player/lyric_bottom_bar.dart';
@@ -10,6 +13,7 @@ import 'package:shiyin_music/ui/player/lyric_views.dart';
 import 'package:shiyin_music/ui/player/mobile_lyric_list.dart';
 import 'package:shiyin_music/ui/player/player_comment_button.dart';
 import 'package:shiyin_music/ui/player/apple_lyrics_adapter.dart';
+import 'package:shiyin_music/ui/player/folia_lyrics_adapter.dart';
 
 class _FakePlayerController extends ChangeNotifier implements PlayerController {
   /// 歌词样式设置（issue #42）：本文件用例不验证样式，用默认值即可。
@@ -123,6 +127,7 @@ void main() {
 
   tearDown(() {
     debugDesktopFormFactorOverride = null;
+    debugDefaultTargetPlatformOverride = null;
   });
 
   final testLyrics = [
@@ -299,6 +304,92 @@ void main() {
       await tester.tap(find.byIcon(Icons.favorite_border_rounded));
       await tester.pump();
       expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Android 非车机启用 Folia：手机歌词页挂原生舞台并保留底栏',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      final player = _FakePlayerController();
+      player.lyrics = testLyrics;
+      player.lyricMotionStyle = LyricMotionStyle.folia;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 380,
+              height: 700,
+              child: LyricPlayerPage(
+                player: player,
+                song: testSong,
+                isPageVisible: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.byType(ShiyinFoliaLyrics), findsOneWidget);
+      expect(find.byType(ShiyinAppleLyrics), findsNothing);
+      expect(find.byType(MobileLyricList), findsNothing);
+      expect(find.byType(LyricBottomBar), findsOneWidget);
+      expect(find.text('Test Song'), findsOneWidget);
+      expect(find.text('Test Artist'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    '车机模式即使保存了 Folia 也只回退标准，且不改写持久化选择',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      final theme = ThemeController.instance;
+      await theme.setCarModeEnabled(true);
+      try {
+        final player = _FakePlayerController();
+        player.lyrics = testLyrics;
+        player.lyricMotionStyle = LyricMotionStyle.folia;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 380,
+                height: 700,
+                child: LyricPlayerPage(
+                  player: player,
+                  song: testSong,
+                  isPageVisible: true,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(find.byType(ShiyinFoliaLyrics), findsNothing);
+        expect(find.byType(MobileLyricList), findsOneWidget);
+        expect(find.byType(LyricBottomBar), findsOneWidget);
+        expect(
+          player.lyricMotionStyle,
+          LyricMotionStyle.folia,
+          reason: '展示层回退不能覆盖手机端保存的样式',
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      } finally {
+        await theme.setCarModeEnabled(false);
+        debugDefaultTargetPlatformOverride = null;
+      }
     },
   );
 }

@@ -10,6 +10,8 @@ import '../form_factor.dart';
 import '../widgets/song_action_sheets.dart' show toggleLikeWithFeedback;
 import 'apple_lyrics_adapter.dart';
 import 'desktop_lyric_list.dart';
+import 'folia_lyrics_adapter.dart';
+import 'folia_lyrics_availability.dart';
 import 'lyric_bottom_bar.dart';
 import 'lyric_display_mode.dart';
 import 'lyric_offset_sheet.dart';
@@ -248,10 +250,16 @@ class _LyricPlayerPageState extends State<LyricPlayerPage>
       );
     }
 
+    // Folia 只在 Android 非车机保留；桌面、车机或原生识别的车机设备即使
+    // 读到持久化值也回退标准，且不改写用户保存的样式。
+    final motionStyle = effectiveLyricMotionStyle(
+      widget.player.lyricMotionStyle,
+    );
+
     if (isDesktopFormFactor) {
       return ExcludeSemantics(
         excluding: isDesktopPlatform,
-        child: widget.player.lyricMotionStyle == LyricMotionStyle.lively
+        child: motionStyle == LyricMotionStyle.lively
             ? ShiyinAppleLyrics(
                 player: widget.player,
                 songHash: widget.song.hash,
@@ -272,7 +280,7 @@ class _LyricPlayerPageState extends State<LyricPlayerPage>
                   showRomanization: _showRomanization,
                 ),
                 lyricScale: _lyricScale,
-                motionStyle: widget.player.lyricMotionStyle,
+                motionStyle: motionStyle,
                 onSecondaryTapLine: (position) => unawaited(
                   showLyricOffsetMenu(
                     context,
@@ -292,8 +300,19 @@ class _LyricPlayerPageState extends State<LyricPlayerPage>
             excluding: isDesktopPlatform,
             // 灵动样式用整页 Apple Music 动效（移植自 md3Music/PGDNF 分支）；
             // 标准/景深仍是行级 MobileLyricList。
-            child: widget.player.lyricMotionStyle == LyricMotionStyle.lively
+            child: motionStyle == LyricMotionStyle.lively
                 ? ShiyinAppleLyrics(
+                    player: widget.player,
+                    songHash: widget.song.hash,
+                    lyrics: lyrics,
+                    showTranslation: _showTranslation,
+                    showRomanization: _showRomanization,
+                    lyricScale: _lyricScale,
+                    isPageVisible: widget.isPageVisible,
+                    onLongPressLine: openLyricOffsetSheet,
+                  )
+                : motionStyle == LyricMotionStyle.folia
+                ? ShiyinFoliaLyrics(
                     player: widget.player,
                     songHash: widget.song.hash,
                     lyrics: lyrics,
@@ -311,7 +330,7 @@ class _LyricPlayerPageState extends State<LyricPlayerPage>
                     showTranslation: _showTranslation,
                     showRomanization: _showRomanization,
                     lyricScale: _lyricScale,
-                    motionStyle: widget.player.lyricMotionStyle,
+                    motionStyle: motionStyle,
                     appearance: widget.player.lyricAppearance,
                     isPageVisible: widget.isPageVisible,
                     onLongPressLine: openLyricOffsetSheet,
@@ -336,7 +355,8 @@ class _LyricPlayerPageState extends State<LyricPlayerPage>
   }
 }
 
-/// 兼容性门面组件：桌面端委托至 [DesktopLyricList]，移动端委托至 [MobileLyricList]
+/// 兼容性门面组件：桌面端委托至 [DesktopLyricList]，移动端标准/景深委托至
+/// [MobileLyricList]，Android 非车机的 Folia 委托至 [ShiyinFoliaLyrics]。
 class LyricViewport extends StatelessWidget {
   const LyricViewport({
     super.key,
@@ -363,6 +383,7 @@ class LyricViewport extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final style = effectiveLyricMotionStyle(motionStyle);
     if (isDesktopFormFactor) {
       return DesktopLyricList(
         player: player,
@@ -371,7 +392,19 @@ class LyricViewport extends StatelessWidget {
         activeIndex: activeIndex,
         displayMode: displayMode,
         lyricScale: lyricScale,
-        motionStyle: motionStyle,
+        motionStyle: style,
+      );
+    }
+    if (style == LyricMotionStyle.folia) {
+      return ShiyinFoliaLyrics(
+        player: player,
+        songHash: songHash,
+        lyrics: lyrics,
+        showTranslation: displayMode == LyricDisplayMode.lyricsWithTranslation,
+        showRomanization:
+            displayMode == LyricDisplayMode.lyricsWithRomanization,
+        lyricScale: lyricScale,
+        isPageVisible: isPageVisible,
       );
     }
     return MobileLyricList(
@@ -382,7 +415,7 @@ class LyricViewport extends StatelessWidget {
       showTranslation: displayMode == LyricDisplayMode.lyricsWithTranslation,
       showRomanization: displayMode == LyricDisplayMode.lyricsWithRomanization,
       lyricScale: lyricScale,
-      motionStyle: motionStyle,
+      motionStyle: style,
       appearance: player.lyricAppearance,
       isPageVisible: isPageVisible,
     );

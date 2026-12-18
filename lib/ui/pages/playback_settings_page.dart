@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../services/music_api.dart';
+import '../player/folia_lyrics_availability.dart';
 import '../settings/playback_settings_section.dart';
 import '../widgets/audio_quality_sheet.dart';
 import '../widgets/lyric_motion_style_sheet.dart';
@@ -43,7 +44,7 @@ class PlaybackSettingsPage extends StatelessWidget {
   Future<void> _selectLyricMotionStyle(BuildContext context) async {
     final style = await showLyricMotionStyleSheet(
       context: context,
-      selected: player.lyricMotionStyle,
+      selected: effectiveLyricMotionStyle(player.lyricMotionStyle),
     );
     if (style == null) return;
     await player.setLyricMotionStyle(style);

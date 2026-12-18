@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/lyric_motion_style.dart';
 import '../form_factor.dart';
+import '../player/folia_lyrics_availability.dart';
 
 /// 选择播放页歌词动效样式（issue #26）。
 ///
@@ -10,6 +11,12 @@ Future<LyricMotionStyle?> showLyricMotionStyleSheet({
   required BuildContext context,
   required LyricMotionStyle selected,
 }) {
+  final styles = <LyricMotionStyle>[
+    LyricMotionStyle.standard,
+    LyricMotionStyle.lively,
+    LyricMotionStyle.depth,
+    if (isFoliaLyricsAvailable) LyricMotionStyle.folia,
+  ];
   if (isDesktopFormFactor) {
     return showDialog<LyricMotionStyle>(
       context: context,
@@ -22,7 +29,7 @@ Future<LyricMotionStyle?> showLyricMotionStyleSheet({
           ),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 400),
-            // 三个选项在矮窗口下可能超出对话框高度：整体可滚动。
+            // 选项在矮窗口下可能超出对话框高度：整体可滚动。
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
               child: Column(
@@ -52,6 +59,7 @@ Future<LyricMotionStyle?> showLyricMotionStyleSheet({
                   ),
                   const SizedBox(height: 16),
                   _LyricMotionStyleOptions(
+                    styles: styles,
                     selected: selected,
                     onSelect: (style) => Navigator.of(dialogContext).pop(style),
                   ),
@@ -67,7 +75,7 @@ Future<LyricMotionStyle?> showLyricMotionStyleSheet({
   return showModalBottomSheet<LyricMotionStyle>(
     context: context,
     showDragHandle: true,
-    // 三个选项在矮屏/横屏下会超过默认半屏高度，允许更高并整体可滚动。
+    // 选项在矮屏/横屏下会超过默认半屏高度，允许更高并整体可滚动。
     isScrollControlled: true,
     backgroundColor: Theme.of(context).colorScheme.surface,
     builder: (sheetContext) {
@@ -94,6 +102,7 @@ Future<LyricMotionStyle?> showLyricMotionStyleSheet({
               ),
               const SizedBox(height: 12),
               _LyricMotionStyleOptions(
+                styles: styles,
                 selected: selected,
                 onSelect: (style) => Navigator.of(sheetContext).pop(style),
               ),
@@ -107,10 +116,12 @@ Future<LyricMotionStyle?> showLyricMotionStyleSheet({
 
 class _LyricMotionStyleOptions extends StatelessWidget {
   const _LyricMotionStyleOptions({
+    required this.styles,
     required this.selected,
     required this.onSelect,
   });
 
+  final List<LyricMotionStyle> styles;
   final LyricMotionStyle selected;
   final ValueChanged<LyricMotionStyle> onSelect;
 
@@ -123,7 +134,7 @@ class _LyricMotionStyleOptions extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
-          for (final style in LyricMotionStyle.values) ...[
+          for (final style in styles) ...[
             ListTile(
               onTap: () => onSelect(style),
               leading: Icon(_iconForStyle(style)),
@@ -137,8 +148,7 @@ class _LyricMotionStyleOptions extends StatelessWidget {
                   : null,
               contentPadding: const EdgeInsets.symmetric(horizontal: 16),
             ),
-            if (style != LyricMotionStyle.values.last)
-              const Divider(height: 1, indent: 58),
+            if (style != styles.last) const Divider(height: 1, indent: 58),
           ],
         ],
       ),
@@ -151,5 +161,6 @@ IconData _iconForStyle(LyricMotionStyle style) {
     LyricMotionStyle.standard => Icons.text_fields_rounded,
     LyricMotionStyle.lively => Icons.auto_awesome_rounded,
     LyricMotionStyle.depth => Icons.blur_on_rounded,
+    LyricMotionStyle.folia => Icons.flare_rounded,
   };
 }

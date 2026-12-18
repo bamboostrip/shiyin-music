@@ -213,7 +213,9 @@ const _keepScreenOnSettingKey = 'settings.keep_screen_on';
 // 歌词页切歌键（issue #3）：默认关 = QQ 音乐原版底栏，用户可在 设置-播放 打开。
 const _lyricPageSkipButtonsSettingKey = 'settings.lyric_page_skip_buttons';
 // 播放页歌词动效样式（issue #26）：默认 standard（现有样式，性能最好）；
-// lively = Apple Music 风（当前句弹性放大 + 上下行模糊渐隐）。
+// lively = Apple Music 风（当前句弹性放大 + 上下行模糊渐隐）；
+// folia = Flutter 原生 Folia 流光舞台（仅 Android 非车机实际启用，见
+// models/folia_lyrics_policy.dart）。
 const _lyricMotionStyleSettingKey = 'settings.lyric_motion_style';
 // 播放页歌词外观（issue #42）：字重|对齐|行距 三合一，默认 = 标准档。
 const _lyricAppearanceSettingKey = 'settings.lyric_appearance';

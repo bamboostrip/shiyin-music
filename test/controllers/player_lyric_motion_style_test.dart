@@ -144,6 +144,10 @@ void main() {
         LyricMotionStyle.depth,
       );
       expect(
+        LyricMotionStyle.fromStorageValue('folia'),
+        LyricMotionStyle.folia,
+      );
+      expect(
         LyricMotionStyle.fromStorageValue('standard'),
         LyricMotionStyle.standard,
       );
@@ -218,6 +222,29 @@ void main() {
       await settle();
 
       expect(controller.lyricMotionStyle, LyricMotionStyle.depth);
+    });
+
+    test('启动恢复：prefs 为 folia 时保留持久化选择', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        _motionStylePrefsKey: 'folia',
+      });
+      final controller = buildController();
+      await settle();
+
+      expect(controller.lyricMotionStyle, LyricMotionStyle.folia);
+    });
+
+    test('切换 folia 落盘为独立 storageValue，可切回标准', () async {
+      final controller = buildController();
+      await settle();
+
+      await controller.setLyricMotionStyle(LyricMotionStyle.folia);
+      final prefs = await SharedPreferences.getInstance();
+      expect(controller.lyricMotionStyle, LyricMotionStyle.folia);
+      expect(prefs.getString(_motionStylePrefsKey), 'folia');
+
+      await controller.setLyricMotionStyle(LyricMotionStyle.standard);
+      expect(prefs.getString(_motionStylePrefsKey), 'standard');
     });
 
     test('损坏的持久化值回退标准样式，不中断其余设置恢复', () async {

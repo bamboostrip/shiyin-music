@@ -24,6 +24,7 @@ import '../widgets/song_action_sheets.dart';
 import '../widgets/toast.dart';
 import 'apple_lyrics_adapter.dart';
 import 'desktop_lyric_list.dart';
+import 'folia_lyrics_availability.dart';
 import 'lyric_display_mode.dart';
 import 'lyric_offset_sheet.dart';
 import 'lyric_seek_pointer_button.dart';
@@ -1036,10 +1037,13 @@ class _LandscapeLyricPanelState extends State<LandscapeLyricPanel> {
     widget.onOpenLyricOffset?.call(anchor);
   }
 
+  /// 车机/PC 分栏永远不接 Folia；读盘保留的 folia 值在这里只按标准展示。
+  LyricMotionStyle get _effectiveMotionStyle =>
+      effectiveLyricMotionStyle(widget.player.lyricMotionStyle);
+
   void _syncTicker() {
     // 灵动样式由 ShiyinAppleLyrics 自己驱动帧，flutter_lyric 的 ticker 不必空转。
-    final useAppleLyrics =
-        widget.player.lyricMotionStyle == LyricMotionStyle.lively;
+    final useAppleLyrics = _effectiveMotionStyle == LyricMotionStyle.lively;
     final shouldTick =
         !useAppleLyrics &&
         widget.player.isPlaying &&
@@ -1089,7 +1093,8 @@ class _LandscapeLyricPanelState extends State<LandscapeLyricPanel> {
     // 灵动样式走整页 Apple 歌词（手机、车机与 PC 分栏一致）；标准/景深
     // 仍用原歌词列表：PC 的 DesktopLyricList（鼠标滚轮/右键）或车机的
     // flutter_lyric LyricView（准星胶囊由 _buildSelectionCrosshair 负责）。
-    if (player.lyricMotionStyle == LyricMotionStyle.lively) {
+    final motionStyle = _effectiveMotionStyle;
+    if (motionStyle == LyricMotionStyle.lively) {
       return ExcludeSemantics(
         excluding: isDesktopPlatform,
         child: ShiyinAppleLyrics(
@@ -1120,7 +1125,7 @@ class _LandscapeLyricPanelState extends State<LandscapeLyricPanel> {
             showRomanization: widget.showRomanization,
           ),
           lyricScale: widget.compact ? 0.85 : 1.0,
-          motionStyle: player.lyricMotionStyle,
+          motionStyle: motionStyle,
           onSecondaryTapLine: widget.onOpenLyricOffset,
         ),
       );
