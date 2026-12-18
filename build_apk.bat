@@ -13,8 +13,9 @@ cd /d "%~dp0"
 rem ── 工具链定位（不写死盘符）──────────────────────────────────────────
 rem 以前这里把 JAVA_HOME / ANDROID_HOME / flutter 全写死在 E: 盘，换机即废。
 rem Flutter 查找顺序与 scripts/flutter-env.ps1 保持一致：
-rem   FLUTTER_ROOT → FLUTTER_HOME → PATH → 常见安装位置
+rem   项目内 FVM → FLUTTER_ROOT → FLUTTER_HOME → PATH → 常见安装位置
 set "FLUTTER="
+if exist "%~dp0.fvm\flutter_sdk\bin\flutter.bat" set "FLUTTER=%~dp0.fvm\flutter_sdk\bin\flutter.bat"
 if defined FLUTTER_ROOT if exist "%FLUTTER_ROOT%\bin\flutter.bat" set "FLUTTER=%FLUTTER_ROOT%\bin\flutter.bat"
 if not defined FLUTTER if defined FLUTTER_HOME if exist "%FLUTTER_HOME%\bin\flutter.bat" set "FLUTTER=%FLUTTER_HOME%\bin\flutter.bat"
 if not defined FLUTTER for /f "delims=" %%i in ('where flutter.bat 2^>nul') do if not defined FLUTTER set "FLUTTER=%%i"

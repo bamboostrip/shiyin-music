@@ -4,5 +4,6 @@
     // 时 VSCode 会自动发现 SDK 所在仓库，导致源代码管理里出现两个仓库。
     "git.ignoredRepositories": [
         "c:\\develop\\flutter\\flutter"
-    ]
+    ],
+    "dart.flutterSdkPath": ".fvm/flutter_sdk"
 }

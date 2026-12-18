@@ -9,7 +9,7 @@
     兼容老用法：.\build_apk.ps1 debug 等同 impeller + debug
   切渲染器或 ABI 自动 flutter clean（--dart-define 是编译期常量，
   不清会串味），同变体连打走增量构建。
-  工具链查找见 scripts/flutter-env.ps1（FLUTTER_ROOT → PATH → 常见位置），
+  工具链查找见 scripts/flutter-env.ps1（项目内 FVM → 环境变量 → PATH → 常见位置），
   脚本内不再写死任何盘符路径。
 .EXAMPLE
   .\build_apk.ps1
@@ -60,7 +60,7 @@ if ($Abi -notin @('arm64', 'arm32')) {
 Set-Location $PSScriptRoot
 
 # 工具链定位统一交给 scripts/flutter-env.ps1：
-# 环境变量（FLUTTER_ROOT / JAVA_HOME / ANDROID_HOME）→ PATH → 常见安装位置。
+# 项目内 FVM → 环境变量（FLUTTER_ROOT / JAVA_HOME / ANDROID_HOME）→ PATH → 常见位置。
 # 以前这里的兜底路径写死成 E:\...，换到没有 E: 盘的机器就两条都落空。
 . (Join-Path $PSScriptRoot 'scripts\flutter-env.ps1')
 

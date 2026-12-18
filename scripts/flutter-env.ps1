@@ -6,7 +6,7 @@
   为什么单独抽一个文件：`build_apk.ps1` 与 `build_windows.ps1` 过去各自把
   兜底路径写死成 `E:\flutter\flutter\bin\flutter.bat`。那套路径来自另一台
   机器（E: 盘），换机后两条查找路径都落空，直接报"找不到 flutter"。
-  现在统一按「环境变量 → PATH → 常见安装位置」的顺序探测，换机器无需改脚本。
+  现在统一按「项目内 FVM → 环境变量 → PATH → 常见安装位置」的顺序探测，换机器无需改脚本。
 
   约定：
     * 只在找到可执行文件时才返回路径，找不到返回 $null，由调用方决定报错文案；
@@ -15,18 +15,46 @@
 
 <#
 .SYNOPSIS
+  定位项目内 FVM 钉住的 flutter.bat（.fvm/flutter_sdk/bin/flutter.bat）。
+.DESCRIPTION
+  实际版本由仓库根目录的 .fvmrc 决定。项目根 = 本文件的上一级（scripts/ 的父目录）。
+  返回 $null 表示项目还没接 FVM，调用方继续走全局探测。
+#>
+function Get-FvmFlutterPath {
+    [CmdletBinding()]
+    param([string]$ProjectRoot)
+
+    if (-not $ProjectRoot) {
+        $ProjectRoot = if ($PSScriptRoot) { Split-Path -Parent $PSScriptRoot } else { (Get-Location).Path }
+    }
+    if (-not $ProjectRoot) { return $null }
+
+    $candidate = Join-Path $ProjectRoot '.fvm\flutter_sdk\bin\flutter.bat'
+    if (Test-Path -LiteralPath $candidate) { return $candidate }
+    return $null
+}
+
+<#
+.SYNOPSIS
   定位 flutter.bat 的绝对路径。
 .DESCRIPTION
   查找顺序：
-    1. 环境变量 $env:FLUTTER_ROOT / $env:FLUTTER_HOME（Flutter 官方约定 SDK 根）
-    2. PATH 里的 flutter
-    3. 常见安装位置（含旧脚本用过的 E:\flutter\flutter，兼容老机器）
+    1. 项目内 FVM 钉住的版本（.fvm/flutter_sdk）
+    2. 环境变量 $env:FLUTTER_ROOT / $env:FLUTTER_HOME（Flutter 官方约定 SDK 根）
+    3. PATH 里的 flutter
+    4. 常见安装位置（含旧脚本用过的 E:\flutter\flutter，兼容老机器）
+
+  为什么 FVM 排最前：全局 flutter 仍在 PATH 上时，构建脚本若不先看
+  .fvm/flutter_sdk 就会静默使用另一套 SDK；本项目的 main 基线钉住稳定版。
 .PARAMETER SearchRoots
   自定义探测根目录（SDK 根，即 bin 的上一级）。一般不用传。
 #>
 function Resolve-FlutterPath {
     [CmdletBinding()]
     param([string[]]$SearchRoots)
+
+    $fvm = Get-FvmFlutterPath
+    if ($fvm) { return $fvm }
 
     foreach ($envName in @('FLUTTER_ROOT', 'FLUTTER_HOME')) {
         $root = [Environment]::GetEnvironmentVariable($envName)
