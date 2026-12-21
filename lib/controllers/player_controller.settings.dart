@@ -702,7 +702,9 @@ mixin _PlayerSettings on _PlayerControllerBase {
     // 只在映射里确有此歌时才装载：当前歌没有记录意味着原始进度，直接调用
     // 会把启动瞬间用户刚调好的偏移抹回 0（那次调整一定已经写进映射）。
     final offsetSong = currentSong;
-    if (offsetSong != null && _lyricOffsets.containsKey(offsetSong.hash)) {
+    if (offsetSong != null &&
+        (globalLyricOffset != Duration.zero ||
+            _lyricOffsets.containsKey(offsetSong.hash))) {
       _loadLyricOffsetForSong(offsetSong);
     }
     notifyListeners();

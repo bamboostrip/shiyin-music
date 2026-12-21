@@ -57,8 +57,6 @@ class LyricLayout {
   /// 公式：`lineHeight = (fontSize / defaultFontSize) * lineSpacing`
   /// 例如 fontSize=15, lineSpacing=1.5 → 1.5；
   /// fontSize=20, lineSpacing=1.0 → (20/15)*1.0 ≈ 1.33。
-  ///
-  /// 之前是固定 1.2，现在支持跟随字号缩放 + 用户调节。
   static double get lineHeight => LyricPreferences.instance.lineHeightMultiplier;
 
   /// 歌词 fontFamily：返回用户偏好的字体 family（system 模式为 null）。

@@ -687,8 +687,9 @@ class LyricPreferences extends ChangeNotifier {
   static const String _keyUnplayedOpacity = 'lyric_unplayed_opacity';
   static const String _keyAuxScope = 'lyric_aux_scope';
 
-  /// 副行范围一次性迁移标记（旧版无开关，allLines 必为程序写入）。
-  static const String _keyAuxScopeMigrated = 'lyric_aux_scope_migrated_v2';
+  /// 副行范围一次性迁移标记：v3 起默认改为「所有行静态显示」（issue #51），
+  /// 旧版（v2 及更早）落盘的 currentLine 在此一次性覆盖为 allLines。
+  static const String _keyAuxScopeMigrated = 'lyric_aux_scope_migrated_v3';
 
   // ============== 当前值 ==============
 
@@ -768,7 +769,11 @@ class LyricPreferences extends ChangeNotifier {
   double _playedOpacity = defaultPlayedOpacityForCurrentPlatform;
   double _unplayedOpacity = defaultUnplayedOpacityForCurrentPlatform;
   // 副行（翻译 / 罗马音）显示范围（默认仅当前行 = 引入本设置前的观感）
-  LyricAuxScope _auxScope = LyricAuxScope.currentLine;
+  /// 副行（翻译/音译）显示范围。
+  ///
+  /// 默认 [LyricAuxScope.allLines]（issue #51）：翻译与其它歌词样式一致
+  /// 全程静态显示，切行时不逐行翻转/伸缩入场，阅读更稳定。
+  LyricAuxScope _auxScope = LyricAuxScope.allLines;
   // 运行时加载成功后填充的 family（仅 custom 模式且加载成功时非 null）
   String? _loadedCustomFontFamily;
   bool _loaded = false;
@@ -1016,9 +1021,9 @@ class LyricPreferences extends ChangeNotifier {
     seed(_keyUseGlowEffect, true);
     seed(_keyUseFlowingBackground, true);
     seed(_keyAlignPosition, 0.38);
-    // 副行默认跟随当前行（md3 默认）：翻译/音译随切行展开收起才有动画；
-    // allLines 时进度恒 1，出现/消失动效完全 idle。
-    seed(_keyAuxScope, LyricAuxScope.currentLine.name);
+    // 副行默认所有行静态显示（issue #51）：翻译/音译不再随切行逐行翻转
+    // 展开收起，与标准/景深样式一致，也避免动画期压缩倾斜影响可读性。
+    seed(_keyAuxScope, LyricAuxScope.allLines.name);
     if (seeded.isNotEmpty) {
       for (final entry in seeded.entries) {
         final value = entry.value;
@@ -1028,12 +1033,10 @@ class LyricPreferences extends ChangeNotifier {
       }
       _loaded = false;
     }
-    // 一次性迁移：旧版本没有副行范围开关，lyric_aux_scope 只可能被
-    // seed/适配层写成 allLines（副行进度恒 1，出现/消失动画被冻住）。
-    // 当时不存在用户入口，故可安全覆盖回 currentLine 一次；写入迁移
-    // 标记后，新版设置页里用户的选择不再被触碰。
+    // 一次性迁移（v3，issue #51）：旧版本默认 currentLine，切行时副行
+    // 带 3D 翻转入场，影响可读性；现不存在用户入口，可安全覆盖为 allLines。
     if (!prefs.containsKey(_keyAuxScopeMigrated)) {
-      await prefs.setString(_keyAuxScope, LyricAuxScope.currentLine.name);
+      await prefs.setString(_keyAuxScope, LyricAuxScope.allLines.name);
       await prefs.setBool(_keyAuxScopeMigrated, true);
       _loaded = false;
     }
@@ -1995,7 +1998,7 @@ class LyricPreferences extends ChangeNotifier {
     _interludeDotSpacing = defaultInterludeDotSpacingForCurrentPlatform;
     _playedOpacity = defaultPlayedOpacityForCurrentPlatform;
     _unplayedOpacity = defaultUnplayedOpacityForCurrentPlatform;
-    _auxScope = LyricAuxScope.currentLine;
+    _auxScope = LyricAuxScope.allLines;
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_keyFontSize, _fontSize);

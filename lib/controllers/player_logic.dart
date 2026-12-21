@@ -139,6 +139,13 @@ abstract final class PlayerLyricOffsetLogic {
     return value;
   }
 
+  /// 合成实际生效偏移：全局基准 + 单曲增量，再夹取到 ±[limit]。
+  static Duration combine({
+    required Duration global,
+    required Duration songDelta,
+    required Duration limit,
+  }) => clamp(global + songDelta, limit);
+
   /// 秒数文案：整数不带小数（`1 秒`），非整数保留一位（`0.5 秒`）。
   static String formatSeconds(Duration value) {
     final milliseconds = value.inMilliseconds.abs();

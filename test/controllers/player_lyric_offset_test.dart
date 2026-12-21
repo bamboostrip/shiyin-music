@@ -160,6 +160,7 @@ const _lyrics = [
 ];
 
 const _offsetPrefsKey = 'settings.lyric_offset_per_song';
+const _globalOffsetPrefsKey = 'settings.lyric_offset_global';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -197,6 +198,34 @@ void main() {
       expect(
         PlayerLyricOffsetLogic.describe(const Duration(seconds: 2)),
         '歌词提前 2 秒',
+      );
+    });
+
+    test('叠加：全局基准 + 单曲增量，并夹取到 ±limit', () {
+      const limit = Duration(seconds: 20);
+      expect(
+        PlayerLyricOffsetLogic.combine(
+          global: const Duration(milliseconds: 500),
+          songDelta: const Duration(milliseconds: 250),
+          limit: limit,
+        ),
+        const Duration(milliseconds: 750),
+      );
+      expect(
+        PlayerLyricOffsetLogic.combine(
+          global: const Duration(seconds: 19),
+          songDelta: const Duration(seconds: 5),
+          limit: limit,
+        ),
+        limit,
+      );
+      expect(
+        PlayerLyricOffsetLogic.combine(
+          global: const Duration(seconds: -19),
+          songDelta: const Duration(seconds: -5),
+          limit: limit,
+        ),
+        -limit,
       );
     });
 
@@ -451,6 +480,114 @@ void main() {
       await sendAction('lyricOffsetReset');
       expect(controller.lyricOffset, Duration.zero);
       expect(controller.hasLyricOffset, isFalse);
+    });
+
+    test('全局偏移应用到所有歌曲，单曲增量叠加在其上', () async {
+      final song1 = _song(1);
+      final song2 = _song(2);
+      controller.queue = [song1, song2];
+      await controller.playSong(song1, queue: [song1, song2]);
+      await settle();
+
+      await controller.setGlobalLyricOffset(kLyricOffsetStep);
+      expect(controller.globalLyricOffset, kLyricOffsetStep);
+      expect(controller.lyricOffset, kLyricOffsetStep);
+      expect(controller.hasSongLyricOffset, isFalse);
+
+      // 未单独调过的歌直接吃全局基准。
+      await controller.playSong(song2, queue: [song1, song2]);
+      await settle();
+      expect(controller.lyricOffset, kLyricOffsetStep);
+      expect(controller.hasSongLyricOffset, isFalse);
+
+      // 给 song2 再提前 0.5s：实际提前 1s，落盘的是相对全局的增量 +0.5s。
+      await controller.adjustLyricOffset(kLyricOffsetStep);
+      expect(controller.lyricOffset, kLyricOffsetStep * 2);
+      expect(controller.hasSongLyricOffset, isTrue);
+
+      // 等防抖窗口结束再断言落盘（全局键 + 单曲增量映射）。
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getInt(_globalOffsetPrefsKey), 500);
+      expect(prefs.getString(_offsetPrefsKey), '{"hash_2":500}');
+
+      // 切回 song1：仍只有全局 0.5，不串 song2 的增量。
+      await controller.playSong(song1, queue: [song1, song2]);
+      await settle();
+      expect(controller.lyricOffset, kLyricOffsetStep);
+      expect(controller.hasSongLyricOffset, isFalse);
+    });
+
+    test('单曲重置只清增量、回到全局基准；单曲也可抵消全局', () async {
+      final song1 = _song(1);
+      controller.queue = [song1];
+      await controller.playSong(song1, queue: [song1]);
+      await settle();
+
+      await controller.setGlobalLyricOffset(kLyricOffsetStep);
+      await controller.setLyricOffset(kLyricOffsetStep * 2);
+      expect(controller.hasSongLyricOffset, isTrue);
+
+      await controller.resetLyricOffset();
+      expect(controller.lyricOffset, kLyricOffsetStep, reason: '重置单曲回到全局 0.5s');
+      expect(controller.hasSongLyricOffset, isFalse);
+
+      // 设为 0（抵消全局）会保留单曲增量，重置后才回全局。
+      await controller.setLyricOffset(Duration.zero);
+      expect(controller.lyricOffset, Duration.zero);
+      expect(controller.hasSongLyricOffset, isTrue);
+      await controller.resetLyricOffset();
+      expect(controller.lyricOffset, kLyricOffsetStep);
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(_offsetPrefsKey), isNull);
+    });
+
+    test('全局偏移落盘并随重启恢复，单曲增量保留相对差', () async {
+      await controller.setGlobalLyricOffset(kLyricOffsetStep);
+      await controller.setLyricOffset(const Duration(seconds: 1));
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+
+      final restored = buildController();
+      await settle();
+      await restored.playSong(_song(1));
+      await settle();
+      expect(restored.globalLyricOffset, kLyricOffsetStep);
+      expect(restored.lyricOffset, const Duration(seconds: 1));
+      expect(restored.hasSongLyricOffset, isTrue);
+      restored.dispose();
+    });
+
+    test('启动恢复不覆盖用户刚调的全局偏移（内存优先）', () async {
+      await controller.setGlobalLyricOffset(kLyricOffsetStep);
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+
+      final restored = buildController();
+      // 构造函数的恢复还没跑完就调全局：沿用新值，不被磁盘旧值覆盖。
+      await restored.setGlobalLyricOffset(kLyricOffsetStep * 2);
+      await settle();
+      expect(restored.globalLyricOffset, kLyricOffsetStep * 2);
+      restored.dispose();
+    });
+
+    test('重置全局偏移：键删除且所有歌曲回到无偏移', () async {
+      final song1 = _song(1);
+      controller.queue = [song1];
+      await controller.playSong(song1, queue: [song1]);
+      await settle();
+      await controller.setGlobalLyricOffset(kLyricOffsetStep);
+      await controller.resetGlobalLyricOffset();
+      expect(controller.globalLyricOffset, Duration.zero);
+      expect(controller.lyricOffset, Duration.zero);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getInt(_globalOffsetPrefsKey), isNull);
+    });
+
+    test('全局偏移也夹取到 ±20 秒', () async {
+      await controller.setGlobalLyricOffset(const Duration(seconds: 30));
+      expect(controller.globalLyricOffset, kLyricOffsetLimit);
+      await controller.setGlobalLyricOffset(const Duration(seconds: -30));
+      expect(controller.globalLyricOffset, -kLyricOffsetLimit);
     });
   });
 }

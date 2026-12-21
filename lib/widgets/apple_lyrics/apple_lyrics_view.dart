@@ -1506,6 +1506,9 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     final prefs = LyricPreferences.instance;
     final LyricAuxScope scope = prefs.auxScope;
     final bool enabled = prefs.showTranslation;
+    // 「所有行」静态显示（issue #51 默认）：开关翻译时直接到位，不播 3D 翻转
+    // /伸缩入场——与标准/景深样式一致，任务切换时不会出现倾斜半透明的过渡帧。
+    final bool instant = scope == LyricAuxScope.allLines;
     final int current = _focusLineIndex;
     _auxAnimating.clear();
     for (int i = 0; i < n; i++) {
@@ -1519,12 +1522,19 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       // 目标变化：以当前进度为起点、本帧为时间锚，重新计时一段过渡。
       // 收起与展开在同一帧改目标 → 共用同一时长，进度之和恒为 1。
       if ((t - _auxTargets[i]).abs() > 1e-6) {
-        _auxTransFrom[i] = _auxProgress[i];
-        _auxTransStartMs[i] = _frameClockMs;
-        _auxTransDurMs[i] = _auxSwitchDurationMs;
+        if (instant) {
+          if (_auxProgress[i] != t) {
+            _auxProgress[i] = t;
+            _auxProgressGeneration++;
+          }
+        } else {
+          _auxTransFrom[i] = _auxProgress[i];
+          _auxTransStartMs[i] = _frameClockMs;
+          _auxTransDurMs[i] = _auxSwitchDurationMs;
+        }
       }
       _auxTargets[i] = t;
-      if ((t - _auxProgress[i]).abs() > _auxSettleEpsilon) {
+      if (!instant && (t - _auxProgress[i]).abs() > _auxSettleEpsilon) {
         _auxAnimating.add(i);
       }
     }

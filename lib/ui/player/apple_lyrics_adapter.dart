@@ -5,8 +5,10 @@ import 'package:flutter/material.dart';
 import '../../controllers/player_controller.dart';
 import '../../models/music_models.dart';
 import '../../widgets/apple_lyrics/apple_lyrics_view.dart';
+import '../../widgets/apple_lyrics/layout/lyric_aux_scope.dart';
 import '../../widgets/apple_lyrics/layout/lyric_preferences.dart';
 import '../../widgets/apple_lyrics/models/lyric_line.dart' as apple;
+import '../form_factor.dart';
 import 'lyric_seek_pointer_button.dart';
 
 /// Apple Music 歌词动效适配层（移植自 md3Music，AGPL-3.0，见
@@ -62,24 +64,54 @@ apple.LyricLine _convertLine(LyricLine line, Duration? nextTime) {
 /// 强制覆盖（否则用户调的参数每次进歌词页都会被重置）。
 ///
 /// 翻译/音译：apple_lyrics 副行一次只显示一种（displayMode），两者同时开启
-/// 时优先翻译（与时音默认观感一致）；副行显示范围对齐时音的「所有行」。
+/// 时优先翻译。副行范围固定「所有行」静态显示（issue #51）：切行不再逐行
+/// 翻转/伸缩入场，避免动画期倾斜半透明影响阅读。
+///
+/// 歌词样式（[appearance]）：非桌面形态下把字重/对齐/行距下发到灵动样式；
+/// 桌面形态的 PC 分栏不消费 `LyricAppearance`（入口也未展示），保持原样。
 Future<void> syncAppleLyricPreferences({
   required double lyricScale,
   required bool showTranslation,
   required bool showRomanization,
+  required LyricAppearance appearance,
 }) async {
   final prefs = LyricPreferences.instance;
   await prefs.seedShiyinDefaults();
-  await prefs.setFontSize(
-    LyricPreferences.defaultFontSizeForCurrentPlatform * lyricScale,
-  );
-  await prefs.setShowTranslation(showTranslation || showRomanization);
-  await prefs.setDisplayMode(
-    showRomanization && !showTranslation
-        ? LyricDisplayMode.roma
-        : LyricDisplayMode.translation,
-  );
+  // 所有 setter 先同步调用（内存值同步落定、避免并发调用交错写串），
+  // 再统一等待磁盘写入完成。
+  final pending = <Future<void>>[
+    prefs.setAuxScope(LyricAuxScope.allLines),
+    prefs.setFontSize(
+      LyricPreferences.defaultFontSizeForCurrentPlatform * lyricScale,
+    ),
+    prefs.setShowTranslation(showTranslation || showRomanization),
+    prefs.setDisplayMode(
+      showRomanization && !showTranslation
+          ? LyricDisplayMode.roma
+          : LyricDisplayMode.translation,
+    ),
+  ];
+  if (!isDesktopFormFactor) {
+    pending.addAll([
+      // 灵动样式整页共用同一字重：取该档位的「其余行」字重
+      // （标准 700 / 偏细 600 / 更细 500），当前行强调交给缩放与透明度。
+      prefs.setFontWeight(appearance.fontWeight.inactive.value),
+      prefs.setLineSpacing(
+        LyricPreferences.defaultLineSpacingForCurrentPlatform *
+            appearance.lineSpacing.factor,
+      ),
+      prefs.setLyricPosition(_lyricPositionFor(appearance.alignment)),
+    ]);
+  }
+  await Future.wait(pending);
 }
+
+LyricPosition _lyricPositionFor(LyricTextAlignment alignment) =>
+    switch (alignment) {
+      LyricTextAlignment.left => LyricPosition.left,
+      LyricTextAlignment.center => LyricPosition.center,
+      LyricTextAlignment.right => LyricPosition.right,
+    };
 
 class ShiyinAppleLyrics extends StatefulWidget {
   const ShiyinAppleLyrics({
@@ -90,6 +122,7 @@ class ShiyinAppleLyrics extends StatefulWidget {
     required this.showTranslation,
     required this.showRomanization,
     required this.lyricScale,
+    required this.appearance,
     required this.isPageVisible,
     this.onLongPressLine,
   });
@@ -100,6 +133,9 @@ class ShiyinAppleLyrics extends StatefulWidget {
   final bool showTranslation;
   final bool showRomanization;
   final double lyricScale;
+
+  /// 歌词样式（字重/对齐/行距，issue #42）：灵动样式同样消费。
+  final LyricAppearance appearance;
   final bool isPageVisible;
   final VoidCallback? onLongPressLine;
 
@@ -140,7 +176,8 @@ class _ShiyinAppleLyricsState extends State<ShiyinAppleLyrics> {
     }
     if (oldWidget.lyricScale != widget.lyricScale ||
         oldWidget.showTranslation != widget.showTranslation ||
-        oldWidget.showRomanization != widget.showRomanization) {
+        oldWidget.showRomanization != widget.showRomanization ||
+        oldWidget.appearance != widget.appearance) {
       unawaited(_syncPreferences());
     }
   }
@@ -157,6 +194,7 @@ class _ShiyinAppleLyricsState extends State<ShiyinAppleLyrics> {
     lyricScale: widget.lyricScale,
     showTranslation: widget.showTranslation,
     showRomanization: widget.showRomanization,
+    appearance: widget.appearance,
   );
 
   /// 位置流（~200ms）与 player 通知（暂停时偏移调整等）都汇聚到这里。

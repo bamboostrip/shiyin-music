@@ -114,3 +114,17 @@
 - 回归：`test/ui/player/**`、`test/controllers/**`、`test/ui/desktop/**` 全绿；
   `flutter analyze` 无新增问题。
 - 真机/PC 手测：详情弹层调整后，桌面歌词换行与逐字进度同步变化；重启后仍生效。
+
+## 8. 全局偏移（issue #51 增补）
+
+- 新增全局基准 `PlayerController.globalLyricOffset`（正 = 歌词提前，夹取 ±20 秒），
+  对所有歌曲生效；单曲 `_lyricOffsets` 改为保存**相对全局基准的增量**。
+- 实际生效值 `lyricOffset = clamp(globalLyricOffset + 单曲增量, ±20s)`；所有歌词面
+  （播放页 / 分栏 / 桌面悬浮窗 / 状态栏 / 超级歌词 / 蓝牙歌词 / 卡拉OK）继续只读
+  `lyricPosition` 与 `lyricOffset`，不新增第二真相源。
+- 持久化：`settings.lyric_offset_global`（毫秒整数，0 删键）；逐曲映射键不变。
+  启动恢复先读全局键（内存已调过则内存优先），`_restoreSettings` 末尾在
+  「全局非零或有逐曲记录」时对齐当前歌。
+- 交互：设置 → 播放设置 → 歌词与设备 →「全局歌词偏移」复用三键步进控件
+  （标题「全局歌词偏移」/ 状态「+0.5 秒 · 全部歌曲生效」）；单曲面板在仅跟随全局时
+  状态显示「跟随全局偏移」且重置置灰，重置只清单曲增量、回到全局基准。

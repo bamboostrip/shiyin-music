@@ -44,6 +44,9 @@ class _FakePlayerController extends ChangeNotifier
   LyricAppearance lyricAppearance = LyricAppearance.defaults;
 
   @override
+  Duration globalLyricOffset = Duration.zero;
+
+  @override
   bool get showUnavailableSongs => false;
 
   @override

@@ -24,6 +24,9 @@ class _FakePlayerController extends Fake implements PlayerController {
   /// 歌词样式设置（issue #42）：本文件用例不验证样式，用默认值即可。
   @override
   LyricAppearance lyricAppearance = LyricAppearance.defaults;
+
+  @override
+  Duration globalLyricOffset = Duration.zero;
   bool bluetoothLyricsEnabledValue = false;
   bool bluetoothLyricsTitleSyncEnabledValue = false;
   final List<bool> titleSyncToggles = <bool>[];
@@ -191,17 +194,27 @@ void main() {
     expect(player.titleSyncToggles, [true]);
   });
 
-  testWidgets('非桌面形态显示「歌词样式」入口', (tester) async {
+  testWidgets('显示「全局歌词偏移」入口与当前值（issue #51）', (tester) async {
+    final player = _FakePlayerController()
+      ..globalLyricOffset = const Duration(milliseconds: 500);
+
+    await _pumpSection(tester, player);
+
+    expect(find.text('全局歌词偏移'), findsOneWidget);
+    expect(find.text('所有歌曲生效 · 歌词提前 0.5 秒'), findsOneWidget);
+  });
+
+  testWidgets('「歌词样式」不再位于播放设置（已迁至外观与个性化）', (tester) async {
     debugDesktopFormFactorOverride = false;
     try {
       await _pumpSection(tester, _FakePlayerController());
-      expect(find.text('歌词样式'), findsOneWidget);
+      expect(find.text('歌词样式'), findsNothing);
     } finally {
       debugDesktopFormFactorOverride = null;
     }
   });
 
-  testWidgets('桌面形态隐藏「歌词样式」入口（PC 分栏歌词不消费该设置）', (tester) async {
+  testWidgets('桌面形态同样不出现「歌词样式」入口', (tester) async {
     debugDesktopFormFactorOverride = true;
     try {
       await _pumpSection(tester, _FakePlayerController());

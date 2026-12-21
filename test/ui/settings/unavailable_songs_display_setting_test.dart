@@ -23,6 +23,9 @@ class _FakePlayerController extends Fake implements PlayerController {
   /// 歌词样式设置（issue #42）：本文件用例不验证样式，用默认值即可。
   @override
   LyricAppearance lyricAppearance = LyricAppearance.defaults;
+
+  @override
+  Duration globalLyricOffset = Duration.zero;
   bool showUnavailableSongsValue = false;
   final List<bool> showUnavailableSongsToggles = <bool>[];
 

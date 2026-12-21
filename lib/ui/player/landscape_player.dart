@@ -922,12 +922,21 @@ class _LandscapeLyricPanelState extends State<LandscapeLyricPanel> {
   // 歌词进度偏移快照：偏移变更后桌面歌词列表/车机歌词视图都要按新位置重排
   // （暂停时没有 ticker 帧，不主动补推就会停在旧位置）。
   Duration _lastLyricOffset = Duration.zero;
+  // 动效样式 / 歌词样式快照：设置页改完返回播放页需自刷新（灵动分支
+  // ShiyinAppleLyrics 依赖 appearance 同步字重/对齐/行距）。
+  LyricMotionStyle _lastLyricMotionStyle = LyricMotionStyle.standard;
+  LyricAppearance _lastLyricAppearance = LyricAppearance.defaults;
 
   @override
   void initState() {
     super.initState();
     _loadedLyrics = widget.lyrics;
     _lastPreparing = widget.player.isPreparing;
+    _lastLyricMotionStyle = widget.player.lyricMotionStyle;
+    // 仅灵动分支消费外观；标准/景深测试替身不必实现 lyricAppearance。
+    _lastLyricAppearance = _lastLyricMotionStyle == LyricMotionStyle.lively
+        ? widget.player.lyricAppearance
+        : LyricAppearance.defaults;
     _lyricController = LyricController();
     _lyricController.setOnTapLineCallback((position) {
       _lastSentProgress = position;
@@ -948,6 +957,10 @@ class _LandscapeLyricPanelState extends State<LandscapeLyricPanel> {
       oldWidget.player.removeListener(_onPlayerChanged);
       widget.player.addListener(_onPlayerChanged);
       _lastPreparing = widget.player.isPreparing;
+      _lastLyricMotionStyle = widget.player.lyricMotionStyle;
+      _lastLyricAppearance = _lastLyricMotionStyle == LyricMotionStyle.lively
+          ? widget.player.lyricAppearance
+          : LyricAppearance.defaults;
     }
     if (oldWidget.songHash != widget.songHash ||
         oldWidget.showTranslation != widget.showTranslation ||
@@ -998,6 +1011,23 @@ class _LandscapeLyricPanelState extends State<LandscapeLyricPanel> {
       _lyricController.setProgress(position);
       setState(() {});
       return;
+    }
+    final motionStyle = widget.player.lyricMotionStyle;
+    if (motionStyle != _lastLyricMotionStyle) {
+      _lastLyricMotionStyle = motionStyle;
+      _lastLyricAppearance = motionStyle == LyricMotionStyle.lively
+          ? widget.player.lyricAppearance
+          : LyricAppearance.defaults;
+      setState(() {});
+      return;
+    }
+    if (motionStyle == LyricMotionStyle.lively) {
+      final appearance = widget.player.lyricAppearance;
+      if (appearance != _lastLyricAppearance) {
+        _lastLyricAppearance = appearance;
+        setState(() {});
+        return;
+      }
     }
     _syncTicker();
   }
@@ -1099,6 +1129,7 @@ class _LandscapeLyricPanelState extends State<LandscapeLyricPanel> {
           showTranslation: widget.showTranslation,
           showRomanization: widget.showRomanization,
           lyricScale: widget.compact ? 0.85 : 1.0,
+          appearance: player.lyricAppearance,
           isPageVisible: true,
           onLongPressLine: widget.onOpenLyricOffset == null
               ? null
