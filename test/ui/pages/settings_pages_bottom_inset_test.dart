@@ -15,6 +15,7 @@ import 'package:shiyin_music/services/music_api.dart';
 import 'package:shiyin_music/services/playback_stats_service.dart';
 import 'package:shiyin_music/services/status_bar_lyrics_service.dart';
 import 'package:shiyin_music/ui/pages/audio_interruption_settings_page.dart';
+import 'package:shiyin_music/ui/pages/lyrics_settings_page.dart';
 import 'package:shiyin_music/ui/pages/playback_settings_page.dart';
 import 'package:shiyin_music/ui/pages/playback_stats_page.dart';
 
@@ -185,7 +186,6 @@ void main() {
       api: _FakeMusicApi(),
       auth: _FakeAuthController(),
       player: player,
-      showLyricPageSkipButtons: false,
     );
 
     expect(
@@ -202,6 +202,34 @@ void main() {
         tester,
         page: page(),
         pageType: PlaybackSettingsPage,
+        bottomInset: navBar,
+      ),
+      const EdgeInsets.fromLTRB(18, 10, 18, 32 + 48),
+    );
+  });
+
+  testWidgets('歌词设置（一级入口二级页）：底部留白叠加系统导航栏 inset', (
+    tester,
+  ) async {
+    Widget page() => LyricsSettingsPage(
+      player: player,
+      showLyricPageSkipButtons: false,
+    );
+
+    expect(
+      await _pumpAndReadScrollPadding(
+        tester,
+        page: page(),
+        pageType: LyricsSettingsPage,
+        bottomInset: 0,
+      ),
+      const EdgeInsets.fromLTRB(18, 10, 18, 32),
+    );
+    expect(
+      await _pumpAndReadScrollPadding(
+        tester,
+        page: page(),
+        pageType: LyricsSettingsPage,
         bottomInset: navBar,
       ),
       const EdgeInsets.fromLTRB(18, 10, 18, 32 + 48),

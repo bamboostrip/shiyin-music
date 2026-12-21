@@ -33,7 +33,7 @@ Future<void> showLyricOffsetSheet(
   return _showLyricOffsetPanel(context, player: player, song: song);
 }
 
-/// 打开「全局歌词偏移」弹层（设置 → 播放设置 → 歌词与设备）。
+/// 打开「全局歌词偏移」弹层（设置 → 歌词设置）。
 ///
 /// 与单曲面板共用三键控件，调整的是对所有歌曲生效的全局基准；
 /// 单曲仍可在原有入口做相对全局的微调。

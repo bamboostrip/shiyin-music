@@ -109,7 +109,6 @@ Future<void> _pumpSection(WidgetTester tester, _FakePlayerController player) {
             auth: _FakeAuthController(),
             player: player,
             onSelectDefaultAudioQuality: () {},
-            showLyricPageSkipButtons: false,
           ),
         ),
       ),

@@ -1,9 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:shiyin_music/controllers/player_controller.dart';
 import 'package:shiyin_music/controllers/theme_controller.dart';
-import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/ui/app_theme.dart';
 import 'package:shiyin_music/ui/background_crop.dart';
 import 'package:shiyin_music/ui/form_factor.dart';
@@ -27,7 +25,6 @@ void main() {
     WidgetTester tester,
     ThemeController theme, {
     double bottomInset = 0,
-    PlayerController? player,
   }) async {
     tester.view.physicalSize = const Size(1080, 20000);
     tester.view.devicePixelRatio = 1.0;
@@ -43,10 +40,7 @@ void main() {
                 ).copyWith(padding: EdgeInsets.only(bottom: bottomInset)),
                 child: child!,
               ),
-        home: PersonalizationSettingsPage(
-          themeController: theme,
-          player: player,
-        ),
+        home: PersonalizationSettingsPage(themeController: theme),
       ),
     );
     await tester.pumpAndSettle();
@@ -253,66 +247,4 @@ void main() {
     await pumpPage(tester, theme, bottomInset: 48);
     expect(scrollPadding(), const EdgeInsets.fromLTRB(16, 8, 16, 32 + 48));
   });
-
-  testWidgets('歌词样式入口已迁到外观与个性化，保存后副标题即时刷新（issue #51）', (tester) async {
-    debugDesktopFormFactorOverride = false;
-    final theme = ThemeController();
-    final player = _FakePlayer();
-    await pumpPage(tester, theme, player: player);
-
-    expect(find.text('歌词样式'), findsOneWidget);
-    expect(find.text('标准 · 向左 · 行距标准'), findsOneWidget);
-
-    await tester.tap(find.text('歌词样式'));
-    await tester.pumpAndSettle();
-    expect(find.text('完成'), findsOneWidget);
-
-    await tester.tap(find.text('更细'));
-    await tester.pump();
-    await tester.tap(find.text('居中'));
-    await tester.pump();
-    await tester.tap(find.text('紧凑'));
-    await tester.pump();
-    await tester.tap(find.text('完成'));
-    await tester.pumpAndSettle();
-
-    expect(
-      player.lyricAppearance,
-      const LyricAppearance(
-        fontWeight: LyricFontWeight.lightest,
-        alignment: LyricTextAlignment.center,
-        lineSpacing: LyricLineSpacing.compact,
-      ),
-    );
-    expect(find.text('更细 · 居中 · 行距紧凑'), findsOneWidget);
-  });
-
-  testWidgets('桌面形态/无播放控制器时不显示歌词样式入口', (tester) async {
-    debugDesktopFormFactorOverride = false;
-    final theme = ThemeController();
-    await pumpPage(tester, theme);
-    expect(find.text('歌词样式'), findsNothing, reason: '未注入控制器时不显示');
-
-    debugDesktopFormFactorOverride = true;
-    await pumpPage(tester, theme, player: _FakePlayer());
-    expect(
-      find.text('歌词样式'),
-      findsNothing,
-      reason: 'PC 分栏歌词不消费该设置，避免看得到但无效',
-    );
-  });
-}
-
-class _FakePlayer extends ChangeNotifier implements PlayerController {
-  @override
-  LyricAppearance lyricAppearance = LyricAppearance.defaults;
-
-  @override
-  Future<void> setLyricAppearance(LyricAppearance appearance) async {
-    lyricAppearance = appearance;
-    notifyListeners();
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

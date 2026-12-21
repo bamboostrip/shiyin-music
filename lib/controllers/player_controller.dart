@@ -936,7 +936,7 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   /// 等于「全局基准 [globalLyricOffset] + 本曲增量」夹取到 ±[kLyricOffsetLimit]。
   /// 调节入口：移动端播放页「详情」弹层的「歌词进度」（另支持长按歌词行），
   /// PC 端封面开关列 `调` 按钮 / 歌词列表右键 / 桌面歌词悬浮窗快捷菜单；
-  /// 全局基准在「播放设置 → 歌词与设备 → 全局歌词偏移」调节。
+  /// 全局基准在「设置 → 歌词设置 → 全局歌词偏移」调节。
   /// 实际生效位置是 [lyricPosition] —— 歌词定位与卡拉OK逐字进度必须同源，
   /// 否则会"换行已提前、扫字仍延后"。
   Duration lyricOffset = Duration.zero;

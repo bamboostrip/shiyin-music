@@ -243,7 +243,6 @@ void main() {
               auth: _FakeAuthController(),
               player: _FakePlayerController(),
               onSelectDefaultAudioQuality: () {},
-              showLyricPageSkipButtons: false,
             ),
           ),
         ),

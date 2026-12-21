@@ -9,7 +9,6 @@ import '../form_factor.dart';
 import '../settings/car_display_settings_section.dart';
 import '../settings/settings_widgets.dart';
 import '../widgets/background_crop_view.dart';
-import '../widgets/lyric_style_sheet.dart';
 import '../widgets/theme_mode_selector.dart';
 import '../widgets/toast.dart';
 import 'background_crop_page.dart';
@@ -188,26 +187,6 @@ class _PersonalizationSettingsPageState
                     subtitle: fontScaleLabel(tc.fontScale),
                     onTap: () => _selectFontScale(context),
                   ),
-                  // 歌词样式（issue #51：用户反馈入口藏在播放设置里找不到，
-                  // 迁到「外观与个性化 → 字体与布局」）。仍仅非桌面形态提供：
-                  // PC 标准/景深分栏歌词走 DesktopLyricList，不消费该设置。
-                  if (widget.player != null && !isDesktopFormFactor) ...[
-                    const SettingsDivider(),
-                    AnimatedBuilder(
-                      // 仅让这一行跟随播放控制器的歌词样式变化，避免整页
-                      // 因播放事件重建。
-                      animation: widget.player!,
-                      builder: (context, _) => SettingsTile(
-                        icon: Icons.format_align_left_rounded,
-                        iconColor: const Color(0xFF00897B),
-                        title: '歌词样式',
-                        subtitle: lyricAppearanceSummary(
-                          widget.player!.lyricAppearance,
-                        ),
-                        onTap: () => _selectLyricStyle(context),
-                      ),
-                    ),
-                  ],
                   const SettingsDivider(),
                   SettingsTile(
                     icon: Icons.music_note_rounded,
@@ -304,18 +283,6 @@ class _PersonalizationSettingsPageState
     );
   }
 
-
-  /// 打开「歌词样式」弹层（字重 / 对齐 / 行距），保存后写回播放控制器。
-  Future<void> _selectLyricStyle(BuildContext context) async {
-    final player = widget.player;
-    if (player == null) return;
-    final appearance = await showLyricStyleSheet(
-      context: context,
-      selected: player.lyricAppearance,
-    );
-    if (appearance == null) return;
-    await player.setLyricAppearance(appearance);
-  }
 
   /// 选择首页识曲入口图标：波形（默认，与搜索页统一）或品牌 Logo。
   Future<void> _selectIdentifyIconStyle(BuildContext context) async {

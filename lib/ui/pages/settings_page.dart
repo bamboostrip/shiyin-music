@@ -17,6 +17,7 @@ import '../settings/desktop_settings_section.dart';
 import '../settings/settings_widgets.dart';
 import '../settings/storage_settings_section.dart';
 import '../widgets/toast.dart';
+import 'lyrics_settings_page.dart';
 import 'personalization_settings_page.dart';
 import 'playback_settings_page.dart';
 
@@ -48,16 +49,25 @@ class SettingsPage extends StatelessWidget {
   void _openPlaybackSettings(BuildContext context) {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => PlaybackSettingsPage(
-          api: api,
-          auth: auth,
+        builder: (_) =>
+            PlaybackSettingsPage(api: api, auth: auth, player: player),
+      ),
+    );
+  }
+
+  /// 歌词页切歌键只服务手机/平板形态：PC 与车机（车机模式或车机设备）
+  /// 均无移动端歌词页底栏，隐藏开关避免「看得到但无效」。
+  bool get _showLyricPageSkipButtons =>
+      !isDesktopFormFactor &&
+      !theme.carModeEnabled &&
+      !theme.isAutomotiveDevice;
+
+  void _openLyricsSettings(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => LyricsSettingsPage(
           player: player,
-          // 歌词页切歌键只服务手机/平板形态：PC 与车机（车机模式或车机
-          // 设备）均无移动端歌词页底栏，隐藏开关避免「看得到但无效」。
-          showLyricPageSkipButtons:
-              !isDesktopFormFactor &&
-              !theme.carModeEnabled &&
-              !theme.isAutomotiveDevice,
+          showLyricPageSkipButtons: _showLyricPageSkipButtons,
         ),
       ),
     );
@@ -120,6 +130,23 @@ class SettingsPage extends StatelessWidget {
                           '${player.audioQuality.label} · '
                           '智能音质${player.smartQualityEnabled ? '开' : '关'}',
                       onTap: () => _openPlaybackSettings(context),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                // 歌词设置（一级入口，issue #51）：歌词样式/动效/偏移与
+                // 桌面、蓝牙、状态栏等歌词设备统一收口，不再散落在播放设置
+                // 与外观与个性化两处。
+                const SectionHeader(title: '歌词'),
+                const SizedBox(height: 8),
+                SettingsCard(
+                  children: [
+                    SettingsTile(
+                      icon: Icons.lyrics_rounded,
+                      iconColor: const Color(0xFF00897B),
+                      title: '歌词设置',
+                      subtitle: '歌词样式、动效、偏移与显示设备',
+                      onTap: () => _openLyricsSettings(context),
                     ),
                   ],
                 ),
