@@ -1,0 +1,144 @@
+name: 🐞 Bug 反馈
+description: 播放、登录、界面等异常都可以用这份表单；请尽量附上复现步骤和 App 内日志。
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## 提交前请先看这里
+        - 请先搜索现有 issue，确认不是重复问题。
+        - **日志怎么拿**：App 内打开「设置 → 关于与诊断 → 运行日志与诊断 → 导出全部日志」，把导出的文件拖到下面的「日志」输入框里即可。日志里包含歌名/歌手，公开前可自行检查。
+        - 如果复现后重启过 App，请尽量分别保留「出错时」和「重启后」两份日志。
+        - 日志能直接看出问题在哪一层，没有日志的播放类问题通常很难定位；如果确实拿不到日志，请写明原因。
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已经搜索过现有 issue，没有找到相同问题
+          required: true
+        - label: 我已在复现后尝试从「设置 → 关于与诊断 → 运行日志与诊断」导出日志
+          required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 问题描述
+      description: 发生了什么？在做什么的时候出现的？
+      placeholder: 例如：暂停播放并切到后台超过 1 分钟后切回 App，点播放提示「播放失败」，之后切任何歌都放不出，重启 App 才恢复。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 一步一步写清楚，越具体越好（第 1 步、第 2 步……）。
+      value: |
+        1. 
+        2. 
+        3. 
+    validations:
+      required: true
+  - type: textarea
+    id: expected-actual
+    attributes:
+      label: 实际结果 vs 期望结果
+      description: 请把弹窗 / Toast / 页面提示的完整文字原样写出来，可以附截图。
+      placeholder: |
+        期望：……
+        实际：……（完整提示文字 / 截图）
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 使用平台
+      description: 如果多个平台都有问题，请在「补充信息」里说明。
+      options:
+        - Android
+        - iOS
+        - Windows
+        - Linux
+        - macOS
+        - 其他（请在补充信息里写明）
+    validations:
+      required: true
+  - type: input
+    id: device-os
+    attributes:
+      label: 设备型号与系统版本
+      placeholder: 例如：小米 14 / Android 15；iPhone 15 / iOS 18.5；或车机型号 + Android 版本
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: App 版本
+      description: 在「设置 → 关于与诊断」查看，例如 v3.1.1
+      placeholder: v3.1.1
+    validations:
+      required: true
+  - type: dropdown
+    id: network
+    attributes:
+      label: 网络环境
+      options:
+        - Wi-Fi
+        - 蜂窝数据（4G/5G）
+        - 有线网络
+        - 其他（请在补充信息里写明）
+    validations:
+      required: true
+  - type: dropdown
+    id: login
+    attributes:
+      label: 账号与登录状态
+      description: 是否登录？是否同时在别的设备或酷狗官方 App 登录了同一个账号？
+      options:
+        - 已登录，没有在其他设备/官方 App 登录同一账号
+        - 已登录，同时在别的设备/官方 App 登录了同一账号
+        - 未登录（游客）
+        - 其他（请在补充信息里写明）
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: 复现概率
+      options:
+        - 必现（每次都能复现）
+        - 经常（一半以上）
+        - 偶尔（少数几次）
+        - 只遇到过 1 次，之后没再复现
+    validations:
+      required: true
+  - type: dropdown
+    id: restart
+    attributes:
+      label: 重启 App 后
+      description: 强制关闭 App 再打开后，播放是否恢复？账号是否仍处于登录状态？
+      options:
+        - 重启后播放恢复，账号仍然登录
+        - 重启后播放恢复，但账号变成未登录
+        - 重启后播不出
+        - 还没试过重启
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志（出错时 / 重启后）
+      description: |
+        优先：在 App 内打开「设置 → 关于与诊断 → 运行日志与诊断 → 导出全部日志」，把导出的文件直接拖到这里。
+        如果复现后重启过 App，请分别保存「出错时」和「重启后」两份日志。确实拿不到日志的话请写明原因（例如启动即闪退、App 打不开）。
+      placeholder: 把导出的日志文件拖到这里；也可以粘贴关键日志行。
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充信息
+      placeholder: 例如：是否使用车机模式、蓝牙耳机、下载/本地音乐、改过哪些设置、是否刚切换过网络等。
+    validations:
+      required: false
