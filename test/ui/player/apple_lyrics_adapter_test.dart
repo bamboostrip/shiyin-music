@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shiyin_music/controllers/player_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/ui/form_factor.dart';
 import 'package:shiyin_music/ui/player/apple_lyrics_adapter.dart';
@@ -166,4 +167,74 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
+
+  testWidgets('灵动组件收到外观变更后实际刷新行距（紧凑档生效）', (tester) async {
+    final player = _FakeApplePlayer();
+    Widget build(LyricAppearance appearance) => MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          width: 360,
+          height: 600,
+          child: ShiyinAppleLyrics(
+            player: player,
+            songHash: 'hash-adapter',
+            lyrics: const [
+              LyricLine(
+                time: Duration.zero,
+                text: '第一句',
+                translation: '译文一',
+              ),
+            ],
+            showTranslation: true,
+            showRomanization: false,
+            lyricScale: 1.0,
+            appearance: appearance,
+            isPageVisible: true,
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(build(LyricAppearance.defaults));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    final standard = LyricLayout.lineHeight;
+
+    await tester.pumpWidget(
+      build(const LyricAppearance(lineSpacing: LyricLineSpacing.compact)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(
+      LyricLayout.lineHeight,
+      closeTo(standard * LyricLineSpacing.compact.factor, 1e-9),
+      reason: '灵动样式必须消费歌词样式的行距档位',
+    );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    player.dispose();
+  });
+}
+
+class _FakeApplePlayer extends ChangeNotifier implements PlayerController {
+  @override
+  final ValueNotifier<Duration> positionListenable = ValueNotifier<Duration>(
+    Duration.zero,
+  );
+
+  @override
+  Duration get lyricPosition => Duration.zero;
+
+  @override
+  bool get isPlaying => false;
+
+  @override
+  bool get isPreparing => false;
+
+  @override
+  Future<void> seekToAndPlay(Duration position) async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

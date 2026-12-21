@@ -589,5 +589,23 @@ void main() {
       await controller.setGlobalLyricOffset(const Duration(seconds: -30));
       expect(controller.globalLyricOffset, -kLyricOffsetLimit);
     });
+
+    test('全局偏移变更立即把当前句重推给桌面歌词', () async {
+      controller.desktopLyricsEnabled = true;
+      controller.setAppForeground(false);
+      await settle();
+      await setPosition(const Duration(milliseconds: 4900));
+      calls.clear();
+
+      await controller.setGlobalLyricOffset(kLyricOffsetStep);
+      await settle();
+
+      expect(lastCall('updateLyrics').arguments['current'], '第二句');
+      expect(
+        calls.map((c) => c.method),
+        contains('updateKaraokeProgress'),
+        reason: '全局偏移变更同样要重推逐字进度',
+      );
+    });
   });
 }

@@ -699,8 +699,8 @@ mixin _PlayerSettings on _PlayerControllerBase {
     unawaited(_applySurround());
     // 映射恢复完再对齐当前歌：构造函数里 _restorePlaybackState 也是
     // unawaited 发起，可能已经先把 currentSong 落定（那时映射还是空的）。
-    // 只在映射里确有此歌时才装载：当前歌没有记录意味着原始进度，直接调用
-    // 会把启动瞬间用户刚调好的偏移抹回 0（那次调整一定已经写进映射）。
+    // 有全局基准或映射里确有此歌时才装载：两者都没有意味着原始进度，直接调用
+    // 会把启动瞬间用户刚调好的偏移抹回 0（那次调整一定已经写进内存）。
     final offsetSong = currentSong;
     if (offsetSong != null &&
         (globalLyricOffset != Duration.zero ||
