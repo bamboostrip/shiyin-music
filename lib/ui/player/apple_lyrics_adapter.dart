@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import '../../controllers/player_controller.dart';
 import '../../models/music_models.dart';
 import '../../widgets/apple_lyrics/apple_lyrics_view.dart';
-import '../../widgets/apple_lyrics/layout/lyric_aux_scope.dart';
 import '../../widgets/apple_lyrics/layout/lyric_preferences.dart';
 import '../../widgets/apple_lyrics/models/lyric_line.dart' as apple;
 import '../form_factor.dart';
@@ -64,8 +63,9 @@ apple.LyricLine _convertLine(LyricLine line, Duration? nextTime) {
 /// 强制覆盖（否则用户调的参数每次进歌词页都会被重置）。
 ///
 /// 翻译/音译：apple_lyrics 副行一次只显示一种（displayMode），两者同时开启
-/// 时优先翻译。副行范围固定「所有行」静态显示（issue #51）：切行不再逐行
-/// 翻转/伸缩入场，避免动画期倾斜半透明影响阅读。
+/// 时优先翻译。副行范围保持「仅当前行」（不在适配层强制改写，桌面/手机一致），
+/// 由 AppleLyricsView 把逐行进度直接吸附到目标——去掉 3D 翻转/伸缩入场
+/// （issue #51），但不再把范围改成所有行而额外拉高每行间距。
 ///
 /// 歌词样式（[appearance]）：非桌面形态下把字重/对齐/行距下发到灵动样式；
 /// 桌面形态的 PC 分栏不消费 `LyricAppearance`（入口也未展示），保持原样。
@@ -75,12 +75,15 @@ Future<void> syncAppleLyricPreferences({
   required bool showRomanization,
   required LyricAppearance appearance,
 }) async {
+  final generation = ++_appleSyncGeneration;
   final prefs = LyricPreferences.instance;
   await prefs.seedShiyinDefaults();
+  // 期间若有更新的同步请求（快速切换外观/字号等），丢弃本次旧值：
+  // seedShiyinDefaults 的 await 可能乱序恢复，否则旧外观会晚到覆盖新值。
+  if (generation != _appleSyncGeneration) return;
   // 所有 setter 先同步调用（内存值同步落定、避免并发调用交错写串），
   // 再统一等待磁盘写入完成。
   final pending = <Future<void>>[
-    prefs.setAuxScope(LyricAuxScope.allLines),
     prefs.setFontSize(
       LyricPreferences.defaultFontSizeForCurrentPlatform * lyricScale,
     ),
@@ -93,17 +96,62 @@ Future<void> syncAppleLyricPreferences({
   ];
   if (!isDesktopFormFactor) {
     pending.addAll([
-      // 灵动样式整页共用同一字重：取该档位的「其余行」字重
-      // （标准 700 / 偏细 600 / 更细 500），当前行强调交给缩放与透明度。
-      prefs.setFontWeight(appearance.fontWeight.inactive.value),
+      prefs.setFontWeight(
+        appleFontWeightFor(
+          appearance.fontWeight,
+          platformDefault: LyricPreferences.defaultFontWeightForCurrentPlatform,
+        ),
+      ),
       prefs.setLineSpacing(
-        LyricPreferences.defaultLineSpacingForCurrentPlatform *
-            appearance.lineSpacing.factor,
+        appleLineSpacingFor(
+          appearance.lineSpacing,
+          platformDefault:
+              LyricPreferences.defaultLineSpacingForCurrentPlatform,
+        ),
       ),
       prefs.setLyricPosition(_lyricPositionFor(appearance.alignment)),
     ]);
   }
   await Future.wait(pending);
+}
+
+/// 适配层同步代次：只允许最后一次 [syncAppleLyricPreferences] 落值。
+int _appleSyncGeneration = 0;
+
+/// 灵动样式行高下限（em）。
+///
+/// 行高改为线性口径后，Pad/桌面默认 1.25 × 紧凑 0.78 = 0.975em，行框装不下
+/// 字形会贴字/压行；兜到 1.1em（仍明显紧于标准的 1.25/1.45）。
+const double kAppleMinLineSpacing = 1.1;
+
+/// 把「歌词样式 → 行距」档位换算成灵动样式的行高倍率（线性口径）。
+///
+/// 手机默认 1.45：紧凑 1.13 / 标准 1.45 / 宽松 1.91；
+/// Pad 与桌面默认 1.25：紧凑 1.10（下限兜底）/ 标准 1.25 / 宽松 1.65。
+double appleLineSpacingFor(
+  LyricLineSpacing spacing, {
+  required double platformDefault,
+}) {
+  final scaled = platformDefault * spacing.factor;
+  return scaled < kAppleMinLineSpacing ? kAppleMinLineSpacing : scaled;
+}
+
+/// 把「歌词样式 → 字重」档位换算成灵动样式整页共用的字重。
+///
+/// 灵动渲染器只有一个 `fontWeight` 通道，无法像列表样式那样区分当前行/其余行。
+/// 为不改变各平台既有默认观感：「标准」沿用平台默认字重（手机 600 / Pad 900），
+/// 「偏细 / 更细」在默认基础上逐级变细（手机 600/500/400，Pad 900/700/600）。
+/// 桌面形态不调用本映射（保持 PC 现状）。
+int appleFontWeightFor(
+  LyricFontWeight weight, {
+  required int platformDefault,
+}) {
+  final boldDefault = platformDefault >= 800;
+  return switch (weight) {
+    LyricFontWeight.standard => platformDefault,
+    LyricFontWeight.lighter => boldDefault ? 700 : 500,
+    LyricFontWeight.lightest => boldDefault ? 600 : 400,
+  };
 }
 
 LyricPosition _lyricPositionFor(LyricTextAlignment alignment) =>

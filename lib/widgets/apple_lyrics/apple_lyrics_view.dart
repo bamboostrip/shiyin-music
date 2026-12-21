@@ -34,7 +34,6 @@ import 'layout/lyric_aux_scope.dart';
 import 'layout/lyric_layout.dart';
 import 'layout/lyric_preferences.dart';
 import 'package:shiyin_music/widgets/apple_lyrics/models/lyric_line.dart';
-import 'package:shiyin_music/widgets/apple_lyrics/models/aux_text_image.dart';
 import 'renderers/emphasize_effect.dart';
 import 'renderers/interlude_dots.dart';
 import 'renderers/line_renderer.dart';
@@ -558,10 +557,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   @visibleForTesting
   double auxExtraForTest(int i) => _transExtraHeightFor(i);
 
-  /// 本帧是否仍有副行进度在推进（空 = 已收敛）。仅测试用。
-  @visibleForTesting
-  bool get auxAnimatingForTest => _auxAnimating.isNotEmpty;
-
   /// 第 i 行 WordRenderer 上一次绘制算出的 sweep（扫光）前端位置（行内坐标）。
   ///
   /// 仅测试用：验证 [LyricFillMode.sweep] 下前端非负且随播放进度向右推进。
@@ -670,22 +665,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   final Map<int, (Object token, String signature)> _lineBlurPending = {};
   final Map<int, (Object token, String signature)> _auxBlurPending = {};
 
-  /// 副行**清晰图**缓存：行索引 → 预栅格化副行文字（白字、不透明白）。
-  ///
-  /// 用途：副行「日历翻转」会给画布施加带透视的矩阵，而 Skia 对含透视的矩阵
-  /// 会放弃字形图集、退回字形路径逐帧渲染（中文副行每行数十个复杂字形）——
-  /// 那是切行掉帧的直接来源。翻转期间改画这张图（透视落在 GPU 纹理四边形上），
-  /// 就位后仍走原来的文字直绘，观感不变。
-  ///
-  /// 只保留当前行邻近几行（见 [_syncAuxTextImages]）：签名不含进度/alpha，
-  /// 因此显隐动画期间零重烘焙。
-  final Map<int, AuxTextImage> _auxTextImages = {};
-  final Map<int, String> _auxTextSignatures = {};
-  final Map<int, (Object token, String signature)> _auxTextPending = {};
-
-  /// 上次预热过的当前行索引（-1 = 需要重新预热）。
-  int _auxTextImageFocus = -1;
-
   /// 交叉淡入淡出期间保留的旧模糊图：行索引 → (旧图, 旧 blurLevel)。
   ///
   /// 旧 blurLevel 用于按旧几何定位，避免 BoxFit.fill 把 padding 不同的
@@ -776,20 +755,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   @visibleForTesting
   Future<ui.Image?> Function(int, int, DuetAlignment)? auxBlurRendererForTest;
 
-  /// 副行清晰图烘焙的测试注入点（默认走真实 TextPainter + toImage）。
-  @visibleForTesting
-  Future<AuxTextImage?> Function(int lineIndex)? auxTextRendererForTest;
-
-  /// 当前已缓存的副行清晰图（按行索引，仅测试用）。
-  @visibleForTesting
-  Map<int, AuxTextImage> get auxTextImagesForTest => _auxTextImages;
-
   /// 当前生效的逐行对齐（测试观测用：验证全局位置与对唱互斥）。
   List<DuetAlignment> get duetAlignmentsForTest => _duetAlignments;
-
-  /// 手动触发副行清晰图预热（仅测试用）。
-  @visibleForTesting
-  void syncAuxTextImagesForTest(int focus) => _syncAuxTextImages(focus);
 
   /// 仅测试：最近一次模糊层合成中每张图的 (tint, opacity)。
   ///
@@ -932,7 +899,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       entry.$1.dispose();
     }
     _auxBlurImages.clear();
-    _clearAuxTextImages();
   }
 
   /// 上次构建模糊层时的几何签名，用于字号/缩放/视口变化时强制重算 levels。
@@ -1260,14 +1226,12 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// speed = 18（300ms 内基本到位）
   double _interludeExpandProgress = 0;
 
-  /// 逐行副行展开进度（0 = 完全收起，1 = 完全展开），索引与 [_cleanedLines] 对齐。
+  /// 逐行副行显示进度（0 = 完全收起，1 = 完全展开），索引与 [_cleanedLines] 对齐。
   ///
-  /// 引入「副行显示范围」前本状态是单值（只有当前行有副行）。泛化为逐行数组后：
-  /// - 目标值由 [resolveAuxTarget] 按 [LyricAuxScope] 给出（见 [_auxTargets]）；
-  /// - 「收起余量 + 展开量 ≡ 预留总量」不变量由「下行行与上行行共用同一速率」维持，
-  ///   于是稳态切行时当前行以下的行零位移（与原单值实现同一性质）；
-  /// - 高度消费统一走 [_transExtraHeightFor] / [_transDeltaBefore]，两者都是
-  ///   O(1)（后者用前缀和），所以主绘制循环 / 二分查找 / 间奏锚点零结构改动。
+  /// 目标值由 [resolveAuxTarget] 按 [LyricAuxScope] 给出（见 [_auxTargets]）；
+  /// issue #51 起目标变化时进度**直接吸附**（无 3D 翻转/伸缩/渐入过渡），
+  /// 因此数组元素恒为 0 或 1，高度消费统一走 [_transExtraHeightFor] /
+  /// [_transDeltaBefore]（后者用前缀和，O(1)）。
   Float64List _auxProgress = Float64List(0);
 
   /// 逐行副行目标进度，与 [_auxProgress] 同长度。
@@ -1275,9 +1239,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// 只在「当前行 / 范围 / 副行开关 / 显示模式 / 行数」变化时整体重算
   /// （[_auxTargetsSignature] 命中即跳过），稳态帧不产生任何目标计算。
   Float64List _auxTargets = Float64List(0);
-
-  /// 尚未到达目标的行索引队列（只推进这些行，稳态为空 → 零成本）。
-  final List<int> _auxAnimating = <int>[];
 
   /// 逐行副行高度前缀和：`_auxTopsPrefix[i] = Σ_{k<i} 副行高度 × 进度`。
   ///
@@ -1292,24 +1253,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// [_auxTargets] 的输入签名，用于检测是否需要重算目标。
   int _auxTargetsSignature = 0;
 
-  /// 判定「已到位」的误差阈值（与原单值实现的 0.001 同口径）。
-  static const double _auxSettleEpsilon = 0.001;
-
-  /// 当前切行过渡的副行动画时长（ms），切行时按退场行时长捕获
-  /// （[_auxTransitionMsForLine]：快歌短、慢歌最多 1s），收起与展开共用。
-  ///
-  /// 副行过渡用「固定时长 + smoothstep」而不是逐帧指数插值：指数插值首帧
-  /// 就会跳出 10%~40% 的副行高度（速率越高跳得越多），把下方所有行整体
-  /// 拽动一截——这是「上拉到位时速度突变、有翻译副行更明显」的直接来源。
-  /// smoothstep 两端速度为 0，且收起/展开同时开始同一时长 → 两者进度之和
-  /// 恒为 1，「收起余量 + 展开量 ≡ 预留总量」的下方行零位移不变量仍成立。
-  double _auxSwitchDurationMs = 400.0;
-
-  /// 逐行副行过渡的起点进度 / 起始帧时钟 / 时长（与 [_auxProgress] 同长度）。
-  Float64List _auxTransFrom = Float64List(0);
-  Float64List _auxTransStartMs = Float64List(0);
-  Float64List _auxTransDurMs = Float64List(0);
-
   /// 间奏占位完全展开后的总高度（含上下 0.4em 边距，跟随 fontSize 缩放）。
   double _interludePlaceholderHeight = 0;
 
@@ -1317,11 +1260,10 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   double _cachedFontSize = -1;
   double _cachedViewportWidth = -1;
 
-  /// 行高系数缓存（`LyricLayout.lineHeight`，由字号与行间距共同决定）。
+  /// 行高系数缓存（`LyricLayout.lineHeight`，即行距系数，issue #51 起为线性口径）。
   ///
-  /// 必须进缓存键：`lineHeight = (fontSize / defaultFontSize) * lineSpacing`，
-  /// 只调行间距时 fontSize 不变，若不比较本值则缓存命中、行高/行顶不重算，
-  /// 表现为"调行间距不刷新，必须再调一次字号才生效"。
+  /// 必须进缓存键：只调行间距时 fontSize 不变，若不比较本值则缓存命中、
+  /// 行高/行顶不重算，表现为"调行间距不刷新，必须再调一次字号才生效"。
   double _cachedLineHeight = -1;
   int _cachedLinesLength = -1;
   Object? _cachedLinesRef;
@@ -1405,7 +1347,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   ///
   /// 公式见 [LyricLayout.auxSubHeight]：`rows × transFontSize × 1.5 + 0.3em 间隙`，
   /// rows 为该行副行在可用宽度内的实际视觉行数。行高缓存恒按纯主行测量，
-  /// 副行占位由本值 × 动画进度每帧动态叠加。
+  /// 副行占位由本值 × 显示进度每帧叠加。
   /// **逐行取值**：不同行的副行行数不同（有的一行、有的换行成 2~3 行），
   /// 用单一"单行高度"会让换行副行压到下一行歌词上（行距未调整）。
   List<double> _auxSubHeights = const <double>[];
@@ -1435,8 +1377,9 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
 
   /// 第 i 行的副行是否正在收起（目标 < 当前进度）。
   ///
-  /// 收起期间副行模糊图的块几何 / 翻转锚点与清晰副行不同步（用户实测错位），
-  /// 因此收起中的副行一律不画模糊图，由清晰层跟随收起。
+  /// issue #51 起进度直接吸附到目标，因此生产路径恒为 false；保留该门控是
+  /// 防御性口径（若未来恢复过渡动画，收起期块几何/高度与清晰副行不同步，
+  /// 副行模糊图不应参与绘制，由清晰层跟随收起）。
   bool _auxExitingAt(int i) => _auxTargetAt(i) < _auxProgressAt(i) - 1e-4;
 
   /// 第 i 行的副行模糊图是否应参与烘焙/绘制：有可见进度且不在收起中。
@@ -1448,19 +1391,19 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   bool _auxBlurVisibleAt(int i) =>
       _auxProgressAt(i) > 0.001 && !_auxExitingAt(i);
 
-  /// 第 i 行因副行动画产生的额外高度（行高消费点叠加）。
+  /// 第 i 行因副行显示产生的额外高度（行高消费点叠加）。
   ///
   /// 每行独立使用**该行自身的**副行预留高度（[_auxSubHeightOf]，已含换行行数），
-  /// 乘该行当前进度——「所有行」与「已播行除外」都靠这一条公式自然成立，
+  /// 乘该行当前进度（0 或 1）——「所有行」与「已播行除外」都靠这一条公式自然成立，
   /// 不存在静态预留导致的切行跳位。
   ///
-  /// **不读 showTranslation 做立即短路**：关闭副行时目标变 0、进度指数衰减到 0，
-  /// 高度跟随动画平滑收起；若在此短路，关闭瞬间高度会直接塌缩。
+  /// **不读 showTranslation 做立即短路**：关闭副行时目标变 0、进度同步吸附到 0，
+  /// 高度立即塌缩（issue #51 起无过渡动画）。
   double _transExtraHeightFor(int i) {
     return _auxSubHeightOf(i) * _auxProgressAt(i);
   }
 
-  /// 第 i 行上方所有副行动画高度之和（行 top 消费点叠加）。
+  /// 第 i 行上方所有副行高度之和（行 top 消费点叠加）。
   ///
   /// 逐行进度下改为前缀和查询（O(1)），见 [_auxTopsPrefix]。
   /// **不读 showTranslation 短路**（理由同 [_transExtraHeightFor]）。
@@ -1489,28 +1432,17 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   }
 
   /// 按副行显示范围重算逐行目标值（只在签名变化时调用）。
+  ///
+  /// issue #51：进度**直接吸附**到目标（不播 3D 翻转/伸缩/渐入过渡），
+  /// 切行/开关翻译时译文立即出现或收起，避免动画期倾斜半透明影响可读性。
   void _rebuildAuxTargets() {
     final int n = _cleanedLines.length;
     if (_auxTargets.length != n) _auxTargets = Float64List(n);
-    if (_auxProgress.length != n) {
-      final Float64List next = Float64List(n);
-      final int copy = math.min(n, _auxProgress.length);
-      for (int i = 0; i < copy; i++) {
-        next[i] = _auxProgress[i];
-      }
-      _auxProgress = next;
-    }
-    if (_auxTransFrom.length != n) _auxTransFrom = Float64List(n);
-    if (_auxTransStartMs.length != n) _auxTransStartMs = Float64List(n);
-    if (_auxTransDurMs.length != n) _auxTransDurMs = Float64List(n);
+    if (_auxProgress.length != n) _auxProgress = Float64List(n);
     final prefs = LyricPreferences.instance;
     final LyricAuxScope scope = prefs.auxScope;
     final bool enabled = prefs.showTranslation;
-    // 「所有行」静态显示（issue #51 默认）：开关翻译时直接到位，不播 3D 翻转
-    // /伸缩入场——与标准/景深样式一致，任务切换时不会出现倾斜半透明的过渡帧。
-    final bool instant = scope == LyricAuxScope.allLines;
     final int current = _focusLineIndex;
-    _auxAnimating.clear();
     for (int i = 0; i < n; i++) {
       final double t = resolveAuxTarget(
         scope: scope,
@@ -1519,23 +1451,10 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         lineIndex: i,
         currentLineIndex: current,
       );
-      // 目标变化：以当前进度为起点、本帧为时间锚，重新计时一段过渡。
-      // 收起与展开在同一帧改目标 → 共用同一时长，进度之和恒为 1。
-      if ((t - _auxTargets[i]).abs() > 1e-6) {
-        if (instant) {
-          if (_auxProgress[i] != t) {
-            _auxProgress[i] = t;
-            _auxProgressGeneration++;
-          }
-        } else {
-          _auxTransFrom[i] = _auxProgress[i];
-          _auxTransStartMs[i] = _frameClockMs;
-          _auxTransDurMs[i] = _auxSwitchDurationMs;
-        }
-      }
       _auxTargets[i] = t;
-      if (!instant && (t - _auxProgress[i]).abs() > _auxSettleEpsilon) {
-        _auxAnimating.add(i);
+      if (_auxProgress[i] != t) {
+        _auxProgress[i] = t;
+        _auxProgressGeneration++;
       }
     }
     _auxPrefixDirty = true;
@@ -1554,99 +1473,29 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     );
   }
 
-  /// 行数 / 歌词变化后重建进度缓冲：初值直接吸附到目标，不播放入场动画
-  /// （切歌或改字号时整屏副行不应「再长一遍」）。
+  /// 行数 / 歌词变化后重建进度缓冲：初值直接吸附到目标。
   void _resetAuxProgressBuffers() {
     final int n = _cleanedLines.length;
     _auxProgress = Float64List(n);
     _auxTargets = Float64List(n);
     _auxTopsPrefix = Float64List(n + 1);
-    _auxTransFrom = Float64List(n);
-    _auxTransStartMs = Float64List(n);
-    _auxTransDurMs = Float64List(n);
-    _auxAnimating.clear();
     _auxPrefixDirty = true;
     _auxTargetsSignature = 0;
     _rebuildAuxTargets();
-    for (int i = 0; i < n; i++) {
-      _auxProgress[i] = _auxTargets[i];
-    }
-    _auxAnimating.clear();
     _auxPrefixDirty = true;
     _auxProgressGeneration++;
   }
 
-  /// 把所有行直接吸附到目标（快速连切 / seek 大跳兜底，不播放过渡）。
-  void _snapAuxProgressToTargets() {
-    bool changed = false;
-    for (int i = 0; i < _auxProgress.length; i++) {
-      final double t = _auxTargetAt(i);
-      if (_auxProgress[i] != t) {
-        _auxProgress[i] = t;
-        changed = true;
-      }
-    }
-    _auxAnimating.clear();
-    if (changed) {
-      _auxPrefixDirty = true;
-      _auxProgressGeneration++;
-    }
-  }
-
-  /// 推进逐行副行进度（步骤 7.5）。
+  /// 同步逐行副行目标（步骤 7.5）。
   ///
-  /// 过渡 = 固定时长 + smoothstep（时间锚与目标改动在同一帧写入）：
-  /// - 两端速度为 0：切行首帧不会像指数插值那样一次跳出 10%~40% 的副行
-  ///   高度，下方行不会被整体拽动（「上拉到位速度突变」的根因）；
-  /// - 收起/展开共用同一时长与时间锚 → 两者进度之和恒为 1，
-  ///   「收起余量 + 展开量 ≡ 预留总量」的下方行零位移不变量仍成立；
-  /// - 暂停时照常推进（切范围是用户主动操作，不是播放驱动），收敛后由门控
-  ///   停 Ticker，不产生持续重绘。
-  void _advanceAuxProgress(double dt, {required bool fastLineSwitch}) {
+  /// 仅在输入签名变化时重算（当前行 / 范围 / 开关 / 显示模式 / 行数 /
+  /// 副行高度），稳态帧零计算；重算时进度直接吸附到目标，不再有逐行过渡。
+  void _syncAuxTargets() {
     final int sig = _auxTargetsSignatureNow();
     if (sig != _auxTargetsSignature) {
       _auxTargetsSignature = sig;
       _rebuildAuxTargets();
     }
-    if (_auxAnimating.isEmpty) return;
-    if (fastLineSwitch) {
-      _snapAuxProgressToTargets();
-      return;
-    }
-    final double now = _frameClockMs;
-    bool changed = false;
-    for (int k = _auxAnimating.length - 1; k >= 0; k--) {
-      final int i = _auxAnimating[k];
-      final double t = _auxTargetAt(i);
-      final double dur = _auxTransDurMs[i];
-      final double x = dur <= 0.001
-          ? 1.0
-          : ((now - _auxTransStartMs[i]) / dur).clamp(0.0, 1.0);
-      // smoothstep：3x²−2x³，两端一阶导为 0。
-      final double e = x * x * (3 - 2 * x);
-      final double p = _auxTransFrom[i] + (t - _auxTransFrom[i]) * e;
-      final double next = x >= 1.0 ? t : p;
-      if (x >= 1.0) {
-        _auxAnimating.removeAt(k);
-      }
-      final double old = _auxProgress[i];
-      if (next != old) {
-        _auxProgress[i] = next;
-        changed = true;
-      }
-    }
-    if (changed) {
-      _auxPrefixDirty = true;
-      _auxProgressGeneration++;
-    }
-  }
-
-  /// 副行收起/展开的过渡时长（ms）：行时长的 40%，夹在 [60, 1000]。
-  double _auxTransitionMsForLine(int lineDurationMs) {
-    double ms = lineDurationMs > 0 ? lineDurationMs * 0.4 : 1000.0;
-    if (ms > 1000) ms = 1000;
-    if (ms < 60) ms = 60;
-    return ms;
   }
 
   /// 根据 fontSize/viewportWidth/lines 变化判断是否需要重算 lineHeights/lineTops。
@@ -1699,9 +1548,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     _lineHeightsGeneration++;
     _lineTopsGeneration++;
     _interludeAfterIndicesGeneration++;
-    // 行集 / 字号 / 视口 / 字体 / 副行模式任一变化都会让已烘焙的副行清晰图
-    // 口径失效（文本、换行、行高都可能变）：整体释放，下一帧重新预热。
-    _clearAuxTextImages();
 
     final maxLineWidth = LyricLayout.maxLineWidth(viewportWidth, fontSize);
     final mainLineHeight = fontSize * LyricLayout.lineHeight;
@@ -2763,9 +2609,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       // 等待期结束后必须回到按真实时间算出的行，否则会卡在下一行。
       _currentLineIndex = _earlyTimedLine;
     }
-    // 副行清晰图预热：只在当前行变化时做（内部守卫），让「旧行退场翻转 /
-    // 新行入场翻转」开始时图已就绪，避免翻转帧回退到文字透视路径。
-    _syncAuxTextImages(_currentLineIndex);
     // 模糊等级 / 烘焙不依赖 widget 重建：当前行或激活态变化时在这里同步一次
     //（滚动中由 _syncBlurLevels 内部延后，与旧行为一致）。
     if (_cachedFontSize > 0 &&
@@ -2780,11 +2623,10 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       );
     }
 
-    // 1.5 行切换副行交接 + 收起推进（必须在下方 renderer 注入与滚动目标
-    // 计算之前执行，保证本帧渲染用的就是交接后的进度，切换帧视觉与上一帧
-    // 严格连续，不存在"旧副行闪一帧再消失"的中间态）。
+    // 1.5 快速连切兜底判定（逐行副行进度已在 [_syncAuxTargets] 直接吸附，
+    // 不再有交接/收起过渡；这里只服务下方弹簧与滚动）。
     //
-    // 快速连切兜底判定：连续两次及以上「切换间隔 < 300ms」才跳过弹簧直接到位。
+    // 连续两次及以上「切换间隔 < 300ms」才跳过弹簧直接到位。
     // 单次快速切行仍走弹簧，避免正常快歌的个别密集行被硬切；连续快速切行时
     // 级联延迟 60~750ms 永远等不到释放，等待行被抵消量一直钉住 → 整块歌词卡住。
     bool fastLineSwitch = false;
@@ -2799,24 +2641,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       fastLineSwitch = _consecutiveFastSwitches >= 2;
       _lastLineSwitchFrameMs = nowMs;
       _lastSwitchWasFast = fastLineSwitch;
-    }
-    if (_currentLineIndex != _previousLineIndex) {
-      // 过渡时长 = 退场行时长 × 40%（夹 [60, 1000]ms，[_auxTransitionMsForLine]）：
-      // 快歌短、慢歌最多 1s。逐行副行进度里「收起」与「展开」共用这一时长
-      // 与同一时间锚，于是稳态切行（旧行 1→0、新行 0→1）时两者进度之和恒为
-      // 1 —— 当前行以下的行零位移，与原单值实现同一不变量。
-      // 边界防御：切歌等 lines 整体替换场景下，outgoingIdx 可能超出新歌词
-      // 行数（_previousLineIndex 尚未随新行更新）。越界访问会让 _onTick 每帧
-      // 抛异常、歌词永久冻结（外观与"省电模式失效"一致），故显式钳制。
-      final int outgoingIdx = _previousLineIndex;
-      _auxSwitchDurationMs = outgoingIdx >= 0 && outgoingIdx < widget.lines.length
-          ? _auxTransitionMsForLine(widget.lines[outgoingIdx].duration)
-          : (_currentLineIndex >= 0 && _currentLineIndex < widget.lines.length
-                ? _auxTransitionMsForLine(widget.lines[_currentLineIndex].duration)
-                : 400.0);
-      // 逐行目标值不在这里改：[_advanceAuxProgress] 每帧比对签名（含当前行
-      // 索引），变化即整体重算。切入行此前若正在收起，从当前进度自然续升；
-      // 快速连切由 [_advanceAuxProgress] 直接吸附到目标。
     }
 
     // 2. 推进滚动控制器（需要 lineHeight 与 intervalMs 计算目标 posY）
@@ -2835,7 +2659,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       // 头部间奏（首行之前）anchor = -1，[ _interludeSlotTop ] 归到内容原点。
       final bool slotFocus = _interludeSlotVisible;
       // 当前行实际高度（含换行）：用预计算 _lineHeights，无则降级 mainLineHeight；
-      // 副行动画高度动态叠加（展开中增长 / 收起中回落）
+      // 副行高度按进度叠加（0/1 直接吸附，无展开/收起过渡）
       final currentLineHeight = slotFocus
           ? _interludePlaceholderHeight
           : (_currentLineIndex < _lineHeights.length
@@ -3038,15 +2862,13 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         renderer.emphasizeEffect = _emphasizeEffect;
         // 快慢歌辉光阈值（切歌时重算），行绑定时据此判定强调字
         renderer.thresholdMs = _glowThresholdMs;
-        // 翻译副行浮出/渐显进度（逐行进度数组，当前行在本行窗口内取自身值）。
-        // alpha 与位置共用展开进度，淡入淡出贯穿整个过渡。
-        // 当前行恒为入场：副行绕底边从下翻转出现（方向标记必须无条件赋值，
-        // 字段跨帧保留，漏设会让副行残留在上一行的出场方向上）。
+        // 副行显示进度（逐行进度数组，当前行在本行窗口内取自身值）。
+        // issue #51 起进度只取 0/1（直接吸附），不再有 3D 翻转/伸缩/渐入过渡；
+        // 字段仍必须无条件赋值（跨帧保留，漏设会残留上一行旧值）。
         // 注：painter.paint 会在真正绘制前用同一份数组再赋一次值（按绘制行号，
         // 不受本 ±overscan 窗口限制），这里是 tick 阶段的口径对齐。
         renderer.translationExpand = _auxProgressAt(i);
         renderer.translationFade = _auxProgressAt(i);
-        renderer.translationExiting = false;
         renderer.setLineState(
           isActive: true,
           scale: scale,
@@ -3068,15 +2890,13 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         }
       } else {
         final renderer = _lineRendererFor(i);
-        // 副行动画注入（必须无条件赋值——renderer 字段跨帧保留，漏设会残留
+        // 副行进度注入（必须无条件赋值——renderer 字段跨帧保留，漏设会残留
         // 旧值画出幽灵副行）：直接取该行自己的进度，与「副行显示范围」无关——
         // 当前行 / 未播行 / 已播行都可能是同一个数组里的不同行。
-        // 方向标记按「目标 < 当前」判定：下行 = 出场（绕顶边向上翻走），
-        // 上行 = 入场（绕底边从下翻出）。
+        // issue #51 起进度只取 0/1（直接吸附，无过渡）。
         final double auxP = _auxProgressAt(i);
         renderer.translationExpand = auxP;
         renderer.translationFade = auxP;
-        renderer.translationExiting = _auxTargetAt(i) < auxP - 1e-4;
         renderer.setLineState(
           isActive: isActive,
           scale: scale,
@@ -3179,14 +2999,10 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       _lastActiveAnchorIdx = _noInterludeAnchor;
     }
 
-    // 7.5 逐行副行展开进度：目标由「副行显示范围」决定（见 [LyricAuxScope]），
-    // 只有变化到目标的行会被推进（[_auxAnimating]），稳态帧零计算。
-    // alpha 与位置共用同一进度（淡入淡出贯穿整个过渡时长，慢歌最多 ~1s
-    // 清晰可感知），因此不维护独立的 fade 状态。
-    // **暂停时也指数推进（不再吸附）**：切范围 / 开关切换 / 切行是用户主动
-    // 触发的 UI 过渡而非播放驱动；推进到收敛后 animConverged 成立、Ticker
-    // 自然停止，不会造成持续重绘。
-    _advanceAuxProgress(dt, fastLineSwitch: fastLineSwitch);
+    // 7.5 逐行副行进度：目标由「副行显示范围」决定（见 [LyricAuxScope]），
+    // 仅在签名变化时重算并**直接吸附**（无 3D 翻转/伸缩/渐入过渡，issue #51）；
+    // 稳态帧零计算，也不会产生持续重绘。
+    _syncAuxTargets();
 
     // 8. 级联弹簧延迟：检测当前行切换，从限幅后的视口顶部行自上而下错峰牵引
     if (_currentLineIndex >= 0 && _currentLineIndex != _previousLineIndex) {
@@ -3517,9 +3333,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         (_blurFade - 1.0).abs() < 0.001 &&
         _blurLevelFade >= 0.999 &&
         _entryBlurProgress >= 0.999 &&
-        (_interludeExpandProgress - interludeTarget).abs() < 0.001 &&
-        // 逐行副行进度：没有任何行偏离目标即收敛（「所有行」稳态即为空）
-        _auxAnimating.isEmpty;
+        (_interludeExpandProgress - interludeTarget).abs() < 0.001;
     // P1-G: perLine 弹簧 / renderer 的收敛检测（各 O(±10 行) 遍历）只在
     // 需要"停 Ticker 决策"时执行：逐字歌词播放中永远不会停（P0-A 排除），
     // 跳过这两个循环；非逐字播放中仅每 200ms 唤醒帧执行一次。
@@ -3985,7 +3799,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
 
         // 根据偏好选择高斯模糊或 alpha 渐变淡出
         final useGaussian = LyricPreferences.instance.useGaussianBlur;
-        // 视口宽先于分支赋值：副行清晰图（翻转期绘制）的排版宽度也依赖它，
+        // 视口宽先于分支赋值：副行模糊/清晰层的排版宽度也依赖它，
         // 关闭高斯模糊时也要有值（此前只在模糊层 Builder 内赋值）。
         _viewportWidth = constraints.maxWidth;
 
@@ -4214,7 +4028,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       blurActive: false,
       blurReadyLineIndices: _lineBlurImages.keys,
       auxBlurReadyLineIndices: _auxBlurImages.keys,
-      auxTextImages: _auxTextImages,
       textColorValue: LyricLayout.textColorValue,
       activeLineColorValue: _activeLineColorValue,
       aboveLineColorValue: _aboveLineColorValue,
@@ -4276,7 +4089,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     p.blurActive = useGaussian;
     p.blurReadyLineIndices = _lineBlurImages.keys;
     p.auxBlurReadyLineIndices = _auxBlurImages.keys;
-    p.auxTextImages = _auxTextImages;
     p.textColorValue = LyricLayout.textColorValue;
     p.activeLineColorValue = _activeLineColorValue;
     p.aboveLineColorValue = _aboveLineColorValue;
@@ -4457,8 +4269,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       // 副行模糊层：独立图，逐帧只算 top / opacity / 位移补偿，**不重烘焙**。
       // 位置与清晰层 LineRenderer 副行同式：
       //   offset.dy + mainHeight + transFontSize × 0.3 + subH × (progress - 1)
-      // 收起中的副行不画模糊（块几何 / 翻转锚点与清晰副行不同步，会错位）；
-      // 清晰层因「副行模糊未就绪」会照常绘制该副行，由它跟随收起。
+      // 进度为 0 的副行不画模糊；有进度时清晰层与模糊层同式定位。
       if (auxP > 0.001 && auxSubH > 0 && !_auxExitingAt(i)) {
         final auxCached = _auxBlurImages[i];
         if (auxCached != null) {
@@ -4694,10 +4505,9 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
           aux: false,
         ));
       }
-      // 副行图与主行图同一波次请求：副行进度是逐行动画的，若等「该行开始
+      // 副行图与主行图同一波次请求：副行进度是逐行显示的，若等「该行开始
       // 显示副行」才请求，切行瞬间会先看到清晰副行再跳到模糊副行（闪一下）。
-      // 收起中的副行不烘焙（[_auxExitingAt]：块几何与清晰副行不同步会错位）；
-      // 完全收起（进度与目标都 ≈0，如「仅当前行」范围下的非当前行）也不烘焙。
+      // 完全收起（进度与目标都 ≈0，如「仅当前行」范围下的非当前行）不烘焙。
       for (final lineIndex in order) {
         final int blurLevel = levels[lineIndex]!;
         if (_auxSubHeightOf(lineIndex) > 0 &&
@@ -4872,44 +4682,12 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     return _duetAlignments[lineIndex];
   }
 
-  // ============== 副行清晰图（翻转期绘制用） ==============
+  // ============== 逐字渲染器预热 ==============
 
-  /// 预热 [focus] 附近几行的副行清晰图（当前行及其前后各一到两行）。
+  /// 预热第 [index] 行：逐字渲染器预绑定。
   ///
-  /// 只在当前行变化 / 缓存被清空后调用（[_auxTextImageFocus] 守卫），
-  /// 稳态零开销。窗口覆盖「旧当前行（退场翻转）」与「下一行（几秒后才翻转）」，
-  /// 正常播放时翻转开始时图已就绪，不会回退到文字透视路径。
-  void _syncAuxTextImages(int focus) {
-    if (focus == _auxTextImageFocus) return;
-    if (_viewportWidth <= 0 || _auxWrapPlans.length != _cleanedLines.length) {
-      return;
-    }
-    _auxTextImageFocus = focus;
-    final int n = _cleanedLines.length;
-    if (n == 0) {
-      _clearAuxTextImages();
-      return;
-    }
-    final int lo = math.max(0, focus - 1);
-    final int hi = math.min(n, focus + 3);
-    // 窗口外不再参与翻转，立即释放（翻转动效只涉及当前行与相邻行）。
-    final List<int> outside = _auxTextImages.keys
-        .where((k) => k < lo || k >= hi)
-        .toList();
-    for (final k in outside) {
-      _auxTextImages.remove(k)?.dispose();
-      _auxTextSignatures.remove(k);
-    }
-    _auxTextPending.removeWhere((k, _) => k < lo || k >= hi);
-    for (int i = lo; i < hi; i++) {
-      if (_auxSubHeightOf(i) > 0) _requestAuxTextImage(i);
-    }
-  }
-
-  /// 预热第 [index] 行：逐字渲染器预绑定 + 副行清晰图请求。
-  ///
-  /// 两项都与播放时间无关且幂等，提前做可以把切行帧的同步成本（逐字测量、
-  /// 文字 layout + toImage 派发）挪到非动画帧。
+  /// 与播放时间无关且幂等，提前做可以把切行帧的同步成本（逐字测量）
+  /// 挪到非动画帧。
   void _prewarmLine(int index) {
     if (index < 0 || index >= widget.lines.length) return;
     // 绝不对当前行预绑定：_ensureBound 会重置 alpha / 精灵缓存，
@@ -4919,7 +4697,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     if (line.hasWordTiming && _cachedFontSize > 0) {
       _wordRendererFor(index).prepareFor(line, _cachedFontSize);
     }
-    if (_auxSubHeightOf(index) > 0) _requestAuxTextImage(index);
   }
 
   /// 划入/切歌时的可见窗口预热游标（每帧只准备一行，摊平首帧集中开销）。
@@ -4964,145 +4741,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       if (_currentLineIndex + 1 != target) return;
       _prewarmLine(target);
     });
-  }
-
-  /// 请求烘焙某行的副行清晰图（令牌 / 签名保护与模糊图链路同构）。
-  void _requestAuxTextImage(int lineIndex) {
-    if (lineIndex < 0 || lineIndex >= _cleanedLines.length) return;
-    final String signature = _auxTextImageSignature(lineIndex);
-    if (_auxTextSignatures[lineIndex] == signature) return;
-    if (_auxTextPending[lineIndex]?.$2 == signature) return;
-    final token = Object();
-    _auxTextPending[lineIndex] = (token, signature);
-    (auxTextRendererForTest ?? _renderAuxTextImage).call(lineIndex).then((image) {
-      if (!mounted || _auxTextPending[lineIndex]?.$1 != token) {
-        image?.dispose();
-        return;
-      }
-      _auxTextPending.remove(lineIndex);
-      if (image == null) return;
-      if (lineIndex >= _cleanedLines.length ||
-          _auxTextImageSignature(lineIndex) != signature) {
-        image.dispose();
-        return;
-      }
-      final AuxTextImage? old = _auxTextImages.remove(lineIndex);
-      _auxTextImages[lineIndex] = image;
-      _auxTextSignatures[lineIndex] = signature;
-      // 文字层读实时 Map，只需重绘（避免每张副行图完成都触发一次 build）。
-      // 副行图可能属于当前行层或其余行层，两层都通知。
-      _textRepaint.fireRepaint();
-      _currentTextRepaint.fireRepaint();
-      if (old != null) {
-        // 帧末释放：本帧已录制的 Picture 可能仍引用旧图。
-        WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
-      }
-    });
-  }
-
-  /// 副行清晰图签名：几何 / 文本 / 换行行数 / 对齐 / 烘焙倍率，**不含进度与 alpha**
-  /// （显隐动画期间零重烘焙）。
-  String _auxTextImageSignature(int lineIndex) {
-    final LyricLine line = _cleanedLines[lineIndex];
-    final String auxText =
-        LyricPreferences.instance.displayMode == LyricDisplayMode.roma
-        ? (line.roma ?? '')
-        : (line.translation ?? '');
-    final int rows = lineIndex < _auxWrapPlans.length
-        ? _auxWrapPlans[lineIndex].rowCount
-        : 0;
-    return '${_blurGeometrySig()}|auxtext|$rows|${auxText.hashCode}'
-        '|${_duetAlignmentAt(lineIndex).name}'
-        '|${_auxTextBakeScale().toStringAsFixed(2)}'
-        '|soft=${LyricLayout.softEdgeAntiAlias}';
-  }
-
-  /// 副行清晰图的烘焙倍率：跟随设备像素比（上限 2×），翻转缩放时不发糊。
-  double _auxTextBakeScale() {
-    final double dpr = MediaQuery.maybeOf(context)?.devicePixelRatio ?? 1.0;
-    return dpr.clamp(1.0, 2.0);
-  }
-
-  /// 把某行副行文字栅格化为白字、不透明白的图片（主题色与 alpha 在合成期施加）。
-  Future<AuxTextImage?> _renderAuxTextImage(int lineIndex) async {
-    try {
-      if (_viewportWidth <= 0) return null;
-      if (lineIndex < 0 || lineIndex >= _cleanedLines.length) return null;
-      final LyricLine line = _cleanedLines[lineIndex];
-      final String? auxText =
-          LyricPreferences.instance.displayMode == LyricDisplayMode.roma
-          ? line.roma
-          : line.translation;
-      if (auxText == null || auxText.isEmpty) return null;
-      final double fontSize = LyricLayout.fontSize(context);
-      final double maxTextWidth = LyricLayout.maxLineWidth(
-        _viewportWidth,
-        fontSize,
-      );
-      if (maxTextWidth <= 0) return null;
-      // 与副行绘制同一份换行计划（含硬断点），保证图像行数 == 预留行数。
-      final LyricWrapPlan plan = lineIndex < _auxWrapPlans.length
-          ? _auxWrapPlans[lineIndex]
-          : _emptyPlan;
-      final DuetAlignment alignment = _duetAlignmentAt(lineIndex);
-      // 柔边：与文字路径同一份 sigma；图四周留 pad，避免模糊衰减被图片边界裁断。
-      final double transFontSize = LyricLayout.translationFontSize(fontSize);
-      final double softPad =
-          LyricLayout.softEdgeAntiAlias ? LyricLayout.softEdgePad(transFontSize) : 0;
-      final TextPainter painter = TextPainter(
-        textAlign: alignment == DuetAlignment.right
-            ? TextAlign.right
-            : alignment == DuetAlignment.center
-            ? TextAlign.center
-            : TextAlign.left,
-        textDirection: TextDirection.ltr,
-      )..text = TextSpan(
-          text: plan.rowTexts.join('\n'),
-          style: LyricLayout.paintStyle(
-            color: const Color(0xFFFFFFFF),
-            fontSize: transFontSize,
-            height: LyricLayout.translationLineHeight,
-          ),
-        );
-      painter.layout(maxWidth: maxTextWidth);
-      final double logicalWidth = painter.width;
-      final double logicalHeight = painter.height;
-      if (logicalWidth <= 0 || logicalHeight <= 0) {
-        painter.dispose();
-        return null;
-      }
-      final double scale = _auxTextBakeScale();
-      final ui.PictureRecorder recorder = ui.PictureRecorder();
-      final Canvas canvas = Canvas(recorder);
-      canvas.scale(scale, scale);
-      painter.paint(canvas, Offset(softPad, softPad));
-      painter.dispose();
-      final ui.Picture picture = recorder.endRecording();
-      final ui.Image image = await picture.toImage(
-        ((logicalWidth + softPad * 2) * scale).ceil(),
-        ((logicalHeight + softPad * 2) * scale).ceil(),
-      );
-      picture.dispose();
-      return AuxTextImage(
-        image: image,
-        width: logicalWidth,
-        height: logicalHeight,
-        pad: softPad,
-      );
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// 释放全部副行清晰图，并让下一次 [_syncAuxTextImages] 重新预热。
-  void _clearAuxTextImages() {
-    _auxTextPending.clear();
-    _auxTextSignatures.clear();
-    for (final image in _auxTextImages.values) {
-      image.dispose();
-    }
-    _auxTextImages.clear();
-    _auxTextImageFocus = -1;
   }
 
   /// 模糊层几何（渲染与定位共用，保证 sigma / padding / 高度口径完全一致）。
@@ -5481,7 +5119,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     // 视觉行文本来自换行计划（与清晰层 LineRenderer 同源）
     final List<String> rowTexts = plan.rowTexts;
     // 每行独立绘制（与 LineRenderer._paintMultiLineAligned 一致）：
-    // 主行完整行高从 padding 起，换行行 0.8x 行高从主行底起，行盒=行距避免重叠
+    // 主行完整行高从 padding 起，换行行 0.9x 行高从主行底起，行盒=行距避免重叠
     final double mainLineHeight = fontSize * LyricLayout.lineHeight;
     final double wrapLineHeight =
         mainLineHeight * LyricLayout.wrapLineHeightFactor;
@@ -5678,11 +5316,6 @@ class _LyricsPainter extends CustomPainter {
   /// 副行会在模糊层接管后整体消失（「所有行」下几乎每行都有副行）。
   Iterable<int> auxBlurReadyLineIndices;
 
-  /// 副行清晰图（行索引 → 预栅格化图，live 引用）。
-  ///
-  /// 翻转期间用它替代文字做透视绘制：文字走透视矩阵会被 Skia 退化成字形
-  /// 路径逐帧渲染，是切行掉帧的来源。
-  Map<int, AuxTextImage> auxTextImages;
   int textColorValue;
   int? activeLineColorValue;
 
@@ -5732,7 +5365,6 @@ class _LyricsPainter extends CustomPainter {
     required this.blurActive,
     this.blurReadyLineIndices = const <int>[],
     this.auxBlurReadyLineIndices = const <int>[],
-    this.auxTextImages = const <int, AuxTextImage>{},
     required this.textColorValue,
     required this.activeLineColorValue,
     required this.aboveLineColorValue,
@@ -6021,7 +5653,6 @@ class _LyricsPainter extends CustomPainter {
         final double auxP = _auxProgressAt(i);
         renderer.translationExpand = auxP;
         renderer.translationFade = auxP * auxClearFade;
-        renderer.translationExiting = false;
         renderer.setLineState(
           isActive: true,
           scale: alphaScale,
@@ -6039,20 +5670,14 @@ class _LyricsPainter extends CustomPainter {
           viewportWidth: viewportWidth,
           wrapPlan: i < wrapPlans.length ? wrapPlans[i] : null,
           auxPlan: i < auxPlans.length ? auxPlans[i] : null,
-          auxImage: auxTextImages[i],
         );
       } else {
         // 整行模式：LRC/纯文本行 + 非当前行的 KRC 行
         final renderer = lineRenderers[i] ?? LineRenderer();
-        // 副行进度按绘制行号注入（理由同上）。方向标记按「目标 < 当前」判定：
-        // 下行 = 出场（绕顶边向上翻走），上行 = 入场（绕底边从下翻出）。
+        // 副行进度按绘制行号注入（理由同上）：只取 0/1，直接吸附无退场翻转。
         final double auxP = _auxProgressAt(i);
-        final double auxT = (i >= 0 && i < auxTargets.length)
-            ? auxTargets[i]
-            : 0.0;
         renderer.translationExpand = auxP;
         renderer.translationFade = auxP * auxClearFade;
-        renderer.translationExiting = auxT < auxP - 1e-4;
         renderer.setLineState(
           isActive: isActive,
           scale: alphaScale,
@@ -6087,7 +5712,6 @@ class _LyricsPainter extends CustomPainter {
             viewportWidth: viewportWidth,
             wrapPlan: i < wrapPlans.length ? wrapPlans[i] : null,
             auxPlan: i < auxPlans.length ? auxPlans[i] : null,
-            auxImage: auxTextImages[i],
           );
         }
       }

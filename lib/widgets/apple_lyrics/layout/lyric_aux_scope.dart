@@ -3,25 +3,25 @@
 /// 只决定「哪些行有副行」，不决定副行内容用翻译还是罗马音——后者由
 /// `LyricDisplayMode` 决定，两张播放页共用一个范围设置。
 enum LyricAuxScope {
-  /// 仅当前行显示副行（会随切行触发展开/收起动画，issue #51 起不再默认）。
+  /// 仅当前行显示副行（默认；切行时进度直接吸附，无翻转/伸缩入场动画）。
   currentLine,
 
-  /// 所有有副行文本的行都显示（默认：静态展示，无逐行入场动画）。
+  /// 所有有副行文本的行都显示（静态展示，无逐行入场动画）。
   allLines,
 
   /// 已播行（索引 < 当前行）不显示；当前行与未播行显示。
   hidePlayed,
 }
 
-/// 解析持久化字符串；未知 / null 一律回退 [LyricAuxScope.allLines]。
+/// 解析持久化字符串；未知 / null 一律回退 [LyricAuxScope.currentLine]。
 LyricAuxScope auxScopeFromName(String? name) {
   switch (name) {
-    case 'currentLine':
-      return LyricAuxScope.currentLine;
+    case 'allLines':
+      return LyricAuxScope.allLines;
     case 'hidePlayed':
       return LyricAuxScope.hidePlayed;
     default:
-      return LyricAuxScope.allLines;
+      return LyricAuxScope.currentLine;
   }
 }
 

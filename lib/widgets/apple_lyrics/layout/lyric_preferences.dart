@@ -75,7 +75,8 @@ String lyricPositionLabel(LyricPosition position) => switch (position) {
 ///
 /// 字号范围：[minFontSize] ~ [maxFontSize]，默认 [defaultFontSize]。
 /// 行间距系数范围：[minLineSpacing] ~ [maxLineSpacing]，默认 [defaultLineSpacing]。
-/// 实际行高 = (fontSize / defaultFontSize) * lineSpacing。
+/// 行高倍率直接取行间距系数（`实际行高 = fontSize × lineSpacing`），
+/// 不再按字号二次放大（issue #51：旧公式会让车机大字号下行距明显过大）。
 ///
 /// 字体来源（[fontSource]）独立于全局 ThemeProvider，允许歌词使用专属字体。
 /// 自定义字体通过 Flutter [FontLoader] 动态注册，family 名固定为
@@ -96,28 +97,25 @@ class LyricPreferences extends ChangeNotifier {
   /// 字号最大值（px）
   static const double maxFontSize = 50;
 
-  /// 字号默认值（px）
+  /// 旧行高公式的基准字号（px）：仅保留历史常量/兼容说明，已不参与行高计算。
   ///
-  /// 这是公式 `(fontSize / defaultFontSize) * lineSpacing` 中的分母，
-  /// 保持 15px 不变。改动此值会影响所有用户计算出的实际行高。
+  /// issue #51 起行高倍率直接取 [lineSpacing]，不再乘 `fontSize / 15`。
   static const double defaultFontSize = 15;
 
-  /// 用户首选项的字号默认值（px）
-  ///
-  /// 新用户首次进入时歌词显示的字号。保持 22px 让初始实际行高为
-  /// (22/15)*1.5 = 2.20×，更符合阅读习惯。
+  /// 用户首选项的字号默认值（px）：历史常量，当前按设备档位取默认字号。
   static const double defaultUserFontSize = 22;
 
   /// 行间距系数最小值
   ///
-  /// 下限 0.5 允许把行间距压到比默认行高更紧（0.5×），用于紧凑排版偏好。
+  /// 线性口径下 0.5 = 0.5em 行高（字形会重叠），仅作持久化脏值钳制兜底；
+  /// 正常入口只走「歌词样式」档位映射（见 `appleLineSpacingFor`，下限 1.1em）。
   static const double minLineSpacing = 0.5;
 
   /// 行间距系数最大值
   static const double maxLineSpacing = 2.0;
 
-  /// 行间距系数默认值
-  static const double defaultLineSpacing = 1.5;
+  /// 行间距系数默认值（手机档位，Pad/桌面见 [defaultLineSpacingForCurrentPlatform]）。
+  static const double defaultLineSpacing = 1.45;
 
   /// 字重最小值（FontWeight.value，细体）
   static const int minFontWeight = 300;
@@ -298,16 +296,14 @@ class LyricPreferences extends ChangeNotifier {
   static int get defaultFontWeightForCurrentPlatform =>
       Platform.isWindows ? 900 : _deviceDefaultFontWeight;
 
-  /// 行间距（默认 0.8×，范围 0.4~1.2 关于 0.8 对称）。
-  ///
-  /// 旧下限 0.5，且用户取 0.8 时同样贴边；这里把上下放宽到 0.4~1.2，
-  /// 0.8 正好落在正中。下沿仍留 0.4，避免行高小到文字互相压叠。
+  /// 行间距（行高倍率，1.0 = 1em）：Windows 默认 1.25，范围 0.6~1.9
+  /// 关于 1.25 对称（与手机/Pad 的线性行高口径一致，issue #51）。
   static double get minLineSpacingForCurrentPlatform =>
-      Platform.isWindows ? 0.4 : minLineSpacing;
+      Platform.isWindows ? 0.6 : minLineSpacing;
   static double get maxLineSpacingForCurrentPlatform =>
-      Platform.isWindows ? 1.2 : maxLineSpacing;
+      Platform.isWindows ? 1.9 : maxLineSpacing;
   static double get defaultLineSpacingForCurrentPlatform =>
-      Platform.isWindows ? 0.8 : _deviceDefaultLineSpacing;
+      Platform.isWindows ? 1.25 : _deviceDefaultLineSpacing;
 
   /// 非当前行缩放（Windows 默认 0.60；安卓默认 0.850，只比当前行小一号）。
   /// 上沿 1.00 是物理边界：非当前行不可大于当前行（activeScale=1.0）。
@@ -621,10 +617,13 @@ class LyricPreferences extends ChangeNotifier {
   static int get _deviceDefaultFontWeight =>
       Platform.isWindows ? 900 : (_isPadDevice() ? 900 : 600);
 
-  /// 按设备类型的行间距默认：手机 1.4x，Pad 0.9x。
-  /// Windows AM 播放页默认 0.8x（见 [defaultLineSpacingForCurrentPlatform]）。
+  /// 按设备类型的行高倍率默认：手机 1.45×，Pad 1.25×。
+  /// Windows AM 播放页默认 1.25×（见 [defaultLineSpacingForCurrentPlatform]）。
+  ///
+  /// issue #51 起行高倍率不再乘 `fontSize / 15`，数值改为线性口径
+  /// （与 clean-room 灵动实现的产品口径一致：手机 1.45 / Pad、桌面 1.25）。
   static double get _deviceDefaultLineSpacing =>
-      Platform.isWindows ? 0.8 : (_isPadDevice() ? 0.9 : 1.4);
+      Platform.isWindows ? 1.25 : (_isPadDevice() ? 1.25 : 1.45);
 
   /// 是否 Pad 设备（物理屏幕最短边 >= 600dp），与 DeviceProvider 判断一致。
   /// 用于首次使用 / 重置时按设备类型提供差异化歌词默认值。
@@ -687,9 +686,15 @@ class LyricPreferences extends ChangeNotifier {
   static const String _keyUnplayedOpacity = 'lyric_unplayed_opacity';
   static const String _keyAuxScope = 'lyric_aux_scope';
 
-  /// 副行范围一次性迁移标记：v3 起默认改为「所有行静态显示」（issue #51），
-  /// 旧版（v2 及更早）落盘的 currentLine 在此一次性覆盖为 allLines。
-  static const String _keyAuxScopeMigrated = 'lyric_aux_scope_migrated_v3';
+  /// 副行范围一次性迁移标记：v4 把默认恢复为「仅当前行」（issue #51 最终口径：
+  /// 去掉翻译入场动画而不是改成全行显示；v3 中间版本曾落盘 allLines）。
+  static const String _keyAuxScopeMigrated = 'lyric_aux_scope_migrated_v4';
+
+  /// 行高口径一次性迁移标记：旧版 `lineHeight = (fontSize/15) * lineSpacing`
+  /// 落盘的数值在新线性口径下会过紧（如桌面 0.8、Pad 0.9），首次升级重置为
+  /// 当前平台默认倍率（issue #51）。
+  static const String _keyLineSpacingLinearMigrated =
+      'lyric_line_spacing_linear_v1';
 
   // ============== 当前值 ==============
 
@@ -768,12 +773,12 @@ class LyricPreferences extends ChangeNotifier {
   // 已播 / 未播歌词透明度（满 factor 时的目标 alpha，默认复刻历史观感）
   double _playedOpacity = defaultPlayedOpacityForCurrentPlatform;
   double _unplayedOpacity = defaultUnplayedOpacityForCurrentPlatform;
-  // 副行（翻译 / 罗马音）显示范围（默认仅当前行 = 引入本设置前的观感）
+  // 副行（翻译 / 罗马音）显示范围（默认仅当前行；进度直接吸附，无入场动画）
   /// 副行（翻译/音译）显示范围。
   ///
-  /// 默认 [LyricAuxScope.allLines]（issue #51）：翻译与其它歌词样式一致
-  /// 全程静态显示，切行时不逐行翻转/伸缩入场，阅读更稳定。
-  LyricAuxScope _auxScope = LyricAuxScope.allLines;
+  /// 默认 [LyricAuxScope.currentLine]（issue #51 最终口径）：保留原显示范围，
+  /// 由 AppleLyricsView 把逐行进度直接吸附到目标，去掉 3D 翻转/伸缩入场。
+  LyricAuxScope _auxScope = LyricAuxScope.currentLine;
   // 运行时加载成功后填充的 family（仅 custom 模式且加载成功时非 null）
   String? _loadedCustomFontFamily;
   bool _loaded = false;
@@ -995,19 +1000,15 @@ class LyricPreferences extends ChangeNotifier {
     }
   }
 
-  /// 计算实际行高系数。
+  /// 行高倍率（相对字号）：直接取 [lineSpacing]。
   ///
-  /// 公式：`actualLineHeight = (fontSize / defaultFontSize) * lineSpacing`
-  /// 例如：
-  /// - fontSize=15, lineSpacing=1.5 → (15/15)*1.5 = 1.5
-  /// - fontSize=15, lineSpacing=1.0 → (15/15)*1.0 = 1.0
-  /// - fontSize=20, lineSpacing=1.0 → (20/15)*1.0 ≈ 1.33
-  double get lineHeightMultiplier =>
-      (_fontSize / defaultFontSize) * _lineSpacing;
+  /// 旧公式 `(fontSize / defaultFontSize) * lineSpacing` 会让 29px 字号得到
+  /// 2.7 倍行高、40px 得到 2.4 倍，车机上句间/换行行距明显过大（issue #51）。
+  /// 现改为线性口径：`实际行高 = fontSize × lineSpacing`。
+  double get lineHeightMultiplier => _lineSpacing;
 
   /// 时音移植首跑默认（本地新增，见 NOTICE.md）：仅当对应键尚未写入时
-  /// 落盘——模糊 / 模糊交叉淡化 / 辉光 / 流光背景默认开启、滚动锚位 0.38、
-  /// 副行范围所有行（md3Music 原版这些默认关闭、靠设置面板开启）。
+  /// 落盘——模糊 / 模糊交叉淡化 / 辉光 / 流光背景默认开启、滚动锚位 0.38。
   /// 不覆盖用户在「歌词动画」页调节或预设导入写入的值。
   Future<void> seedShiyinDefaults() async {
     final prefs = await SharedPreferences.getInstance();
@@ -1021,9 +1022,8 @@ class LyricPreferences extends ChangeNotifier {
     seed(_keyUseGlowEffect, true);
     seed(_keyUseFlowingBackground, true);
     seed(_keyAlignPosition, 0.38);
-    // 副行默认所有行静态显示（issue #51）：翻译/音译不再随切行逐行翻转
-    // 展开收起，与标准/景深样式一致，也避免动画期压缩倾斜影响可读性。
-    seed(_keyAuxScope, LyricAuxScope.allLines.name);
+    // 副行默认仅当前行（issue #51 最终口径：保留原显示范围，只去掉入场动画）。
+    seed(_keyAuxScope, LyricAuxScope.currentLine.name);
     if (seeded.isNotEmpty) {
       for (final entry in seeded.entries) {
         final value = entry.value;
@@ -1033,11 +1033,21 @@ class LyricPreferences extends ChangeNotifier {
       }
       _loaded = false;
     }
-    // 一次性迁移（v3，issue #51）：旧版本默认 currentLine，切行时副行
-    // 带 3D 翻转入场，影响可读性；现不存在用户入口，可安全覆盖为 allLines。
+    // 一次性迁移（v4）：中间版本（v3）曾把副行范围改成 allLines，这里统一
+    // 恢复为 currentLine；旧版本无用户入口，覆盖是安全的。
     if (!prefs.containsKey(_keyAuxScopeMigrated)) {
-      await prefs.setString(_keyAuxScope, LyricAuxScope.allLines.name);
+      await prefs.setString(_keyAuxScope, LyricAuxScope.currentLine.name);
       await prefs.setBool(_keyAuxScopeMigrated, true);
+      _loaded = false;
+    }
+    // 一次性迁移：行高改为线性口径后，旧口径落盘的 lineSpacing（桌面 0.8、
+    // Pad 0.9 等）语义已不兼容，首次升级统一重置为当前平台新默认值。
+    if (!prefs.containsKey(_keyLineSpacingLinearMigrated)) {
+      await prefs.setDouble(
+        _keyLineSpacing,
+        defaultLineSpacingForCurrentPlatform,
+      );
+      await prefs.setBool(_keyLineSpacingLinearMigrated, true);
       _loaded = false;
     }
     await load();
@@ -1047,8 +1057,12 @@ class LyricPreferences extends ChangeNotifier {
   Future<void> load() async {
     if (_loaded) return;
     final prefs = await SharedPreferences.getInstance();
+    // 等待磁盘实例期间若已有另一路 load 完成（并发 seedShiyinDefaults），
+    // 必须放弃本次快照：否则它会晚到把刚同步的新外观覆盖回磁盘旧值
+    // （issue #51 并发同步回归）。
+    if (_loaded) return;
     // 首次使用（key 不存在）时按设备类型提供差异化默认：
-    // 手机 29px/半粗(600)/1.4x；Pad 40px/黑体(900)/0.9x。
+    // 手机 29px/半粗(600)/行高 1.45×；Pad 40px/黑体(900)/行高 1.25×。
     // 用户后续手动调整后会持久化，届时尊重用户设置。
     _fontSize = (prefs.getDouble(_keyFontSize) ??
             defaultFontSizeForCurrentPlatform)
@@ -1998,7 +2012,7 @@ class LyricPreferences extends ChangeNotifier {
     _interludeDotSpacing = defaultInterludeDotSpacingForCurrentPlatform;
     _playedOpacity = defaultPlayedOpacityForCurrentPlatform;
     _unplayedOpacity = defaultUnplayedOpacityForCurrentPlatform;
-    _auxScope = LyricAuxScope.allLines;
+    _auxScope = LyricAuxScope.currentLine;
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_keyFontSize, _fontSize);
