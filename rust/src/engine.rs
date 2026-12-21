@@ -18,6 +18,62 @@ struct EngineState {
     store: FileSessionStore,
 }
 
+/// 登录类响应里真正可用的凭证。解析失败返回 `None`，调用方不得拿旧会话
+/// 假装刷新成功再重放（业务失败信封同样是 `Ok(Value)`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoginAuthUpdate {
+    userid: String,
+    token: String,
+    vip_type: String,
+    vip_token: String,
+    t1: String,
+}
+
+impl LoginAuthUpdate {
+    fn from_response(resp: &Value) -> Option<Self> {
+        let status = resp.get("status").and_then(Value::as_i64);
+        let err_code = resp
+            .get("error_code")
+            .and_then(Value::as_i64)
+            .or_else(|| resp.get("errcode").and_then(Value::as_i64));
+        let success = matches!(status, Some(1) | Some(200)) && matches!(err_code, None | Some(0));
+        if !success {
+            return None;
+        }
+        let userid = resp.get("userid").map(value_to_string).unwrap_or_default();
+        if userid.is_empty() || userid == "0" {
+            return None;
+        }
+        let token = resp
+            .get("token")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())?
+            .to_string();
+        let vip_type = resp
+            .get("vip_type")
+            .map(value_to_string)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "0".to_string());
+        let vip_token = resp
+            .get("vip_token")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let t1 = resp
+            .get("t1")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        Some(Self {
+            userid,
+            token,
+            vip_type,
+            vip_token,
+            t1,
+        })
+    }
+}
+
 pub struct KugouEngine {
     client: reqwest::Client,
     /// 内部可变的会话状态：FRB 对 opaque 类型的调用会按参数可变性加
@@ -26,6 +82,9 @@ pub struct KugouEngine {
     /// 自动下一曲全部排队。改为 `&self` + 内部 RwLock 后 FRB 只拿读锁
     /// （读读并存），登录态写入只占毫秒级同步段落。
     state: RwLock<EngineState>,
+    /// 串行化“会话失效后的自动刷新”：并发请求同时撞上 20xxx 时只让第一个
+    /// 真正调用 `/login/token`，其余等锁后复用刷新后的会话重放。
+    refresh_gate: tokio::sync::Mutex<()>,
 }
 
 impl KugouEngine {
@@ -48,6 +107,7 @@ impl KugouEngine {
         Self {
             client,
             state: RwLock::new(EngineState { session, store }),
+            refresh_gate: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -101,32 +161,15 @@ impl KugouEngine {
         // 会话失效（status=0 + 20xxx 错误码）时自动刷新 token 并重放一次。
         // 酷狗 token 会在长期未使用 / 多端登录后被上游作废，车机长时间待机后
         // 首次播放/加载歌单常命中此情况；此前只能靠用户手动重新登录恢复。
-        // 刷新成功则重放原请求，对用户完全无感；失败则返回原始失败响应。
+        // 只有真正拿到新凭证才重放原请求；刷新失败（网络异常或业务失败
+        // 信封）返回原始失败响应，不得拿旧 token 空放一次还记成功日志。
         if !Self::is_session_invalid_response(&result)
             || path.starts_with("/login/")
             || path.starts_with("/captcha/")
         {
             return Self::encode_result(result);
         }
-        let refreshed = login::refresh_token(&self.client, "", &session).await;
-        let retry_session = match refreshed {
-            Ok(resp) => {
-                let session = self.persist_login(&resp);
-                tracing::info!(path, "会话已失效，自动刷新 token 后重试原请求");
-                Some(session)
-            }
-            Err(e) => {
-                // 并发请求可能都撞上会话失效：本请求刷新失败时，若期间另一
-                // 请求已刷新成功（会话已变化），直接借新会话重放。
-                let current = self.session_snapshot();
-                if current.token != session.token || current.userid != session.userid {
-                    Some(current)
-                } else {
-                    tracing::warn!(path, error = %e, "会话失效且 token 刷新失败，保持原响应");
-                    None
-                }
-            }
-        };
+        let retry_session = self.refresh_after_session_invalid(&session, path).await;
         let result = match retry_session {
             Some(session) => {
                 self.dispatch_inner(&session, method, path, &params, body)
@@ -135,6 +178,56 @@ impl KugouEngine {
             None => result,
         };
         Self::encode_result(result)
+    }
+
+    /// 会话失效后取一个可用于重放的新会话；拿不到就返回 `None`，调用方
+    /// 保持原失败响应。并发请求共享同一次刷新（single-flight）。
+    async fn refresh_after_session_invalid(
+        &self,
+        failed_session: &KgSession,
+        path: &str,
+    ) -> Option<KgSession> {
+        // 快路径：失败的请求在途期间，别的请求已经刷新成功了。
+        let current = self.session_snapshot();
+        if Self::session_credentials_changed(failed_session, &current) {
+            tracing::info!(path, "会话已由并发请求刷新，使用新会话重试原请求");
+            return Some(current);
+        }
+
+        let _guard = self.refresh_gate.lock().await;
+        // 等锁期间可能已有并发请求完成刷新，复用它的结果，避免重复打
+        // /login/token（重复刷新既浪费配额，也可能触发上游风控）。
+        let current = self.session_snapshot();
+        if Self::session_credentials_changed(failed_session, &current) {
+            tracing::info!(path, "会话已由并发请求刷新，使用新会话重试原请求");
+            return Some(current);
+        }
+
+        match login::refresh_token(&self.client, "", &current).await {
+            Ok(resp) => match self.persist_login(&resp) {
+                Some(session) => {
+                    tracing::info!(path, "会话已失效，自动刷新 token 后重试原请求");
+                    Some(session)
+                }
+                None => {
+                    // 这里经常是业务失败信封（status=0 + 20xxx）。旧实现把
+                    // 它当成功、返回旧 session 并重放，日志还写“刷新成功”。
+                    tracing::warn!(
+                        path,
+                        "会话失效且 token 刷新响应缺少有效凭证，保持原响应"
+                    );
+                    None
+                }
+            },
+            Err(e) => {
+                tracing::warn!(path, error = %e, "会话失效且 token 刷新失败，保持原响应");
+                None
+            }
+        }
+    }
+
+    fn session_credentials_changed(before: &KgSession, after: &KgSession) -> bool {
+        before.token != after.token || before.userid != after.userid
     }
 
     fn encode_result(result: Value) -> AppResult<String> {
@@ -181,36 +274,21 @@ impl KugouEngine {
     }
 
     /// 将登录类响应写入会话并持久化（登录/二维码/token 刷新端点共用）。
-    /// 返回写入后的会话快照，供 token 刷新重放路径复用。
-    fn persist_login(&self, resp: &Value) -> KgSession {
+    ///
+    /// 只在响应确实是成功信封且带有效 userid/token 时写入并返回 `Some`；
+    /// 业务失败信封或缺失凭证返回 `None` 且**不改动**当前会话。
+    fn persist_login(&self, resp: &Value) -> Option<KgSession> {
+        let update = LoginAuthUpdate::from_response(resp)?;
         let mut state = self.state.write().expect("engine state lock poisoned");
-        let userid = resp
-            .get("userid")
-            .and_then(|v| {
-                v.as_i64()
-                    .map(|i| i.to_string())
-                    .or_else(|| v.as_str().map(|s| s.to_string()))
-            })
-            .unwrap_or_default();
-        let token = resp.get("token").and_then(|v| v.as_str()).unwrap_or("");
-        if userid.is_empty() || userid == "0" || token.is_empty() {
-            return state.session.clone();
-        }
-        let vip_type = resp
-            .get("vip_type")
-            .and_then(|v| {
-                v.as_i64()
-                    .map(|i| i.to_string())
-                    .or_else(|| v.as_str().map(|s| s.to_string()))
-            })
-            .unwrap_or_else(|| "0".to_string());
-        let vip_token = resp.get("vip_token").and_then(|v| v.as_str()).unwrap_or("");
-        let t1 = resp.get("t1").and_then(|v| v.as_str()).unwrap_or("");
-        state
-            .session
-            .update_auth(&userid, token, &vip_type, vip_token, t1);
+        state.session.update_auth(
+            &update.userid,
+            &update.token,
+            &update.vip_type,
+            &update.vip_token,
+            &update.t1,
+        );
         state.store.save(&state.session);
-        state.session.clone()
+        Some(state.session.clone())
     }
 
     /// 解析 `/login/cellphone` 的 userid 参数。前端按上游 HTTP API 契约传
@@ -244,12 +322,12 @@ impl KugouEngine {
                 let userid = Self::login_userid_param(params);
                 let resp =
                     login::login_by_mobile(client, "", session, mobile, code, userid).await?;
-                self.persist_login(&resp);
+                let _ = self.persist_login(&resp);
                 Ok(resp)
             }
             ("POST", "/login/token") => {
                 let resp = login::refresh_token(client, "", session).await?;
-                self.persist_login(&resp);
+                let _ = self.persist_login(&resp);
                 Ok(resp)
             }
             ("POST", "/login/logout") => {
@@ -261,7 +339,7 @@ impl KugouEngine {
             ("GET", "/login/qr/check") => {
                 let key = params.get("key").map(|s| s.as_str()).unwrap_or("");
                 let resp = login::check_qr_status(client, "", session, key).await?;
-                self.persist_login(&resp);
+                let _ = self.persist_login(&resp);
                 Ok(resp)
             }
 
@@ -947,6 +1025,105 @@ mod tests {
         assert!(!KugouEngine::is_session_invalid_response(&json!({
             "status": 0, "msg": "服务内部错误"
         })));
+    }
+
+    fn temp_session_dir(tag: &str) -> std::path::PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "kugou_engine_{tag}_{}_{}",
+            std::process::id(),
+            nonce
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn rejected_refresh_envelope_is_not_persisted_or_retried() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = temp_session_dir("rejected_refresh");
+        let engine = rt.block_on(KugouEngine::new(dir.to_string_lossy().to_string()));
+        engine.set_session_fields("1001", "old-token", "old-t1");
+
+        // 业务失败信封、成功状态但带错误码、缺 token、userid=0：都不是有效刷新，
+        // persist_login 必须返回 None 且不得改掉旧会话（旧实现返回旧会话，
+        // 调用方据此把它当“刷新成功”再用旧 token 重放一次）。
+        for resp in [
+            json!({"status": 0, "error_code": 20018, "error": "登录已过期"}),
+            json!({"status": 0, "errcode": 20028, "error": "本次请求需要验证"}),
+            json!({"status": 1, "error_code": 20018, "userid": "1001", "token": "bad"}),
+            json!({"status": 1, "userid": "1001"}),
+            json!({"status": 1, "userid": "0", "token": "bad"}),
+            json!({"status": 1, "userid": "1001", "token": ""}),
+        ] {
+            assert!(
+                engine.persist_login(&resp).is_none(),
+                "无效刷新响应必须判失败: {resp}"
+            );
+            let current = engine.session_snapshot();
+            assert_eq!(current.userid, "1001");
+            assert_eq!(current.token, "old-token");
+            assert_eq!(current.t1, "old-t1");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn valid_refresh_updates_memory_and_persisted_session() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = temp_session_dir("valid_refresh");
+        let engine = rt.block_on(KugouEngine::new(dir.to_string_lossy().to_string()));
+        engine.set_session_fields("1001", "old-token", "old-t1");
+
+        let refreshed = engine.persist_login(&json!({
+            "status": 1,
+            "error_code": 0,
+            "userid": 1001,
+            "token": "new-token",
+            "vip_type": 1,
+            "vip_token": "new-vip-token",
+            "t1": "new-t1"
+        }));
+        let refreshed = refreshed.expect("成功信封且带凭证必须更新会话");
+        assert_eq!(refreshed.userid, "1001");
+        assert_eq!(refreshed.token, "new-token");
+        assert_eq!(refreshed.vip_token, "new-vip-token");
+        assert_eq!(refreshed.t1, "new-t1");
+
+        // 换一个引擎实例从同一目录加载，确认新 token 已写盘（冷启动可复用）。
+        let reloaded = rt.block_on(KugouEngine::new(dir.to_string_lossy().to_string()));
+        let loaded = reloaded.session_snapshot();
+        assert_eq!(loaded.token, "new-token");
+        assert_eq!(loaded.t1, "new-t1");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn concurrent_refresh_detection_only_reacts_to_credentials() {
+        let before = KgSession {
+            userid: "1001".into(),
+            token: "old".into(),
+            ..KgSession::default()
+        };
+        let same = KgSession {
+            vip_type: "2".into(),
+            t1: "other-t1".into(),
+            ..before.clone()
+        };
+        assert!(!KugouEngine::session_credentials_changed(&before, &same));
+        let new_token = KgSession {
+            token: "new".into(),
+            ..before.clone()
+        };
+        assert!(KugouEngine::session_credentials_changed(&before, &new_token));
+        let other_user = KgSession {
+            userid: "1002".into(),
+            ..before.clone()
+        };
+        assert!(KugouEngine::session_credentials_changed(&before, &other_user));
     }
 
     #[test]
