@@ -36,6 +36,9 @@ class _FakeAccountsClient implements ApiClientInterface {
   /// 这些账号的 /login/token 返回 status:0（登录态失效用例）。
   final Set<String> expiredAccounts = {};
 
+  /// `/login/token` 抛网络异常（非业务失败）用例。
+  bool refreshThrows = false;
+
   /// /user/detail 的闸门：非 null 时请求挂起，测试手动放行（并发污染用例）。
   Completer<void>? detailGate;
 
@@ -133,6 +136,7 @@ class _FakeAccountsClient implements ApiClientInterface {
         final account = _accountOf;
         final tokenWait = tokenGate;
         if (tokenWait != null) await tokenWait.future;
+        if (refreshThrows) throw Exception('network timeout');
         if (account == null || expiredAccounts.contains(account)) {
           return <String, dynamic>{'status': 0, 'error_code': 20010};
         }
@@ -248,6 +252,43 @@ void main() {
     final persisted =
         jsonDecode(prefs.getString(_savedAccountsKey)!) as List<dynamic>;
     expect(persisted.length, 1, reason: '列表要落盘，重启后才有一键切换');
+  });
+
+  test('restore：/login/token 明确失效时清理本地会话，不留下半登录态', () async {
+    SharedPreferences.setMockInitialValues({
+      ..._basePrefs(),
+      ..._activeSession('1001'),
+    });
+    final client = _FakeAccountsClient()..expiredAccounts.add('1001');
+    final auth = _buildAuth(client);
+
+    await auth.restore();
+
+    expect(auth.isLoggedIn, isFalse);
+    expect(auth.session, isNull);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(_tokenKey), isNull);
+    expect(prefs.getString(_t1Key), isNull);
+    expect(prefs.getString(_sessionIdKey), isNull);
+    expect(prefs.getString(_userIdKey), isNull);
+  });
+
+  test('restore：/login/token 网络异常时保留本地会话与 token', () async {
+    SharedPreferences.setMockInitialValues({
+      ..._basePrefs(),
+      ..._activeSession('1001'),
+    });
+    final client = _FakeAccountsClient()..refreshThrows = true;
+    final auth = _buildAuth(client);
+
+    await auth.restore();
+
+    expect(auth.isLoggedIn, isTrue);
+    expect(auth.session?.userId, '1001');
+    expect(auth.session?.token, 'token-1001');
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(_tokenKey), 'token-1001');
+    expect(prefs.getString(_userIdKey), '1001');
   });
 
   test('连续登录两个账号：列表两条、按最后使用时间降序、按 userId 去重', () async {

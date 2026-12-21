@@ -3,6 +3,18 @@ part of 'music_api.dart';
 /// 登录提示文案。
 const _registerHint = '若没有账号请先在酷狗音乐概念版App注册';
 
+/// `/login/token` 明确判定当前登录态失效。
+///
+/// 继承 [ApiException] 且固定 `statusCode: 401`：切号路径已有「401/403 →
+/// 回滚并提示登录态失效」的分支；独立类型让 [AuthController.restore] 能区分
+/// **服务端明确判定失效**（清理本地会话）与**网络/超时等临时失败**（保留本地
+/// 会话继续尝试）。旧实现不校验 `/login/token` 响应，业务失败信封会被当成
+/// 「成功但凭证为空」，进而把本地会话写成空（冷启动静默登出）。
+class SessionExpiredException extends ApiException {
+  SessionExpiredException([super.message = '登录状态已失效，请重新登录'])
+    : super(statusCode: 401);
+}
+
 /// 登录 / 会话 / 用户资料 / 会员权益。
 mixin _MusicApiAuth on _MusicApiBase {
   void setSession(LoginSession? session) {
@@ -99,10 +111,26 @@ mixin _MusicApiAuth on _MusicApiBase {
 
   Future<LoginSession> refreshToken() async {
     final json = asMap(await _client.post('/login/token'));
+    final status = asInt(json['status']);
+    final errorCode = asInt(json['error_code'] ?? json['errcode']);
+    final okStatus = status == null || status == 1 || status == 200;
+    final okCode = errorCode == null || errorCode == 0;
+    if (!okStatus || !okCode) {
+      throw SessionExpiredException('登录状态已失效，请重新登录${_failureSuffix(json)}');
+    }
     final session = LoginSession.fromJson(json);
+    final token = session.token;
+    if (token == null || token.isEmpty) {
+      if (status == null && errorCode == null) {
+        // 既没有信封状态也没有 token：空响应/协议异常，按临时失败处理，
+        // 避免一次畸形响应被误判成登录失效而清掉本地会话。
+        throw ApiException('登录刷新响应异常，请稍后重试', statusCode: 500);
+      }
+      throw SessionExpiredException();
+    }
     return LoginSession(
       userId: session.userId,
-      token: session.token,
+      token: token,
       t1: session.t1,
       sessionId: _client.sessionId,
     );
