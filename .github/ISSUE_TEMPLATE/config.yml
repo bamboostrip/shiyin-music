@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 📖 Bug 反馈示例与日志获取方法
+    url: https://github.com/bamboostrip/shiyin-music/issues/53
+    about: 第一次反馈？先看一份填好的完整示例（含日志导出步骤），照着改就行。
+  - name: 📦 最新版本与更新日志
+    url: https://github.com/bamboostrip/shiyin-music/releases/latest
+    about: 反馈前请先确认已经升级到最新版本。

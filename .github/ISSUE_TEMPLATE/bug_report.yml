@@ -9,6 +9,7 @@ body:
       value: |
         ## 提交前请先看这里
         - 请先搜索现有 issue，确认不是重复问题。
+        - 第一次反馈？对照这份 [Bug 反馈示例与日志获取方法](https://github.com/bamboostrip/shiyin-music/blob/main/docs/bug-report-guide.md) 改就行（[置顶示例 issue](https://github.com/bamboostrip/shiyin-music/issues/53)）。
         - **日志怎么拿**：App 内打开「设置 → 关于与诊断 → 运行日志与诊断 → 导出全部日志」，把导出的文件拖到下面的「日志」输入框里即可。日志里包含歌名/歌手，公开前可自行检查。
         - 如果复现后重启过 App，请尽量分别保留「出错时」和「重启后」两份日志。
         - 日志能直接看出问题在哪一层，没有日志的播放类问题通常很难定位；如果确实拿不到日志，请写明原因。
