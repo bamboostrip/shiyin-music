@@ -1,0 +1,1 @@
+var e=(e,t,n={baseBottomPx:32,clearancePx:80})=>n.baseBottomPx+t*(e-32+n.clearancePx);export{e as t};

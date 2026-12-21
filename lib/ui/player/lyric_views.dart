@@ -321,6 +321,11 @@ class _LyricPlayerPageState extends State<LyricPlayerPage>
                     lyricScale: _lyricScale,
                     isPageVisible: widget.isPageVisible,
                     onLongPressLine: openLyricOffsetSheet,
+                    songTitle: widget.song.title,
+                    songArtist: widget.song.artist,
+                    songAlbum: widget.song.albumName,
+                    coverUrl: widget.song.coverUrl,
+                    duration: widget.song.duration,
                   )
                 : MobileLyricList(
                     player: widget.player,
@@ -349,6 +354,12 @@ class _LyricPlayerPageState extends State<LyricPlayerPage>
           onToggleTranslation: _setShowTranslation,
           onToggleRomanization: _setShowRomanization,
           onLyricScaleChanged: _setLyricScale,
+          onOpenFoliaStyles: motionStyle == LyricMotionStyle.folia
+              ? () => unawaited(showFoliaStylePicker(context, widget.player))
+              : null,
+          foliaStyleLabel: motionStyle == LyricMotionStyle.folia
+              ? widget.player.foliaStageStyle.label
+              : null,
         ),
       ],
     );
@@ -362,6 +373,7 @@ class LyricViewport extends StatelessWidget {
     super.key,
     required this.player,
     required this.songHash,
+    this.song,
     required this.lyrics,
     required this.activeIndex,
     required this.isPreparing,
@@ -373,6 +385,7 @@ class LyricViewport extends StatelessWidget {
 
   final PlayerController player;
   final String songHash;
+  final Song? song;
   final List<LyricLine> lyrics;
   final int activeIndex;
   final bool isPreparing;
@@ -405,6 +418,11 @@ class LyricViewport extends StatelessWidget {
             displayMode == LyricDisplayMode.lyricsWithRomanization,
         lyricScale: lyricScale,
         isPageVisible: isPageVisible,
+        songTitle: song?.title,
+        songArtist: song?.artist,
+        songAlbum: song?.albumName,
+        coverUrl: song?.coverUrl,
+        duration: song?.duration,
       );
     }
     return MobileLyricList(

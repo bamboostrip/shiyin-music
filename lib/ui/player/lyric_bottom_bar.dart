@@ -81,6 +81,58 @@ class LyricTogglePill extends StatelessWidget {
   }
 }
 
+/// Folia 歌词样式入口药丸：底栏上始终可见，文案带当前样式名。
+class _LyricStylePill extends StatelessWidget {
+  const _LyricStylePill({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: '切换 Folia 歌词样式（当前：$label）',
+      child: GestureDetector(
+        key: const ValueKey('lyric_folia_style_button'),
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(15),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.55),
+              width: 1.1,
+            ),
+            color: Colors.white.withValues(alpha: 0.12),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.auto_awesome_rounded,
+                size: 13,
+                color: Colors.white,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                '样式 · $label',
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                  color: Colors.white,
+                  height: 1,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// 歌词字号与排版弹层入口按钮 `[词]`
 class _LyricSettingsPill extends StatelessWidget {
   const _LyricSettingsPill({required this.onTap});
@@ -232,6 +284,8 @@ class LyricBottomBar extends StatelessWidget {
     required this.onLyricScaleChanged,
     this.showSkipButtons = false,
     this.onOpenComment,
+    this.onOpenFoliaStyles,
+    this.foliaStyleLabel,
   });
 
   final PlayerController player;
@@ -246,6 +300,12 @@ class LyricBottomBar extends StatelessWidget {
   final ValueChanged<bool> onToggleRomanization;
   final ValueChanged<double> onLyricScaleChanged;
   final ValueChanged<String>? onOpenComment;
+
+  /// Folia 模式下的底栏样式入口；为 null 时底栏保持原样（其他动效样式）。
+  final VoidCallback? onOpenFoliaStyles;
+
+  /// 当前 Folia 样式的中文名，用于底栏药丸文案。
+  final String? foliaStyleLabel;
 
   void _showFontSizeSheet(BuildContext context) {
     showModalBottomSheet<void>(
@@ -341,6 +401,13 @@ class LyricBottomBar extends StatelessWidget {
                 iconColor: Colors.white.withValues(alpha: 0.85),
                 onOpenComment: onOpenComment,
               ),
+              if (onOpenFoliaStyles != null) ...[
+                const SizedBox(width: 10),
+                _LyricStylePill(
+                  label: foliaStyleLabel ?? '样式',
+                  onTap: onOpenFoliaStyles!,
+                ),
+              ],
               // 右侧：Expanded 把剩余空间全部给右对齐的控件组。
               // 极窄宽度（分屏/小窗/折叠屏/超大系统显示尺寸）下，即使三档
               // 紧凑参数也放不下时，FittedBox 会等比缩小整组而不是让 Row

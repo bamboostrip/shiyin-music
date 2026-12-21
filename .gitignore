@@ -82,3 +82,7 @@ key.properties
 
 # FVM Version Cache
 .fvm/
+
+# 开源 Folia 上游 checkout 与本地预览截图（tool/folia_embed/sync_embed.ps1 可重建）
+/.tmp-upstream-folia/
+/.tmp-folia-shots*/

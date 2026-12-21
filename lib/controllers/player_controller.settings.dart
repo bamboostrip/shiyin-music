@@ -52,6 +52,15 @@ mixin _PlayerSettings on _PlayerControllerBase {
     notifyListeners();
   }
 
+  /// 设置 Folia 舞台使用的上游歌词样式；同值幂等，不重复落盘/通知。
+  Future<void> setFoliaStageStyle(FoliaStageStyle style) async {
+    if (foliaStageStyle == style) return;
+    foliaStageStyle = style;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_foliaStageStyleSettingKey, style.id);
+    notifyListeners();
+  }
+
   /// 设置播放页歌词外观（字重 / 对齐 / 行距，issue #42）。
   ///
   /// 车机/PC 分栏歌词面板与移动端歌词列表共用一份设置；同值幂等。
@@ -525,6 +534,9 @@ mixin _PlayerSettings on _PlayerControllerBase {
         lyricPageSkipButtonsEnabled;
     lyricMotionStyle = LyricMotionStyle.fromStorageValue(
       prefs.getString(_lyricMotionStyleSettingKey),
+    );
+    foliaStageStyle = FoliaStageStyle.fromId(
+      prefs.getString(_foliaStageStyleSettingKey),
     );
     lyricAppearance = LyricAppearance.decode(
       prefs.getString(_lyricAppearanceSettingKey),

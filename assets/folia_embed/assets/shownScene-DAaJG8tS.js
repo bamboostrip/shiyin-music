@@ -1,0 +1,1 @@
+var e=new Map;function t(t,n,r){e.delete(t),e.set(t,{scene:n,preview:r})}function n(t){e.delete(t)}function r(){let t=null,n=null;for(let{scene:r,preview:i}of e.values())i?n=r:t=r;return t??n}export{t as n,n as r,r as t};

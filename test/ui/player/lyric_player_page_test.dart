@@ -29,6 +29,16 @@ class _FakePlayerController extends ChangeNotifier implements PlayerController {
   @override
   LyricMotionStyle lyricMotionStyle = LyricMotionStyle.standard;
 
+  /// Folia 歌词舞台样式（开源 Folia visualizer id），默认绘光。
+  @override
+  FoliaStageStyle foliaStageStyle = FoliaStageStyle.fallback;
+
+  @override
+  Future<void> setFoliaStageStyle(FoliaStageStyle style) async {
+    foliaStageStyle = style;
+    notifyListeners();
+  }
+
   @override
   Future<bool> startPersonalFm({List<Song>? initialSongs}) async => false;
 
@@ -308,7 +318,7 @@ void main() {
   );
 
   testWidgets(
-    'Android 非车机启用 Folia：手机歌词页挂原生舞台并保留底栏',
+    'Android 非车机启用 Folia：手机歌词页挂 Folia 舞台与底栏样式入口',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       final player = _FakePlayerController();
@@ -339,6 +349,20 @@ void main() {
       expect(find.byType(LyricBottomBar), findsOneWidget);
       expect(find.text('Test Song'), findsOneWidget);
       expect(find.text('Test Artist'), findsOneWidget);
+
+      // 无 WebView 插件的纯 Flutter 测试环境：明确显示引擎未就绪并保留样式
+      // 入口，不再静默退回旧原生舞台；底栏的样式药丸始终可见。
+      expect(find.text('Folia 歌词引擎未就绪'), findsOneWidget);
+      final stylePill = find.byKey(
+        const ValueKey('lyric_folia_style_button'),
+      );
+      expect(stylePill, findsOneWidget);
+      expect(find.text('样式 · 绘光'), findsOneWidget);
+      await tester.tap(stylePill);
+      await tester.pumpAndSettle();
+      expect(find.text('Folia 歌词样式'), findsOneWidget);
+      Navigator.of(tester.element(find.text('Folia 歌词样式'))).pop();
+      await tester.pumpAndSettle();
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();

@@ -129,6 +129,7 @@ class _FakeAudioHandler extends Fake implements MusicAudioHandler {
 class _MockMusicApi extends Fake implements MusicApi {}
 
 const _motionStylePrefsKey = 'settings.lyric_motion_style';
+const _foliaStageStylePrefsKey = 'settings.folia_stage_style';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -278,6 +279,46 @@ void main() {
       expect(controller.lyricMotionStyle, LyricMotionStyle.standard);
       expect(prefs.getString(_motionStylePrefsKey), 'standard');
       expect(notifications, 2);
+    });
+
+    test('Folia 舞台样式：默认绘光，切换 hanabi 落盘并只通知一次', () async {
+      final controller = buildController();
+      await settle();
+
+      expect(controller.foliaStageStyle, FoliaStageStyle.lumiere);
+      var notifications = 0;
+      controller.addListener(() => notifications++);
+
+      await controller.setFoliaStageStyle(FoliaStageStyle.hanabi);
+      final prefs = await SharedPreferences.getInstance();
+      expect(controller.foliaStageStyle, FoliaStageStyle.hanabi);
+      expect(prefs.getString(_foliaStageStylePrefsKey), 'hanabi');
+      expect(notifications, 1);
+
+      await controller.setFoliaStageStyle(FoliaStageStyle.hanabi);
+      expect(notifications, 1);
+
+      // 与 lyricMotionStyle 相互独立：切回标准不会覆盖已选舞台样式。
+      await controller.setLyricMotionStyle(LyricMotionStyle.folia);
+      await controller.setLyricMotionStyle(LyricMotionStyle.standard);
+      expect(controller.foliaStageStyle, FoliaStageStyle.hanabi);
+      expect(prefs.getString(_foliaStageStylePrefsKey), 'hanabi');
+    });
+
+    test('Folia 舞台样式：启动恢复已知 id，未知 id 回退绘光', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        _foliaStageStylePrefsKey: 'nebbia',
+      });
+      final restored = buildController();
+      await settle();
+      expect(restored.foliaStageStyle, FoliaStageStyle.nebbia);
+
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        _foliaStageStylePrefsKey: 'not-a-style',
+      });
+      final corrupted = buildController();
+      await settle();
+      expect(corrupted.foliaStageStyle, FoliaStageStyle.lumiere);
     });
   });
 }

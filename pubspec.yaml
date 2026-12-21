@@ -88,6 +88,7 @@ dependencies:
   launch_at_startup: ^0.3.1
   flutter_svg: ^2.2.0
   hotkey_manager: 0.2.3
+  webview_flutter: ^4.14.1
 
 dev_dependencies:
   flutter_test:
@@ -170,3 +171,12 @@ flutter:
     - lib/assets/logo.png
     - lib/assets/logo_line.svg
     - lib/assets/app_icon.ico
+
+    # 开源 Folia 歌词引擎（React + Canvas / Pixi / Three.js / WebGL）的独立
+    # 嵌入包，由 tool/folia_embed/sync_embed.ps1 生成；Android 非车机的 Folia
+    # 舞台通过 WebView 加载 assets/folia_embed/index.html。
+    - assets/folia_embed/
+    - assets/folia_embed/assets/
+    - assets/folia_embed/licenses/
+    - assets/folia_embed/licenses/nebbia-strokes/
+    - assets/folia_embed/licenses/tune/

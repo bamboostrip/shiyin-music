@@ -5,6 +5,7 @@ export 'cloud_drive.dart';
 export 'comment.dart';
 export 'fm.dart';
 export 'home_identify_icon.dart';
+export 'folia_stage_style.dart';
 export 'lyric_appearance.dart';
 export 'lyric_motion_style.dart';
 export 'model_parsing.dart';

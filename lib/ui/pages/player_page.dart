@@ -10,12 +10,14 @@ import '../../controllers/theme_controller.dart';
 import '../../models/music_models.dart';
 import '../desktop/desktop_window_controls.dart';
 import '../form_factor.dart';
+import '../player/folia_lyrics_availability.dart';
 import '../player/immersive_car_player.dart';
 import '../player/landscape_player.dart';
 import '../player/lyric_views.dart';
 import '../player/player_backdrops.dart';
 import '../player/player_top_bar.dart';
 import '../player/poster_player.dart';
+import '../../widgets/folia_lyrics/folia_stage_artwork.dart';
 import '../widgets/horizontal_wheel_scroll.dart';
 import '../widgets/queue_sheet.dart';
 import '../widgets/toast.dart';
@@ -329,6 +331,16 @@ class _PlayerBodyState extends State<_PlayerBody>
       carModeEnabled: ThemeController.instance.carModeEnabled,
       layout: widget.player.carPlayerLayout,
     );
+    // 手机端 Folia 歌词页：整页底色换成当前曲目调色板，让顶部导航、歌名区和
+    // 底栏都落在与 WebView 舞台同一套主题上，而不是封面模糊底 + 黑底拼接
+    // 中间一块紫色/黑色的 WebView 方块。
+    final isFoliaLyricPage =
+        !useSplitLayout &&
+        _page == 1 &&
+        widget.player.lyrics.isNotEmpty &&
+        effectiveLyricMotionStyle(widget.player.lyricMotionStyle) ==
+            LyricMotionStyle.folia;
+    final foliaPalette = FoliaPalette.fromSeed(widget.song.hash);
 
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
@@ -352,17 +364,40 @@ class _PlayerBodyState extends State<_PlayerBody>
                 top: Radius.circular(_dragDistance > 0 ? 12.0 : 0.0),
               ),
               child: Scaffold(
-                backgroundColor: Colors.black,
+                backgroundColor: isFoliaLyricPage
+                    ? foliaPalette.backgroundBottom.withValues(alpha: 1)
+                    : Colors.black,
                 body: Stack(
                   children: [
-                    ArtworkBackground(
-                      song: widget.song,
-                      playing: widget.player.isPlaying,
-                      // 与 _lyricPageVisible 互补：划到歌词页后封面页仍被
-                      // PageView（allowImplicitScrolling）缓存在树上，不门控
-                      // 的话整屏旋转 + sigma24 模糊会继续按刷新率空转。
-                      pageVisible: _page == 0 || _pageScrolling,
-                    ),
+                    if (isFoliaLyricPage)
+                      Positioned.fill(
+                        key: const ValueKey('folia_page_backdrop'),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                foliaPalette.backgroundTop.withValues(
+                                  alpha: 1,
+                                ),
+                                foliaPalette.backgroundBottom.withValues(
+                                  alpha: 1,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      )
+                    else
+                      ArtworkBackground(
+                        song: widget.song,
+                        playing: widget.player.isPlaying,
+                        // 与 _lyricPageVisible 互补：划到歌词页后封面页仍被
+                        // PageView（allowImplicitScrolling）缓存在树上，不门控
+                        // 的话整屏旋转 + sigma24 模糊会继续按刷新率空转。
+                        pageVisible: _page == 0 || _pageScrolling,
+                      ),
                     SafeArea(
                       // 横屏时同样需要处理顶部状态栏和底部系统导航栏（如车机空调控制栏）的遮挡。
                       // 竖屏已由外层 Scaffold 处理，这里对所有方向统一保留 SafeArea。

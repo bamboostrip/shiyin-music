@@ -217,6 +217,9 @@ const _lyricPageSkipButtonsSettingKey = 'settings.lyric_page_skip_buttons';
 // folia = Flutter 原生 Folia 流光舞台（仅 Android 非车机实际启用，见
 // models/folia_lyrics_policy.dart）。
 const _lyricMotionStyleSettingKey = 'settings.lyric_motion_style';
+// Folia 舞台所用的开源 Folia 歌词样式 id（tune / lumiere / hanabi …）。
+// 只在 lyricMotionStyle == folia 时生效；未知值由 FoliaStageStyle.fromId 回退绘光。
+const _foliaStageStyleSettingKey = 'settings.folia_stage_style';
 // 播放页歌词外观（issue #42）：字重|对齐|行距 三合一，默认 = 标准档。
 const _lyricAppearanceSettingKey = 'settings.lyric_appearance';
 // 车机播放页版式（issue #42）：默认沉浸（大封面 + 全屏歌词），可切回分栏。
@@ -1127,6 +1130,10 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   /// 轻微模糊渐隐。移动端歌词页与 PC 播放页共用；桌面歌词悬浮窗与车机
   /// flutter_lyric 视图暂不跟进。
   LyricMotionStyle lyricMotionStyle = LyricMotionStyle.standard;
+
+  /// Folia 歌词样式：对应开源 Folia 的 19 种 visualizer 之一。
+  /// 与 [lyricMotionStyle] 分开持久化，切换其他动效样式后再回到 Folia 仍保留。
+  FoliaStageStyle foliaStageStyle = FoliaStageStyle.fallback;
 
   /// 播放页歌词外观：字重 / 对齐 / 行距（issue #42）。
   ///

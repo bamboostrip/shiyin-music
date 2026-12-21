@@ -362,5 +362,100 @@ void main() {
       expect(find.byKey(const ValueKey('lyric_previous_button')), findsNothing);
       expect(find.byKey(const ValueKey('lyric_next_button')), findsNothing);
     });
+
+    testWidgets('Folia 模式底栏显示带当前样式名的药丸，点按打开样式入口', (tester) async {
+      const song = Song(id: 's1', hash: 'h1', title: 'Song', artist: 'Artist');
+      final player = _FakePlayerController();
+      var opened = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: LyricBottomBar(
+              player: player,
+              song: song,
+              showTranslation: true,
+              showRomanization: false,
+              hasTranslation: true,
+              hasRomanization: false,
+              lyricScale: 1.0,
+              onToggleTranslation: (_) {},
+              onToggleRomanization: (_) {},
+              onLyricScaleChanged: (_) {},
+              onOpenFoliaStyles: () => opened++,
+              foliaStyleLabel: '绘光',
+            ),
+          ),
+        ),
+      );
+
+      final pill = find.byKey(const ValueKey('lyric_folia_style_button'));
+      expect(pill, findsOneWidget);
+      expect(find.text('样式 · 绘光'), findsOneWidget);
+      await tester.tap(pill);
+      expect(opened, 1);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('非 Folia 样式不出现底栏样式药丸，保持原底栏契约', (tester) async {
+      const song = Song(id: 's1', hash: 'h1', title: 'Song', artist: 'Artist');
+      final player = _FakePlayerController();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: LyricBottomBar(
+              player: player,
+              song: song,
+              showTranslation: true,
+              showRomanization: true,
+              hasTranslation: true,
+              hasRomanization: true,
+              lyricScale: 1.0,
+              onToggleTranslation: (_) {},
+              onToggleRomanization: (_) {},
+              onLyricScaleChanged: (_) {},
+            ),
+          ),
+        ),
+      );
+
+      expect(find.byKey(const ValueKey('lyric_folia_style_button')), findsNothing);
+      expect(find.textContaining('样式 · '), findsNothing);
+    });
+
+    testWidgets('Folia 样式药丸在 360 宽 + 切歌键 + 词译音全开时不溢出', (tester) async {
+      const song = Song(id: 's1', hash: 'h1', title: 'Song', artist: 'Artist');
+      final player = _FakePlayerController();
+      tester.view.physicalSize = const Size(360, 600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: LyricBottomBar(
+              player: player,
+              song: song,
+              showTranslation: true,
+              showRomanization: true,
+              hasTranslation: true,
+              hasRomanization: true,
+              lyricScale: 1.0,
+              showSkipButtons: true,
+              onToggleTranslation: (_) {},
+              onToggleRomanization: (_) {},
+              onLyricScaleChanged: (_) {},
+              onOpenFoliaStyles: () {},
+              foliaStyleLabel: '绘光',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('样式 · 绘光'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 }
