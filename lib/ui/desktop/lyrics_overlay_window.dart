@@ -225,15 +225,12 @@ Future<void> runLyricsOverlayWindow(List<String> args) async {
   } catch (e) {
     debugPrint('[桌面歌词悬浮窗] setAlwaysOnTop 失败: $e');
   }
-  // 拦截外部关闭（Alt+F4/任务栏关闭）：默认路径下子窗被直接销毁且主窗
-  // 毫无感知（desktop_multi_window 的 OnWindowClose 是空实现），桥接会
-  // 残留 _visible=true、歌词静默冻结。拦截后统一走
-  // [_LyricsOverlayHomeState.onWindowClose] → closeLyricsOverlayWindow 漏斗。
-  try {
-    await windowManager.setPreventClose(true);
-  } catch (e) {
-    debugPrint('[桌面歌词悬浮窗] setPreventClose 失败: $e');
-  }
+  // 注意：setPreventClose(true) 不在这里开启，必须延后到首帧完成
+  // （_LyricsOverlayHomeState.initState 已注册 WindowListener）之后，见
+  // 下方 addPostFrameCallback。启动窗口期若先拦截关闭而监听未挂载，主窗
+  // 快速关窗发出的 WM_CLOSE 会被原生拦下且 onWindowClose 事件丢失，旧窗
+  // 永远关不掉（快速连点开关会堆出多个桌面歌词窗）；在那之前
+  // preventClose=false，WM_CLOSE 直接由系统销毁窗口，不会留下孤儿窗。
   // 桌面歌词属于纯悬浮组件，不应在系统任务栏占据独立图标。
   try {
     await windowManager.setSkipTaskbar(true);
@@ -382,7 +379,24 @@ Future<void> runLyricsOverlayWindow(List<String> args) async {
   // 既闪现白底默认窗，也可能与引擎首帧初始化竞态。
   WidgetsBinding.instance.addPostFrameCallback((_) async {
     try {
-      await shownController.show();
+      // 此刻 runApp 已构建 _LyricsOverlayHomeState.initState 注册好
+      // WindowListener，再开启关闭拦截并显示：之后主窗 hide / Alt+F4 的
+      // WM_CLOSE 才会被拦下并可靠送到 onWindowClose → 关闭漏斗。启动
+      // 窗口期保持 preventClose=false，主窗快速关窗时系统直接销毁窗口，
+      // 不会留下关不掉的孤儿窗（快速连点开关堆出多个桌面歌词）。
+      final shown = await showOverlayAfterPreventCloseArmed(
+        isClosing: () => _overlayCloseInFlight,
+        preventClose: () async {
+          try {
+            await windowManager.setPreventClose(true);
+          } catch (e) {
+            // 拦截能力不可用不应阻塞显示（退化为原生直接销毁，不产生孤儿窗）。
+            debugPrint('[桌面歌词悬浮窗] setPreventClose 失败: $e');
+          }
+        },
+        show: () => shownController.show(),
+      );
+      if (!shown) return;
       // 窗口已可见：现在施加穿透样式才安全（隐藏期设置会导致内容面
       // 永久空白），并补施显示前登记的锁定穿透。
       _overlayPassthroughScheduler?.markShown();
@@ -395,6 +409,28 @@ Future<void> runLyricsOverlayWindow(List<String> args) async {
       debugPrint('[桌面歌词悬浮窗] show 失败: $e');
     }
   });
+}
+
+/// 首帧后的显示准备：先开启关闭拦截（preventClose），再 show 窗口。
+///
+/// 契约（防止"快速连续点开关堆出多个桌面歌词窗"）：
+/// - 必须在首帧 postFrame（[WindowListener] 已在 initState 注册）之后调用，
+///   保证 `WM_CLOSE` 被拦截后事件一定有监听器接收 → 关闭漏斗可靠执行；
+/// - `preventClose` 必须先于 `show` 完成；
+/// - 任一时刻若窗口已进入关闭漏斗（[isClosing] 为 true），不得再 show
+///   （主窗 hide 的关闭可能正与首帧竞态）。
+///
+/// 返回是否真正执行了 show（false = 已进入关闭流程，跳过显示）。
+Future<bool> showOverlayAfterPreventCloseArmed({
+  required bool Function() isClosing,
+  required Future<void> Function() preventClose,
+  required Future<void> Function() show,
+}) async {
+  if (isClosing()) return false;
+  await preventClose();
+  if (isClosing()) return false;
+  await show();
+  return true;
 }
 
 /// 锁定即全穿透（QQ 音乐式基准）：locked ⇒ setIgnoreMouseEvents(true)，
@@ -476,10 +512,11 @@ Future<void> schedulePassthroughAfterShown(
 
 /// 关闭悬浮窗的统一漏斗：补存位置 → 通知主窗 → 解除关闭拦截 → 销毁自身。
 ///
-/// 触发来源：卡片关闭按钮、Alt+F4/任务栏关闭（preventClose 拦截后经
+/// 触发来源：卡片关闭按钮、Alt+F4/任务栏关闭（首帧后 preventClose 拦截经
 /// [_LyricsOverlayHomeState.onWindowClose] 转入）、主窗侧 hide 的
-/// window.close()（同样被拦截转入；主窗凭 _visible=false 识别并忽略
-/// 其 windowClosed 上报，不会误翻持久化开关）。
+/// window.close()（首帧后同样被拦截转入；主窗凭 _visible=false 识别并忽略
+/// 其 windowClosed 上报，不会误翻持久化开关。首帧完成前的 hide 由系统直接
+/// 原生销毁窗口，不进入本漏斗）。
 Future<void> closeLyricsOverlayWindow() async {
   if (_overlayCloseInFlight) return;
   _overlayCloseInFlight = true;
@@ -679,10 +716,13 @@ class _LyricsOverlayHomeState extends State<_LyricsOverlayHome>
     });
   }
 
-  /// 外部关闭（Alt+F4/任务栏关闭）：ensureInitialized 阶段已
+  /// 外部关闭（Alt+F4/任务栏关闭）或主窗 hide 关闭：首帧后已
   /// setPreventClose(true)，WM_CLOSE 被拦截转到这里而非直接销毁——
   /// 否则主窗零感知（包的 OnWindowClose 是空实现），桥接状态失步、
   /// 歌词静默冻结。统一走 closeLyricsOverlayWindow 漏斗。
+  ///
+  /// （首帧完成前 preventClose 仍为 false：启动窗口期的关闭由系统直接
+  /// 销毁窗口，不会进入本回调，也不会遗留孤儿窗。）
   @override
   void onWindowClose() {
     unawaited(closeLyricsOverlayWindow());
