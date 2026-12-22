@@ -23,7 +23,6 @@ import '../layout/duet_layout.dart';
 import '../layout/lyric_layout.dart';
 import '../layout/lyric_preferences.dart';
 import 'package:shiyin_music/core/utils/lyric_wrap_plan.dart';
-import 'package:shiyin_music/widgets/apple_lyrics/models/aux_text_image.dart';
 import 'package:shiyin_music/widgets/apple_lyrics/models/lyric_line.dart';
 import 'emphasize_effect.dart';
 import 'lyric_sweep_fill.dart';
@@ -208,13 +207,6 @@ class WordRenderer {
   DuetAlignment? _lastAuxPaintAlignment;
   bool _lastAuxPaintSoftEdge = false;
 
-  /// 翻转期把预栅格化副行图当作纹理绘制（透视投影走 GPU，不再逐帧画字形路径）。
-  final Paint _auxImagePaint = Paint()..filterQuality = FilterQuality.low;
-
-  /// 仅测试：走「图像翻转路径」的绘制次数（验证翻转期不再逐帧画文字）。
-  @visibleForTesting
-  static int debugFlipImageDraws = 0;
-
   /// 渐变路径复用的 Paint 实例（避免每帧新建，减少 GC）。
   /// 渐变路径稳态下每帧只改 shader，0 次 layout。
   final Paint _gradientPaint = Paint();
@@ -246,7 +238,7 @@ class WordRenderer {
 
   /// 每个辉光精灵生成时使用的行盒（wordIndex:charIndex → rowHeight）。
   ///
-  /// 辉光精灵按绘制时的行盒（[LyricLayout.lineHeight] 或换行行的 0.8x）渲染，
+  /// 辉光精灵按绘制时的行盒（[LyricLayout.lineHeight] 或换行行的 0.9x）渲染，
   /// 与正文字形同盒顶对齐；行盒变化（换行行 ⇄ 非换行行）时据此释放旧精灵
   /// 并强制重新渲染，保证光晕始终贴合文字。
   final Map<String, double> _glowSpriteRowHeight = <String, double>{};
@@ -289,7 +281,7 @@ class WordRenderer {
 
   /// 每个字符字形图对应的行盒高度倍率（`TextStyle.height`）；-1 = 无图/未请求。
   ///
-  /// **为什么必须按行盒分别烘焙**：换行行是 0.8× 行盒，字形在行盒内的垂直
+  /// **为什么必须按行盒分别烘焙**：换行行是 0.9× 行盒，字形在行盒内的垂直
   /// 位置与主行不同，主行的图不能压扁复用（会整字上移）。历史坑：换行行的
   /// 强调字退回 TextPainter，文本垂直位置被栅格化量化到整 device 像素 →
   /// 放大/上浮呈 1px 台阶（实测换行行质心 179.47 → 178.50 → 177.54，
@@ -313,7 +305,7 @@ class WordRenderer {
   /// 改为图片 + GPU 双线性采样后位移连续（做法同 [_charImages]）。
   List<ui.Image?> _wordGlyphImages = const <ui.Image?>[];
 
-  /// 每张字形图渲染时使用的行盒高度（换行行 0.8x 行盒需按自身行盒重渲染）。
+  /// 每张字形图渲染时使用的行盒高度（换行行 0.9x 行盒需按自身行盒重渲染）。
   List<double> _wordGlyphRowHeights = const <double>[];
 
   /// 正在异步渲染整词字形图的行内索引（避免同一字重复请求）。
@@ -331,7 +323,7 @@ class WordRenderer {
 
   /// 诊断/测试用：某字符字形图当前对应的行盒倍率（-1 = 无图 / 未请求）。
   ///
-  /// 换行行必须是 0.8× 行盒自己的图；返回主行值就说明绘制侧没按实际行盒烘焙，
+  /// 换行行必须是 0.9× 行盒自己的图；返回主行值就说明绘制侧没按实际行盒烘焙，
   /// 会退回 TextPainter 出 1px 台阶。
   @visibleForTesting
   double debugCharImageRowHeightForTest(int wordIndex, int charIndex) {
@@ -689,26 +681,11 @@ class WordRenderer {
   /// 切歌时由 AppleLyricsView 设置；_ensureBound 行绑定时据此判定强调字。
   int thresholdMs = 500;
 
-  /// 翻译副行展开进度（0→1 副行"长出"）。由 AppleLyricsView 注入（当前行）。
-  ///
-  /// 仅当前行预留副行高度，本进度控制当前行副行的视觉浮出：
-  /// progress=0 时副行贴主行底（隐藏位），progress=1 时到正常副行位置。
+  /// 翻译副行显示进度（0 = 隐藏，1 = 就位，直接吸附无过渡）。由 AppleLyricsView 注入（当前行）。
   double translationExpand = 0.0;
 
-  /// 翻译副行显隐 alpha 进度（0→1 渐显，1→0 渐隐）。由 AppleLyricsView 注入。
-  ///
-  /// 当前实现与 [translationExpand] 同值注入（alpha 与位置同进度，
-  /// 淡入淡出贯穿整个过渡时长，速率随行时长自适应）。
+  /// 翻译副行显隐 alpha 进度（与 [translationExpand] 同值注入）。
   double translationFade = 0.0;
-
-  /// 副行是否处于**出场**阶段。由 AppleLyricsView 注入（与 LineRenderer 同义）。
-  ///
-  /// - false（当前行 / 入场）：绕副行底边，从下翻转出现；
-  /// - true（收起中的退场行 / 出场）：绕副行顶边，向上翻转消失。
-  ///
-  /// WordRenderer 只负责当前行，生产路径恒为 false；字段保留是为了与
-  /// LineRenderer 共用 [LyricLayout] 的翻转几何、跨渲染器切换时行为一致。
-  bool translationExiting = false;
 
   // ============== 动画推进 ==============
 
@@ -863,7 +840,7 @@ class WordRenderer {
           final List<int> runes = w.text.runes.toList();
           for (int k = 0; k < runes.length; k++) {
             final String charText = String.fromCharCode(runes[k]);
-            // 预热按主行行盒烘焙；若该字实际位于换行行，绘制侧会按 0.8× 行盒重烘焙
+            // 预热按主行行盒烘焙；若该字实际位于换行行，绘制侧会按 0.9× 行盒重烘焙
             _requestCharImage(
               i,
               k,
@@ -873,7 +850,7 @@ class WordRenderer {
               rebuildOnMismatch: false,
             );
             // 预热阶段尚未布局，默认按整行行盒渲染；
-            // 若该字实际位于换行行（0.8x 行盒），绘制时会检测行盒变化并重渲染。
+            // 若该字实际位于换行行（0.9x 行盒），绘制时会检测行盒变化并重渲染。
             // rebuildOnMismatch: false —— 预热不干预已建立的正确精灵/进行中的
             // 渲染任务，避免每帧预热与换行行绘制反复释放重建导致光晕闪烁。
             _requestCharGlowSprite(
@@ -1053,7 +1030,7 @@ class WordRenderer {
   ///
   /// [maxWidth] 为该行可用最大文字宽度（视口宽 - 左右 1em 边距）。
   /// 断点由换行计划给出（[wrapPlan] 注入，缺省时现场取同一份计划）：走到计划标记的
-  /// 行起点才换行，dx 归零，currentY += mainLineHeight × wrapLineHeightFactor（0.8x 行高）。
+  /// 行起点才换行，dx 归零，currentY += mainLineHeight × wrapLineHeightFactor（0.9x 行高）。
   ///
   /// **性能优化**：
   /// - word 宽度用 [_wordWidths] 缓存（[_ensureBound] 时一次性测量），
@@ -1072,7 +1049,6 @@ class WordRenderer {
     double viewportWidth = 0,
     LyricWrapPlan? wrapPlan,
     LyricWrapPlan? auxPlan,
-    AuxTextImage? auxImage,
   }) {
     // 断点唯一来源：外部（AppleLyricsView 的行高重算处）注入的计划；
     // 未注入时现场取同一份计划兜底。本方法内**禁止**再自行判断换行条件，
@@ -1153,9 +1129,9 @@ class WordRenderer {
     final double dark = _unplayedTextAlpha;
     final double bright = dynamicBrightAlpha;
     // 主行行高 = 主行高（完整行盒）；换行行盒模型与 measureLineHeight 一致：
-    // 主行完整行高，换行行 0.8x 行高、从主行底开始，行盒=行距避免相邻行重叠。
+    // 主行完整行高，换行行 0.9x 行高、从主行底开始，行盒=行距避免相邻行重叠。
     final double mainLineHeight = fontSize * LyricLayout.lineHeight;
-    // 换行内部行高 = 主行高 × 0.8（与 LyricLayout.measureLineHeight 一致）
+    // 换行内部行高 = 主行高 × wrapLineHeightFactor（0.9，与 LyricLayout.measureLineHeight 一致）
     final double wrapLineHeight =
         mainLineHeight * LyricLayout.wrapLineHeightFactor;
     final double lineHeight = LyricLayout.lineHeight;
@@ -1205,7 +1181,7 @@ class WordRenderer {
       if (i == nextRowStart) {
         dx = 0;
         // 第一个换行行从主行底部（offset.dy + mainLineHeight）开始，
-        // 后续换行行之间 0.8x 行高（与 lineHeightForRows 一致，避免行盒重叠）
+        // 后续换行行之间 0.9x 行高（与 lineHeightForRows 一致，避免行盒重叠）
         currentY = visualLineIndex == 0
             ? offset.dy + mainLineHeight
             : currentY + wrapLineHeight;
@@ -1223,7 +1199,7 @@ class WordRenderer {
             : line.words.length;
       }
 
-      // 换行行用 0.8x 行盒（行盒=行距，避免行盒重叠）；主行用完整行高
+      // 换行行用 0.9x 行盒（行盒=行距，避免行盒重叠）；主行用完整行高
       final double rowHeight = visualLineIndex > 0
           ? LyricLayout.lineHeight * LyricLayout.wrapLineHeightFactor
           : LyricLayout.lineHeight;
@@ -1437,9 +1413,9 @@ class WordRenderer {
     // 副行字号为主行 70%；alpha = 主行亮态 alpha × translationOpacity × 进度。
     // WordRenderer 只服务当前行，其满亮档位就是 playedOpacity（factor 恒 1），
     // 乘上去才能让「已播歌词透明度」同时作用于副行（旧实现固定 0.5，副行不跟随）。
-    // 位置随 translationExpand 从主行底平滑浮出（占位高度由动画进度动态叠加）。
-    // **不读 showTranslation 做立即短路**：关闭翻译时注入进度衰减到 0、
-    // alpha 平滑渐隐至消失——若在此短路，关闭瞬间副行直接消失无动画。
+    // 位置随 translationExpand 切换（占位高度按显示进度叠加，0/1 直接吸附）。
+    // **不读 showTranslation 做立即短路**：关闭翻译时注入进度同步变 0、
+    // 副行立即隐藏（与吸附口径一致）。
     final auxText =
         LyricPreferences.instance.displayMode == LyricDisplayMode.roma
         ? line.roma
@@ -1450,22 +1426,9 @@ class WordRenderer {
         translationFade;
     if (transAlpha > 0.001 && auxText != null && auxText.isNotEmpty) {
       final transFontSize = LyricLayout.translationFontSize(fontSize);
-      // 翻转角提前求值：图像路径要免掉下面的逐帧副行重排。
-      // 含透视矩阵的文字绘制会被 Skia 退化成字形路径逐帧渲染（切行掉帧的
-      // 来源），因此翻转期间改用预栅格化图；**过渡中段（角度已归零但进度未就位）**
-      // 同样用图，避免副行收起/出现的每一帧都重排文字。
-      final double flipAngle = LyricLayout.sublineFlipAngle(
-        translationExpand,
-        exiting: translationExiting,
-      );
-      final AuxTextImage? flipImage =
-          (auxImage != null &&
-              (flipAngle != 0 || translationExpand < 0.999))
-          ? auxImage
-          : null;
       // currentY 是循环结束后的最后视觉行 Y。
       // 副行 Y = 最后视觉行底部 + 0.3em 间隙：单行用完整行高，
-      // 多行时最后一行是换行行（0.8x 行高），与 measureLineHeight 压缩模型一致，
+      // 多行时最后一行是换行行（0.9x 行高），与 measureLineHeight 压缩模型一致，
       // 避免翻译副行向下偏移与下一行歌词重叠。
       final double lastRowHeight = visualLineIndex > 0
           ? fontSize * LyricLayout.lineHeight * LyricLayout.wrapLineHeightFactor
@@ -1485,47 +1448,44 @@ class WordRenderer {
             maxWidth,
             balanced: balanced,
           );
-      // 图像路径不消费段落（宽高/对齐全取自图像），跳过逐帧重排。
-      // 文本路径同样只在输入变化时重排：稳态（expand=1、无翻转）下
-      // 文本/样式/alpha 全不变，旧实现每帧都做一次 TextPainter.layout。
-      if (flipImage == null) {
-        final bool auxRelayout =
-            !identical(resolvedAuxPlan, _lastAuxPaintPlan) ||
-            (transAlpha - _lastAuxPaintAlpha).abs() > 0.001 ||
-            transFontSize != _lastAuxPaintFontSize ||
-            maxWidth != _lastAuxPaintMaxWidth ||
-            LyricLayout.translationLineHeight != _lastAuxPaintLineHeight ||
-            LyricLayout.fontWeight.value != _lastAuxPaintWeight ||
-            LyricLayout.fontFamily != _lastAuxPaintFamily ||
-            textColorValue != _lastAuxPaintColor ||
-            alignment != _lastAuxPaintAlignment ||
-            LyricLayout.softEdgeAntiAlias != _lastAuxPaintSoftEdge;
-        if (auxRelayout) {
-          _translationPainter.text = TextSpan(
-            text: resolvedAuxPlan.rowTexts.join('\n'),
-            style: LyricLayout.paintStyle(
-              color: Color.fromRGBO(textRed, textGreen, textBlue, transAlpha),
-              fontSize: transFontSize,
-              height: LyricLayout.translationLineHeight,
-            ),
-          );
-          // 对齐必须在 layout 前写入：段落对齐在 layout 时烘焙，
-          // 事后赋值只对单行 paint 偏移生效（多行会保持旧对齐）。
-          _translationPainter.textAlign = _duetToTextAlign(alignment);
-          _translationPainter.layout(
-            maxWidth: maxWidth == double.infinity ? double.infinity : maxWidth,
-          );
-          _lastAuxPaintPlan = resolvedAuxPlan;
-          _lastAuxPaintAlpha = transAlpha;
-          _lastAuxPaintFontSize = transFontSize;
-          _lastAuxPaintMaxWidth = maxWidth;
-          _lastAuxPaintLineHeight = LyricLayout.translationLineHeight;
-          _lastAuxPaintWeight = LyricLayout.fontWeight.value;
-          _lastAuxPaintFamily = LyricLayout.fontFamily;
-          _lastAuxPaintColor = textColorValue;
-          _lastAuxPaintAlignment = alignment;
-          _lastAuxPaintSoftEdge = LyricLayout.softEdgeAntiAlias;
-        }
+      // 副行只在输入变化时重排：稳态（expand=1）下文本/样式/alpha 全不变，
+      // 旧实现每帧都做一次 TextPainter.layout。
+      final bool auxRelayout =
+          !identical(resolvedAuxPlan, _lastAuxPaintPlan) ||
+          (transAlpha - _lastAuxPaintAlpha).abs() > 0.001 ||
+          transFontSize != _lastAuxPaintFontSize ||
+          maxWidth != _lastAuxPaintMaxWidth ||
+          LyricLayout.translationLineHeight != _lastAuxPaintLineHeight ||
+          LyricLayout.fontWeight.value != _lastAuxPaintWeight ||
+          LyricLayout.fontFamily != _lastAuxPaintFamily ||
+          textColorValue != _lastAuxPaintColor ||
+          alignment != _lastAuxPaintAlignment ||
+          LyricLayout.softEdgeAntiAlias != _lastAuxPaintSoftEdge;
+      if (auxRelayout) {
+        _translationPainter.text = TextSpan(
+          text: resolvedAuxPlan.rowTexts.join('\n'),
+          style: LyricLayout.paintStyle(
+            color: Color.fromRGBO(textRed, textGreen, textBlue, transAlpha),
+            fontSize: transFontSize,
+            height: LyricLayout.translationLineHeight,
+          ),
+        );
+        // 对齐必须在 layout 前写入：段落对齐在 layout 时烘焙，
+        // 事后赋值只对单行 paint 偏移生效（多行会保持旧对齐）。
+        _translationPainter.textAlign = _duetToTextAlign(alignment);
+        _translationPainter.layout(
+          maxWidth: maxWidth == double.infinity ? double.infinity : maxWidth,
+        );
+        _lastAuxPaintPlan = resolvedAuxPlan;
+        _lastAuxPaintAlpha = transAlpha;
+        _lastAuxPaintFontSize = transFontSize;
+        _lastAuxPaintMaxWidth = maxWidth;
+        _lastAuxPaintLineHeight = LyricLayout.translationLineHeight;
+        _lastAuxPaintWeight = LyricLayout.fontWeight.value;
+        _lastAuxPaintFamily = LyricLayout.fontFamily;
+        _lastAuxPaintColor = textColorValue;
+        _lastAuxPaintAlignment = alignment;
+        _lastAuxPaintSoftEdge = LyricLayout.softEdgeAntiAlias;
       }
       final int subRows = resolvedAuxPlan.rowCount;
       final double subH = LyricLayout.auxSubHeight(fontSize, subRows);
@@ -1535,106 +1495,17 @@ class WordRenderer {
           transFontSize * 0.3 +
           subH * (translationExpand - 1.0);
       // 翻译副行对齐跟随原文，按副行自身宽度计算 x
-      final double sublineWidth = flipImage?.width ?? _translationPainter.width;
-      final double sublineHeight =
-          flipImage?.height ?? _translationPainter.height;
       final double transX = _alignX(
         alignment,
         offset.dx,
-        sublineWidth,
+        _translationPainter.width,
         viewportWidth,
       );
       // 多行翻译副行需设置 textAlign 让每条视觉行独立对齐到 transX
       // 单行时 textAlign 不影响，_alignX 已计算正确 x
-      // （图像已在烘焙时按同一 textAlign 排版，无需再设）。
-      if (flipImage == null) {
-        _translationPainter.textAlign = _duetToTextAlign(alignment);
-      }
-      _paintTranslation(
-        canvas,
-        Offset(transX, transY),
-        angle: flipAngle,
-        sublineWidth: sublineWidth,
-        sublineHeight: sublineHeight,
-        colorValue: textColorValue,
-        alpha: transAlpha,
-        image: flipImage,
-      );
+      _translationPainter.textAlign = _duetToTextAlign(alignment);
+      _translationPainter.paint(canvas, Offset(transX, transY));
     }
-  }
-
-  /// 绘制翻译副行（含日历式翻转）。
-  ///
-  /// [at] 为副行文本的绘制原点（左上角）。入场绕副行底边从下翻出、出场绕副行
-  /// 顶边向上翻走（见 [LyricLayout.sublineFlipAngle]）。角度为 0 时不施加任何
-  /// 画布变换，与改造前逐像素一致。
-  ///
-  /// [image] 非空时用预栅格化图代替文字做透视绘制：透视变换作用在纹理四边形上，
-  /// 避免文字走透视矩阵触发字形路径渲染。图内文字烘焙为白色，主题色与 alpha
-  /// 在此用 `srcIn` 着色。
-  void _paintTranslation(
-    Canvas canvas,
-    Offset at, {
-    required double angle,
-    required double sublineWidth,
-    required double sublineHeight,
-    required int colorValue,
-    required double alpha,
-    AuxTextImage? image,
-  }) {
-    if (image == null && angle == 0) {
-      _translationPainter.paint(canvas, at);
-      return;
-    }
-    final bool transformed = angle != 0;
-    if (transformed) {
-      // 锚点同时给出 x（= 副行水平中点，透视投影中心）与 y（旋转锚线）：
-      // 只平移 y 会让透视除法绕画布左上角进行，翻转时副行整体左漂。
-      final Offset anchor = LyricLayout.sublineFlipAnchor(
-        transX: at.dx,
-        sublineWidth: sublineWidth,
-        transY: at.dy,
-        sublineHeight: sublineHeight,
-        exiting: translationExiting,
-      );
-      canvas.save();
-      canvas.transform(
-        LyricLayout.sublineFlipMatrix(angle: angle, anchor: anchor).storage,
-      );
-    }
-    if (image != null) {
-      debugFlipImageDraws++;
-      // 白字烘焙图 + srcIn：一次着色同时给出主题色与淡出 alpha。
-      _auxImagePaint.colorFilter = ColorFilter.mode(
-        Color.fromRGBO(
-          (colorValue >> 16) & 0xFF,
-          (colorValue >> 8) & 0xFF,
-          colorValue & 0xFF,
-          alpha.clamp(0.0, 1.0),
-        ),
-        BlendMode.srcIn,
-      );
-      canvas.drawImageRect(
-        image.image,
-        Rect.fromLTWH(
-          0,
-          0,
-          image.image.width.toDouble(),
-          image.image.height.toDouble(),
-        ),
-        // 柔边图四周含 pad：向左上偏移并放大 2*pad，文字落点与对齐不变。
-        Rect.fromLTWH(
-          at.dx - image.pad,
-          at.dy - image.pad,
-          image.width + image.pad * 2,
-          image.height + image.pad * 2,
-        ),
-        _auxImagePaint,
-      );
-    } else {
-      _translationPainter.paint(canvas, at);
-    }
-    if (transformed) canvas.restore();
   }
 
   /// 该字是否处于强调激活窗口（任一字符状态非 idle）。
@@ -1678,7 +1549,7 @@ class WordRenderer {
   ///
   /// 字宽优先取墨迹区间长度（与 myune 的 `fragment.sweep.length` 同口径），
   /// 墨迹为空时回退 advance 宽度；时长取该字的 [LyricWord.duration]。
-  /// [rowHeightFactor] 为行盒系数（主行 = [LyricLayout.lineHeight]，换行行 × 0.8）。
+  /// [rowHeightFactor] 为行盒系数（主行 = [LyricLayout.lineHeight]，换行行 × wrapLineHeightFactor）。
   double _sweepFeatherForWord(int i, double fontSize, double rowHeightFactor) {
     final double inkWidth = i >= 0 && i < _wordInkSpans.length
         ? _wordInkSpans[i].end - _wordInkSpans[i].start
@@ -1982,7 +1853,7 @@ class WordRenderer {
         );
         // 优先用预渲染辉光精灵贴图（颜色/透明度经 ColorFilter 逐帧驱动）
         // 行盒失效检测：精灵可能是预热阶段按整行行盒（lineHeight）生成的，
-        // 若当前为换行行（rowHeight=0.8x），旧精灵字形偏下、光晕错位。
+        // 若当前为换行行（rowHeight=0.9x），旧精灵字形偏下、光晕错位。
         // 这里在绘制前主动核对行盒，不一致则释放并强制按当前 rowHeight 重生成
         // （_requestCharGlowSprite 只在精灵为 null 时才请求，故必须在此先释放）。
         final String glowKey = '$wordIndex:$k';
@@ -2069,7 +1940,7 @@ class WordRenderer {
       // drawImageRect 缩放到原生字符尺寸；图片未就绪时降级 TextPainter 均匀
       // alpha 路径（量化缓存），视觉等价。
       //
-      // 换行行（rowHeight < lineHeight，0.8x 行盒）：字形图按【当前行盒】烘焙，
+      // 换行行（rowHeight < lineHeight，0.9x 行盒）：字形图按【当前行盒】烘焙，
       // 与 TextPainter 落位同源，因此这里不再按行盒退回文本路径——文本路径的
       // 垂直位置会被栅格化量化到整 device 像素，放大/上浮会呈 1px 台阶
       // （见 [_charImageRowHeights]）。图未就绪的那一帧仍降级 TextPainter。
@@ -2326,7 +2197,7 @@ class WordRenderer {
     final int textBlue = colorValue & 0xFF;
 
     // 与 LineRenderer._paintMultiLineAligned 同一套行盒模型：主行完整行高、
-    // 换行行 0.8x 行高且从主行底部起，与 lineHeightForRows 的预留严格对应。
+    // 换行行 0.9x 行高且从主行底部起，与 lineHeightForRows 的预留严格对应。
     final double mainLineHeight = fontSize * LyricLayout.lineHeight;
     final double wrapLineHeight =
         mainLineHeight * LyricLayout.wrapLineHeightFactor;
@@ -2551,7 +2422,7 @@ class WordRenderer {
     _glowSpriteRowHeight[key] = rowHeight;
     final int epoch = _spriteEpoch;
     // 外扩以最外层（薄雾层）半径的 3σ 为准：blur 光晕实际扩散约 3σ，
-    // 仅留 2σ 会在换行行（0.8x 行盒，字形更靠上）把向上光晕裁切，
+    // 仅留 2σ 会在换行行（0.9x 行盒，字形更靠上）把向上光晕裁切，
     // 光晕只剩下方、像垫在文字底下。
     final double pad = _glowSpritePad(fontSize);
     final double wordH = fontSize * rowHeight;
@@ -2588,7 +2459,7 @@ class WordRenderer {
   /// 渲染单张辉光精灵图（纯白 + 三层高斯剖面，异步）。
   ///
   /// 按绘制时的行盒 [rowHeight] 渲染，与正文字形同盒顶对齐：
-  /// 换行行（0.8x 行盒）用 rowHeight，非换行行等于 lineHeight，
+  /// 换行行（0.9x 行盒）用 rowHeight，非换行行等于 lineHeight，
   /// 保证光晕与文字上下完全贴合，不再需要额外垂直偏移补偿。
   ///
   /// **挖空字形本体**：每层先画模糊后的字形，再用 `dstOut` 扣掉未模糊的本体，
@@ -2712,7 +2583,7 @@ class WordRenderer {
     if (!rebuildOnMismatch) {
       // 预热方（tick）不知道该字落在主行还是换行行：只在「无图、无在途请求」时
       // 发起主行烘焙，绝不覆盖绘制侧已按实际行盒确定的图/请求，否则两边会
-      // 互相作废（预热改回 lineHeight → 绘制再改回 0.8×）形成乒乓，换行行
+      // 互相作废（预热改回 lineHeight → 绘制再改回 0.9×）形成乒乓，换行行
       // 永远拿不到图、退回 TextPainter 出 1px 台阶。
       if (cachedImg != null || pending) return;
     } else {
@@ -2914,7 +2785,7 @@ class WordRenderer {
   /// 渲染单个字符的纯白字形图（异步，尺寸 = 字符宽 × 行盒高 × 超采样倍数）。
   ///
   /// [rowHeight] 与绘制侧 `fontSize * rowHeight` 的行盒严格同源，保证主行 /
-  /// 换行行（0.8×）两套行盒各自对齐、激活与 idle 切换不产生垂直位移。
+  /// 换行行（0.9×）两套行盒各自对齐、激活与 idle 切换不产生垂直位移。
   Future<ui.Image?> _renderCharImage(
     String text,
     double fontSize,
@@ -3226,7 +3097,7 @@ class WordRenderer {
         _charGlowSprites[i] = List<ui.Image?>.filled(n, null);
         // v7：逐字符纯白字形图缓存（激活窗口内用图片变换绘制，避免文字重栅格化闪烁）
         _charImages[i] = List<ui.Image?>.filled(n, null);
-        // 行盒倍率：-1 = 无图，绘制侧按实际视觉行（主行 / 0.8× 换行行）填值
+        // 行盒倍率：-1 = 无图，绘制侧按实际视觉行（主行 / 0.9× 换行行）填值
         _charImageRowHeights[i] = List<double>.filled(n, -1);
         // v8：每字符波浪相位分配，初始 1.0（已完成=idle），字成为当前字时再锚定
         _waveBumpPhases[i] = List<double>.filled(n, 1.0);

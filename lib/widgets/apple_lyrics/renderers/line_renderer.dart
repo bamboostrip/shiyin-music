@@ -34,7 +34,6 @@ import '../layout/duet_layout.dart';
 import '../layout/lyric_layout.dart';
 import '../layout/lyric_preferences.dart';
 import 'package:shiyin_music/core/utils/lyric_wrap_plan.dart';
-import 'package:shiyin_music/widgets/apple_lyrics/models/aux_text_image.dart';
 import 'package:shiyin_music/widgets/apple_lyrics/models/lyric_line.dart';
 
 /// 整行降级渲染器。
@@ -110,20 +109,8 @@ class LineRenderer {
   // ============== 副行（翻译/罗马音）布局缓存守卫 ==============
   //
   // 副行同样逐帧重绘，此前每次无条件 set text + layout。以下字段全等且计划未变
-  // 时跳过重排，直接复用上一帧段落。键**不含** translationExpand/translationExiting
-  // ——副行翻转只是 _paintTranslation 的 canvas.transform，与排版正交。
+  // 时跳过重排，直接复用上一帧段落。
   LyricWrapPlan? _lastAuxPlan;
-
-  /// 翻转期间跳过副行重排后置位：下一帧一旦回到文字路径就强制重排，
-  /// 避免用翻转前残留的段落画出旧文本 / 旧字重。
-  bool _auxLayoutStale = false;
-
-  /// 翻转期把预栅格化副行图当作纹理绘制（透视投影走 GPU，不再逐帧画字形路径）。
-  final Paint _auxImagePaint = Paint()..filterQuality = FilterQuality.low;
-
-  /// 仅测试：走「图像翻转路径」的绘制次数（验证翻转期不再逐帧画文字）。
-  @visibleForTesting
-  static int debugFlipImageDraws = 0;
 
   double _lastAuxTextAlpha = -1;
   double _lastAuxFontSize = -1;
@@ -135,28 +122,15 @@ class LineRenderer {
   DuetAlignment _lastAuxAlignment = DuetAlignment.defaultAlign;
   bool _lastAuxSoftEdge = false;
 
-  /// 翻译副行展开进度（0→1 副行"长出"，1→0 收回）。由 AppleLyricsView 注入。
+  /// 翻译副行显示进度（0 = 隐藏，1 = 就位，直接吸附无过渡）。由 AppleLyricsView 注入。
   ///
-  /// 逐行注入：无论当前行、未播行还是退场的已播行，都取该行自己的进度
-  /// （`AppleLyricsView._auxProgress[i]`）。「副行显示范围」为「所有行」时，
-  /// 视口内每一行都会拿到非 0 值；「已播行除外」时已播行的进度会平滑回落到 0。
-  /// 默认 0：未注入时副行位于隐藏位（配合 fade=0 不绘制）。
+  /// 逐行注入：无论当前行、未播行还是已播行，都取该行自己的进度
+  /// （`AppleLyricsView._auxProgress[i]`）。默认 0：未注入时副行位于隐藏位
+  /// （配合 fade=0 不绘制）。
   double translationExpand = 0.0;
 
-  /// 翻译副行显隐 alpha 进度（0→1 渐显，1→0 渐隐）。由 AppleLyricsView 注入。
-  ///
-  /// 与 [translationExpand] 同值注入（alpha 与位置同进度，淡入淡出贯穿整个
-  /// 过渡时长，速率随行时长自适应）。
+  /// 翻译副行显隐 alpha 进度（与 [translationExpand] 同值注入）。
   double translationFade = 0.0;
-
-  /// 副行是否处于**出场**阶段（进度正在下降的行）。由 AppleLyricsView 注入。
-  ///
-  /// 决定翻转绕哪条锚线、往哪个方向转（见 [LyricLayout.sublineFlipAngle]）：
-  /// - false（进度上升 / 静止）：绕副行底边，从下翻转出现；
-  /// - true（进度下降）：绕副行顶边，向上翻转消失。
-  /// 判据是「该行目标 < 当前进度」，因此「已播行除外」下每切一句，上一行的
-  /// 副行都会走一次出场翻转。
-  bool translationExiting = false;
 
   /// v4 优化：上次 set text + layout 时的 alpha。
   /// 仅在 alpha 变化 > 0.001 时才 set text + layout，避免每帧 N 次 layout。
@@ -271,7 +245,7 @@ class LineRenderer {
   /// 尝试用整行预栅格图绘制主文本。
   ///
   /// 仅适用于 **非当前行 + 无副行 + 单行 + 稳态**：当前行有逐字渐变，副行有
-  /// 翻转/展开动画，多行有逐行对齐，都不走图片路径。
+  /// 显隐进度（0/1），多行有逐行对齐，都不走图片路径。
   ///
   /// 返回 true 表示已绘制（调用方跳过文字路径）；false 表示需要回退。
   bool tryPaintLineStatic(
@@ -634,7 +608,6 @@ class LineRenderer {
     double viewportWidth = 0,
     LyricWrapPlan? wrapPlan,
     LyricWrapPlan? auxPlan,
-    AuxTextImage? auxImage,
   }) {
     if (line.text.isEmpty) return;
     // 断点唯一来源：外部注入的计划；未注入时现场取同一份计划兜底。
@@ -737,13 +710,12 @@ class LineRenderer {
       );
     }
 
-    // 辅助副行（翻译或罗马音）：有内容 + 渐显进度 > 0 时绘制。
+    // 辅助副行（翻译或罗马音）：有内容 + 显隐进度 > 0 时绘制。
     // 根据 displayMode 选择显示 translation 还是 roma。
     // expand / fade 都是**该行自己的**逐行进度（由 AppleLyricsView 按绘制行号
-    // 注入）：「所有行」下每行都有各自的副行，切范围 / 切行时逐行平滑过渡；
-    // 方向（入场 / 出场）由该行目标是否低于当前进度决定。
-    // **不读 showTranslation 做立即短路**：关闭翻译时注入进度衰减到 0、
-    // alpha 平滑渐隐至消失——若在此短路，关闭瞬间副行直接消失无动画。
+    // 注入），issue #51 起只取 0/1（直接吸附，无翻转/渐显过渡）。
+    // **不读 showTranslation 做立即短路**：关闭翻译时注入进度同步变 0、
+    // 副行立即隐藏——若在此短路，关闭瞬间副行直接消失（与吸附口径一致）。
     // 副行字号为主行 70%，alpha = 该行**档位 alpha** × translationOpacity × 进度。
     // 档位 alpha（[_auxBaseAlpha]）是 played / unplayed 透明度与「上方行已播色」
     // 决定的满亮值，于是拖「已播 / 未播歌词透明度」滑块时副行同步变化
@@ -759,22 +731,9 @@ class LineRenderer {
         _auxBaseAlpha * LyricLayout.translationOpacity * translationFade;
     if (transAlpha > 0.001 && auxText != null && auxText.isNotEmpty) {
       final transFontSize = LyricLayout.translationFontSize(fontSize);
-      // 翻转角提前求值：图像路径必须在「是否重排」之前定下来。
-      // 含透视矩阵的文字绘制会被 Skia 退化成字形路径逐帧渲染（切行掉帧的
-      // 来源），因此翻转期间改用预栅格化图；**过渡中段（角度已归零但进度未就位）**
-      // 同样用图，避免副行收起/出现的每一帧都重排文字。图为空时退回文字路径。
-      final double flipAngle = LyricLayout.sublineFlipAngle(
-        translationExpand,
-        exiting: translationExiting,
-      );
-      final AuxTextImage? flipImage =
-          (auxImage != null &&
-              (flipAngle != 0 || translationExpand < 0.999))
-          ? auxImage
-          : null;
       // 主文本实际高度（含换行）：与 measureLineHeight 的压缩模型一致。
       // TextPainter 整行高度是完整行高（每行 ≈ mainLineHeight），而
-      // _lineHeights 对换行行按 0.8x 压缩，两者不一致会使翻译副行向下偏移
+      // _lineHeights 对换行行按 0.9x 压缩，两者不一致会使翻译副行向下偏移
       // 与下一行歌词重叠——多行时用压缩高度反推。
       final double mainHeight = LyricLayout.lineHeightForRows(
         fontSize * LyricLayout.lineHeight,
@@ -795,7 +754,6 @@ class LineRenderer {
             balanced: balanced,
           );
       final bool auxRelayout =
-          _auxLayoutStale ||
           !identical(resolvedAuxPlan, _lastAuxPlan) ||
           (transAlpha - _lastAuxTextAlpha).abs() > 0.001 ||
           transFontSize != _lastAuxFontSize ||
@@ -806,8 +764,7 @@ class LineRenderer {
           textColorValue != _lastAuxColorValue ||
           alignment != _lastAuxAlignment ||
           LyricLayout.softEdgeAntiAlias != _lastAuxSoftEdge;
-      // 图像路径不消费段落（宽度/高度/对齐全取自图像），无需逐帧重排。
-      if (flipImage == null && auxRelayout) {
+      if (auxRelayout) {
         _translationPainter.text = TextSpan(
           text: resolvedAuxPlan.rowTexts.join('\n'),
           style: LyricLayout.paintStyle(
@@ -819,7 +776,6 @@ class LineRenderer {
         _translationPainter.layout(
           maxWidth: maxWidth == double.infinity ? double.infinity : maxWidth,
         );
-        _auxLayoutStale = false;
         _lastAuxPlan = resolvedAuxPlan;
         _lastAuxTextAlpha = transAlpha;
         _lastAuxFontSize = transFontSize;
@@ -830,8 +786,6 @@ class LineRenderer {
         _lastAuxColorValue = textColorValue;
         _lastAuxAlignment = alignment;
         _lastAuxSoftEdge = LyricLayout.softEdgeAntiAlias;
-      } else if (flipImage != null) {
-        _auxLayoutStale = true;
       }
       final double subH = LyricLayout.auxSubHeight(
         fontSize,
@@ -842,108 +796,17 @@ class LineRenderer {
           mainHeight +
           transFontSize * 0.3 +
           subH * (translationExpand - 1.0);
-      // 翻译副行对齐跟随原文，用 _alignX 计算起始 x（图像路径取图像逻辑宽度，
-      // 与文字路径的 TextPainter.width 同口径，落点一致）。
-      final double sublineWidth = flipImage?.width ?? _translationPainter.width;
-      final double sublineHeight =
-          flipImage?.height ?? _translationPainter.height;
+      // 翻译副行对齐跟随原文，用 _alignX 计算起始 x。
       final double transX = _alignX(
         alignment,
         offset.dx,
-        sublineWidth,
+        _translationPainter.width,
         viewportWidth,
       );
       // 多行翻译副行需设置 textAlign 让每条视觉行独立对齐到 transX
-      // （仅文字路径消费；图像已在烘焙时按同一 textAlign 排版）。
-      if (flipImage == null) {
-        _translationPainter.textAlign = _duetToTextAlign(alignment);
-      }
-      _paintTranslation(
-        canvas,
-        Offset(transX, transY),
-        angle: flipAngle,
-        sublineWidth: sublineWidth,
-        sublineHeight: sublineHeight,
-        colorValue: textColorValue,
-        alpha: transAlpha,
-        image: flipImage,
-      );
+      _translationPainter.textAlign = _duetToTextAlign(alignment);
+      _translationPainter.paint(canvas, Offset(transX, transY));
     }
-  }
-
-  /// 绘制翻译副行（含日历式翻转）。
-  ///
-  /// [at] 为副行文本的绘制原点（左上角）。翻转绕 [LyricLayout.sublineFlipAnchorY]
-  /// 给出的锚线进行：入场绕底边从下翻出、出场绕顶边向上翻走。角度恰为 0
-  /// （已就位）时不施加任何画布变换，走与改造前完全一致的直绘路径——稳态每帧
-  /// 只做一次浮点比较，无额外 save/transform/restore 开销。
-  ///
-  /// [image] 非空时用预栅格化图代替文字做透视绘制：透视变换作用在纹理四边形上，
-  /// 避免文字走透视矩阵触发字形路径渲染。图内文字烘焙为白色，主题色与 alpha
-  /// 在此用 `srcIn` 着色。
-  void _paintTranslation(
-    Canvas canvas,
-    Offset at, {
-    required double angle,
-    required double sublineWidth,
-    required double sublineHeight,
-    required int colorValue,
-    required double alpha,
-    AuxTextImage? image,
-  }) {
-    if (image == null && angle == 0) {
-      _translationPainter.paint(canvas, at);
-      return;
-    }
-    final bool transformed = angle != 0;
-    if (transformed) {
-      // 锚点同时给出 x（= 副行水平中点，透视投影中心）与 y（旋转锚线）：
-      // 只平移 y 会让透视除法绕画布左上角进行，翻转时副行整体左漂。
-      final Offset anchor = LyricLayout.sublineFlipAnchor(
-        transX: at.dx,
-        sublineWidth: sublineWidth,
-        transY: at.dy,
-        sublineHeight: sublineHeight,
-        exiting: translationExiting,
-      );
-      canvas.save();
-      canvas.transform(
-        LyricLayout.sublineFlipMatrix(angle: angle, anchor: anchor).storage,
-      );
-    }
-    if (image != null) {
-      debugFlipImageDraws++;
-      // 白字烘焙图 + srcIn：一次着色同时给出主题色与淡出 alpha。
-      _auxImagePaint.colorFilter = ColorFilter.mode(
-        Color.fromRGBO(
-          (colorValue >> 16) & 0xFF,
-          (colorValue >> 8) & 0xFF,
-          colorValue & 0xFF,
-          alpha.clamp(0.0, 1.0),
-        ),
-        BlendMode.srcIn,
-      );
-      canvas.drawImageRect(
-        image.image,
-        Rect.fromLTWH(
-          0,
-          0,
-          image.image.width.toDouble(),
-          image.image.height.toDouble(),
-        ),
-        // 柔边图四周含 pad：向左上偏移并放大 2*pad，文字落点与对齐不变。
-        Rect.fromLTWH(
-          at.dx - image.pad,
-          at.dy - image.pad,
-          image.width + image.pad * 2,
-          image.height + image.pad * 2,
-        ),
-        _auxImagePaint,
-      );
-    } else {
-      _translationPainter.paint(canvas, at);
-    }
-    if (transformed) canvas.restore();
   }
 
   /// 临时调试：打印行换行分析（换行计划 vs TextPainter 行数），定位歌词重叠。
@@ -1004,10 +867,10 @@ class LineRenderer {
     // 每行独立绘制。
     // 换行行盒模型（与 LyricLayout.measureLineHeight 一致）：
     //   - 第 1 个视觉行（主行）：完整行高 mainLineHeight，从 offset.dy 开始；
-    //   - 换行行：0.8x 行高（height = lineHeight × wrapLineHeightFactor），
-    //     从主行底部（offset.dy + mainLineHeight）开始，后续每行再 +0.8x 行高。
+    //   - 换行行：0.9x 行高（height = lineHeight × wrapLineHeightFactor），
+    //     从主行底部（offset.dy + mainLineHeight）开始，后续每行再 +0.9x 行高。
     // 旧实现把每行都画在 i * wrapLineHeight 且用完整行高：行盒（≈mainLineHeight）
-    // 大于 0.8x 间距导致相邻行盒重叠，且主行被压在 0.8x 位置与换行行错位。
+    // 大于 0.9x 间距导致相邻行盒重叠，且主行被压在 0.9x 位置与换行行错位。
     final double mainLineHeight = fontSize * LyricLayout.lineHeight;
     final double wrapLineHeight =
         mainLineHeight * LyricLayout.wrapLineHeightFactor;
@@ -1022,7 +885,7 @@ class LineRenderer {
     }
     for (int i = 0; i < rowTexts.length; i++) {
       final bool isFirstRow = i == 0;
-      // 第 1 行完整行高；换行行 0.8x 行高（行盒=行距，避免行盒重叠）
+      // 第 1 行完整行高；换行行 0.9x 行高（行盒=行距，避免行盒重叠）
       final double rowHeight = isFirstRow
           ? LyricLayout.lineHeight
           : LyricLayout.lineHeight * LyricLayout.wrapLineHeightFactor;

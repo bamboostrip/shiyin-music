@@ -33,8 +33,22 @@ class _FakePlayerController extends ChangeNotifier implements PlayerController {
   @override
   Duration lyricOffset = Duration.zero;
 
+  @override
+  Duration globalLyricOffset = Duration.zero;
+
+  /// 模拟单曲增量是否存在（为 false 时视为跟随全局）。
+  bool songDeltaPresent = false;
+
   int adjustCalls = 0;
   int resetCalls = 0;
+  int globalAdjustCalls = 0;
+  int globalResetCalls = 0;
+
+  @override
+  bool get hasSongLyricOffset =>
+      songDeltaPresent ||
+      (globalLyricOffset == Duration.zero && lyricOffset != Duration.zero);
+
   final ValueNotifier<Duration> _positionListenable = ValueNotifier<Duration>(
     Duration.zero,
   );
@@ -84,13 +98,31 @@ class _FakePlayerController extends ChangeNotifier implements PlayerController {
   Future<void> adjustLyricOffset(Duration delta) async {
     adjustCalls++;
     lyricOffset += delta;
+    songDeltaPresent = true;
     notifyListeners();
   }
 
   @override
   Future<void> resetLyricOffset() async {
     resetCalls++;
-    lyricOffset = Duration.zero;
+    lyricOffset = globalLyricOffset;
+    songDeltaPresent = false;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> adjustGlobalLyricOffset(Duration delta) async {
+    globalAdjustCalls++;
+    globalLyricOffset += delta;
+    if (!songDeltaPresent) lyricOffset = globalLyricOffset;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> resetGlobalLyricOffset() async {
+    globalResetCalls++;
+    globalLyricOffset = Duration.zero;
+    if (!songDeltaPresent) lyricOffset = Duration.zero;
     notifyListeners();
   }
 
@@ -160,7 +192,7 @@ void main() {
       // 打开瞬间量的尺寸在首次点 ± 后依然成立，底部标签不被挤出）。
       Visibility statusRow() =>
           tester.widget<Visibility>(find.byType(Visibility));
-      expect(find.textContaining('已为本首歌记忆'), findsOneWidget);
+      expect(find.textContaining('跟随全局偏移'), findsOneWidget);
       expect(statusRow().visible, isFalse);
       expect(find.text('0.5 秒'), findsNWidgets(2));
       expect(find.text('重置'), findsOneWidget);
@@ -548,6 +580,69 @@ void main() {
 
       expect(find.text('调整歌词进度'), findsOneWidget);
       expect(tester.takeException(), isNull, reason: '面板关闭 → 弹层打开不得有异常');
+    });
+  });
+
+  group('全局歌词偏移（issue #51）', () {
+    testWidgets('全局面板：调全局基准并显示全部歌曲生效状态', (tester) async {
+      final player = _FakePlayerController();
+      await tester.pumpWidget(
+        _host(
+          Builder(
+            builder: (context) => TextButton(
+              onPressed: () =>
+                  showGlobalLyricOffsetSheet(context, player: player),
+              child: const Text('open-global'),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('open-global'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('全局歌词偏移'), findsOneWidget);
+      expect(find.text('所有歌曲统一生效，单曲仍可再微调'), findsOneWidget);
+
+      await tester.tap(find.byIcon(_addIcon));
+      await tester.pumpAndSettle();
+      expect(player.globalAdjustCalls, 1);
+      expect(player.globalLyricOffset, kLyricOffsetStep);
+      expect(find.text('+0.5 秒 · 全部歌曲生效'), findsOneWidget);
+
+      await tester.tap(find.byIcon(_resetIcon));
+      await tester.pumpAndSettle();
+      expect(player.globalResetCalls, 1);
+      expect(player.globalLyricOffset, Duration.zero);
+      expect(find.text('+0.5 秒 · 全部歌曲生效'), findsNothing);
+    });
+
+    testWidgets('单曲面板跟随全局时提示跟随且重置不可用', (tester) async {
+      final player = _FakePlayerController()
+        ..globalLyricOffset = kLyricOffsetStep
+        ..lyricOffset = kLyricOffsetStep;
+      await tester.pumpWidget(
+        _host(
+          Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showLyricOffsetSheet(
+                context,
+                player: player,
+                song: player.currentSong,
+              ),
+              child: const Text('open-song'),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('open-song'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('+0.5 秒 · 跟随全局偏移'), findsOneWidget);
+      await tester.tap(find.byIcon(_resetIcon));
+      await tester.pumpAndSettle();
+      expect(player.resetCalls, 0, reason: '仅跟随全局时重置是空操作，不应可点');
     });
   });
 }

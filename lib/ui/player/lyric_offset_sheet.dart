@@ -30,6 +30,26 @@ Future<void> showLyricOffsetSheet(
   required PlayerController player,
   Song? song,
 }) {
+  return _showLyricOffsetPanel(context, player: player, song: song);
+}
+
+/// 打开「全局歌词偏移」弹层（设置 → 歌词设置）。
+///
+/// 与单曲面板共用三键控件，调整的是对所有歌曲生效的全局基准；
+/// 单曲仍可在原有入口做相对全局的微调。
+Future<void> showGlobalLyricOffsetSheet(
+  BuildContext context, {
+  required PlayerController player,
+}) {
+  return _showLyricOffsetPanel(context, player: player, global: true);
+}
+
+Future<void> _showLyricOffsetPanel(
+  BuildContext context, {
+  required PlayerController player,
+  Song? song,
+  bool global = false,
+}) {
   if (isDesktopFormFactor) {
     return showDialog<void>(
       context: context,
@@ -45,6 +65,7 @@ Future<void> showLyricOffsetSheet(
               player: player,
               song: song,
               inDialog: true,
+              global: global,
             ),
           ),
         );
@@ -59,8 +80,12 @@ Future<void> showLyricOffsetSheet(
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
-    builder: (sheetContext) =>
-        _LyricOffsetSheet(player: player, song: song, inDialog: false),
+    builder: (sheetContext) => _LyricOffsetSheet(
+      player: player,
+      song: song,
+      inDialog: false,
+      global: global,
+    ),
   );
 }
 
@@ -92,12 +117,20 @@ Future<void> showLyricOffsetMenu(
 /// 自监听 [player]：点按后无需父级 setState，状态行与重置可用态即时刷新。
 /// `− / +` 支持**长按连调**（首击后每 130ms 一步），20 秒的大偏移不必点四十下。
 class LyricOffsetControl extends StatelessWidget {
-  const LyricOffsetControl({super.key, required this.player, this.compact = false});
+  const LyricOffsetControl({
+    super.key,
+    required this.player,
+    this.compact = false,
+    this.global = false,
+  });
 
   final PlayerController player;
 
   /// 紧凑档（PC 锚定弹层）：方钮 52、字号收一档；移动端弹层用大档。
   final bool compact;
+
+  /// 调整全局基准（对所有歌曲生效）而非当前歌曲的单曲增量。
+  final bool global;
 
   @override
   Widget build(BuildContext context) {
@@ -107,8 +140,25 @@ class LyricOffsetControl extends StatelessWidget {
     return AnimatedBuilder(
       animation: player,
       builder: (context, _) {
-        final offset = player.lyricOffset;
+        final offset = global ? player.globalLyricOffset : player.lyricOffset;
+        final hasSongDelta = !global && player.hasSongLyricOffset;
         final hasOffset = offset != Duration.zero;
+        // 全局面板：无偏移时整行占位隐藏；单曲面板：仅"跟随全局且无偏移"时隐藏。
+        final showStatus = global ? hasOffset : (hasOffset || hasSongDelta);
+        final String statusText;
+        if (global) {
+          statusText =
+              '${PlayerLyricOffsetLogic.formatSigned(offset)} · 全部歌曲生效';
+        } else if (hasSongDelta) {
+          statusText =
+              '${PlayerLyricOffsetLogic.formatSigned(offset)} · 已为本首歌记忆';
+        } else {
+          statusText =
+              '${PlayerLyricOffsetLogic.formatSigned(offset)} · 跟随全局偏移';
+        }
+        // 重置可用态：全局面板看基准是否非零；单曲面板看是否存在单曲增量
+        // （仅跟随全局时点重置无事发生，不应给可点态）。
+        final resetEnabled = global ? hasOffset : hasSongDelta;
         // 移动端 48 钮 + spaceBetween 顶满整排：钮小缝大，对齐参考稿。
         final buttonSize = compact ? 52.0 : 48.0;
 
@@ -120,14 +170,14 @@ class LyricOffsetControl extends StatelessWidget {
             // PC 锚定弹层只在打开瞬间量一次尺寸，内容长高会被固定几何
             // 裁成可滚区域（首次点 ± 后底部标签被挤出首屏）。
             Visibility(
-              visible: hasOffset,
+              visible: showStatus,
               maintainSize: true,
               maintainAnimation: true,
               maintainState: true,
               child: Padding(
                 padding: EdgeInsets.only(bottom: compact ? 10 : 14),
                 child: Text(
-                  '${PlayerLyricOffsetLogic.formatSigned(offset)} · 已为本首歌记忆',
+                  statusText,
                   textAlign: TextAlign.center,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -158,12 +208,14 @@ class LyricOffsetControl extends StatelessWidget {
                     _SquareActionButton(
                       icon: Icons.remove_rounded,
                       label: '0.5 秒',
-                      tooltip: '歌词延后 0.5 秒',
+                      tooltip: global ? '全局歌词延后 0.5 秒' : '歌词延后 0.5 秒',
                       size: buttonSize,
                       compact: compact,
                       repeatable: true,
                       onPressed: () => unawaited(
-                        player.adjustLyricOffset(-kLyricOffsetStep),
+                        global
+                            ? player.adjustGlobalLyricOffset(-kLyricOffsetStep)
+                            : player.adjustLyricOffset(-kLyricOffsetStep),
                       ),
                     ),
                     _SquareActionButton(
@@ -171,21 +223,27 @@ class LyricOffsetControl extends StatelessWidget {
                       // “交换/切换”，和参考稿的重置图标也不一致。
                       icon: Icons.restart_alt_rounded,
                       label: '重置',
-                      tooltip: '恢复原始进度',
+                      tooltip: global ? '重置全局偏移' : '恢复原始进度',
                       size: buttonSize,
                       compact: compact,
-                      enabled: hasOffset,
-                      onPressed: () => unawaited(player.resetLyricOffset()),
+                      enabled: resetEnabled,
+                      onPressed: () => unawaited(
+                        global
+                            ? player.resetGlobalLyricOffset()
+                            : player.resetLyricOffset(),
+                      ),
                     ),
                     _SquareActionButton(
                       icon: Icons.add_rounded,
                       label: '0.5 秒',
-                      tooltip: '歌词提前 0.5 秒',
+                      tooltip: global ? '全局歌词提前 0.5 秒' : '歌词提前 0.5 秒',
                       size: buttonSize,
                       compact: compact,
                       repeatable: true,
                       onPressed: () => unawaited(
-                        player.adjustLyricOffset(kLyricOffsetStep),
+                        global
+                            ? player.adjustGlobalLyricOffset(kLyricOffsetStep)
+                            : player.adjustLyricOffset(kLyricOffsetStep),
                       ),
                     ),
                     ],
@@ -399,11 +457,15 @@ class _LyricOffsetSheet extends StatelessWidget {
     required this.player,
     required this.inDialog,
     this.song,
+    this.global = false,
   });
 
   final PlayerController player;
   final bool inDialog;
   final Song? song;
+
+  /// 全局面板：标题/副标题与步进对象都切到全局基准。
+  final bool global;
 
   @override
   Widget build(BuildContext context) {
@@ -416,12 +478,17 @@ class _LyricOffsetSheet extends StatelessWidget {
       animation: player,
       builder: (context, _) {
         final target = player.currentSong ?? song;
+        final subtitle = global
+            ? '所有歌曲统一生效，单曲仍可再微调'
+            : target == null || target.artist.isEmpty
+            ? '校准结果按歌曲单独记忆'
+            : '${target.artist} · ${target.title}';
         return Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              '调整歌词进度',
+              global ? '全局歌词偏移' : '调整歌词进度',
               textAlign: TextAlign.center,
               style: Theme.of(
                 context,
@@ -429,9 +496,7 @@ class _LyricOffsetSheet extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              target == null || target.artist.isEmpty
-                  ? '校准结果按歌曲单独记忆'
-                  : '${target.artist} · ${target.title}',
+              subtitle,
               textAlign: TextAlign.center,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -442,7 +507,7 @@ class _LyricOffsetSheet extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 20),
-            LyricOffsetControl(player: player),
+            LyricOffsetControl(player: player, global: global),
           ],
         );
       },
