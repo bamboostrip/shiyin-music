@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
@@ -6,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shiyin_music/services/desktop_lyrics_position_store.dart';
 import 'package:shiyin_music/services/desktop_lyrics_service.dart';
 import 'package:shiyin_music/services/windows_desktop_lyrics_bridge.dart';
 import 'package:shiyin_music/ui/app_theme.dart';
@@ -21,10 +24,28 @@ class _QuickSettingsHarness {
   final void Function(Offset pos) moveCursor;
 }
 
+/// 位置小文件的内存替身：生产由主窗读写
+/// `%AppData%/<org>/<app>/desktop_lyrics_window.json`（见 OverlayPositionStore）。
+class _FakeOverlayPositionStore extends OverlayPositionStore {
+  Offset? value;
+  final List<Offset> writes = <Offset>[];
+
+  @override
+  Future<Offset?> read() async => value;
+
+  @override
+  Future<void> write(Offset bottomLeft) async {
+    value = bottomLeft;
+    writes.add(bottomLeft);
+  }
+}
+
+late _FakeOverlayPositionStore _positionStore;
+
 /// 模拟主窗对子窗 `overlayPosition` 上报的落盘处理：把子窗上报的底边左角
 /// 交给 [WindowsDesktopLyricsBridge.persistOverlayPosition]（生产路径：子窗
-/// 只发消息，主窗单一写 SharedPreferences）。测试里两引擎同处一个 isolate，
-/// 用这个桩把「子窗上报 → 主窗落盘」完整链路接起来，沿用断言 prefs 的写法。
+/// 只发消息，主窗写独立位置小文件）。测试里两引擎同处一个 isolate，
+/// 用这个桩把「子窗上报 → 主窗落盘」完整链路接起来，沿用既有断言写法。
 void _installOverlayPositionSink(
   TestDefaultBinaryMessengerBinding binding, {
   List<Map<String, dynamic>>? reports,
@@ -60,6 +81,11 @@ void _installOverlayPositionSink(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    _positionStore = _FakeOverlayPositionStore();
+    OverlayPositionStore.instance = _positionStore;
+  });
 
   group('WindowsDesktopLyricsBridge dimensions', () {
     test('悬浮窗尺寸为宽 780、常驻高 336（菜单带 212 + 卡片带 124）', () {
@@ -2621,8 +2647,24 @@ void main() {
     });
   });
 
-  group('桌面歌词位置持久化（子窗上报 → 主窗单一落盘）', () {
-    test('子窗只上报 overlayPosition（底边语义），不直接写 prefs', () async {
+  group('桌面歌词位置持久化（子窗上报 → 主窗小文件落盘）', () {
+    test('位置小文件读写往返；损坏内容按无记录处理（不抛）', () async {
+      final dir = await Directory.systemTemp.createTemp('shiyin_overlay_pos_');
+      addTearDown(() => dir.delete(recursive: true));
+      final store = OverlayPositionStore(directoryProvider: () async => dir);
+
+      expect(await store.read(), isNull, reason: '文件不存在 → 无记录');
+      await store.write(const Offset(420, 880));
+      expect(await store.read(), const Offset(420, 880));
+      final file = File(
+        '${dir.path}${Platform.pathSeparator}${OverlayPositionStore.fileName}',
+      );
+      expect(file.existsSync(), isTrue);
+      file.writeAsStringSync('{bad json');
+      expect(await store.read(), isNull, reason: '损坏文件按无记录处理');
+    });
+
+    test('子窗只上报 overlayPosition（底边语义），不直接写 prefs 或位置文件', () async {
       SharedPreferences.setMockInitialValues(<String, Object>{});
       const channel = MethodChannel('window_manager');
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -2654,17 +2696,20 @@ void main() {
       expect(reports, [
         {'left': 123.0, 'bottom': 864.0},
       ]);
-      // 子窗不得自己写 prefs：Windows 上主窗/子窗各缓存一份整文件快照，
-      // 子窗写盘会被主窗下一次写盘用旧快照覆盖，且主窗缓存永远读不到。
+      // 子窗不得自己写 prefs / 位置文件：Windows 上主窗/子窗各缓存一份整
+      // 文件快照，子窗写盘会被主窗下一次写盘用旧快照覆盖，且主窗缓存永远
+      // 读不到。
       final prefs = await SharedPreferences.getInstance();
       expect(
         prefs.getDouble(WindowsDesktopLyricsBridge.windowBottomLeftPrefKey),
         isNull,
         reason: '子窗不得直接写 SharedPreferences',
       );
+      expect(_positionStore.value, isNull);
+      expect(_positionStore.writes, isEmpty);
     });
 
-    test('主窗落盘子窗上报的活坐标为底边语义，同时置位四枚语义键', () async {
+    test('主窗落盘子窗上报的活坐标写入独立位置小文件，不触碰大 prefs', () async {
       SharedPreferences.setMockInitialValues(<String, Object>{});
 
       await WindowsDesktopLyricsBridge.persistOverlayPosition(
@@ -2672,43 +2717,68 @@ void main() {
         bottom: 864.0,
       );
 
+      expect(_positionStore.value, const Offset(123, 864));
+      expect(_positionStore.writes, [const Offset(123, 864)]);
+      // 不写 prefs：避免整份 prefs（可达 MB 级）同步写盘卡主窗 isolate，
+      // 也不再有跨引擎整文件快照覆盖问题。
       final prefs = await SharedPreferences.getInstance();
       expect(
         prefs.getDouble(WindowsDesktopLyricsBridge.windowBottomLeftPrefKey),
-        123.0,
+        isNull,
       );
       expect(
         prefs.getDouble(WindowsDesktopLyricsBridge.windowBottomYPrefKey),
-        864.0,
+        isNull,
       );
-      // 活坐标 = 现行语义：四枚键必须同一次落盘置位（漏置会让下次启动
-      // 把该坐标当迁移前旧值再减 248px）。
-      expect(
-        prefs.getBool(WindowsDesktopLyricsBridge.windowInsetMigratedPrefKey),
-        isTrue,
+    });
+
+    test('主窗不回包时上报 500ms 超时收尾，不阻塞关窗', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      const channel = MethodChannel('window_manager');
+      const windowEventChannel = MethodChannel(
+        'mixin.one/flutter_multi_window_channel',
       );
-      expect(
-        prefs.getBool(WindowsDesktopLyricsBridge.windowTallMigratedPrefKey),
-        isTrue,
+      final binding = TestDefaultBinaryMessengerBinding.instance;
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+        call,
+      ) async {
+        if (call.method == 'getBounds') {
+          return <String, dynamic>{
+            'x': 100.0,
+            'y': 200.0,
+            'width': WindowsDesktopLyricsBridge.overlayWidth,
+            'height': WindowsDesktopLyricsBridge.overlayFixedWindowHeight,
+          };
+        }
+        return null;
+      });
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        windowEventChannel,
+        (call) async => Completer<void>().future, // 主窗永不回包
       );
-      expect(
-        prefs.getBool(
-          WindowsDesktopLyricsBridge.windowMenuProgressRowMigratedPrefKey,
-        ),
-        isTrue,
-      );
-      expect(
-        prefs.getBool(WindowsDesktopLyricsBridge.windowBottomMigratedPrefKey),
-        isTrue,
-      );
+      addTearDown(() {
+        binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+        binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          windowEventChannel,
+          null,
+        );
+      });
+
+      final watch = Stopwatch()..start();
+      await persistOverlayWindowPosition();
+      watch.stop();
+
+      // 超时后吞掉异常正常返回：关窗流程不会被主窗忙碌卡死。
+      expect(watch.elapsedMilliseconds, greaterThanOrEqualTo(350));
+      expect(watch.elapsedMilliseconds, lessThan(3000));
     });
 
     test('全链路回归：首次落盘后第二次启动不再上跳 248px，且同会话重开能读到最新位置', () async {
       // 复现两条历史 bug 的最小链路：
       // (a) 全新安装 → 上报活坐标 → 第二次启动，旧实现会把现行语义坐标再
       //     迁移一遍，歌词整体上跳 36+212=248px；
-      // (b) 同会话内拖动 → 关闭 → 再打开：子窗直接写 prefs 时主窗缓存
-      //     读不到新位置（总是回到启动时的落点）；改走主窗落盘后恢复正确。
+      // (b) 同会话内拖动 → 关闭 → 再打开：旧实现恢复路径读不到新位置
+      //     （总是回到启动时的落点）。
       SharedPreferences.setMockInitialValues(<String, Object>{});
       const primary = Rect.fromLTWH(0, 0, 1920, 1080);
       const defaultOrigin = Offset(570, 624);
@@ -2735,7 +2805,7 @@ void main() {
         reports: reports,
       );
 
-      // 1) 首次启动：无存量坐标，用默认落点，只置位语义键。
+      // 1) 首次启动：无存量坐标，用默认落点，只置位旧 prefs 语义键。
       final firstStart =
           await WindowsDesktopLyricsBridge.loadStoredOverlayOrigin(
             visibleAreas: const [primary],
@@ -2743,16 +2813,13 @@ void main() {
             windowHeight: WindowsDesktopLyricsBridge.overlayFixedWindowHeight,
           );
       expect(firstStart, isNull);
-      // 主窗启动即持有 prefs 缓存快照（此时还没有位置键）。
-      final mainPrefs = await SharedPreferences.getInstance();
-      expect(
-        mainPrefs.getDouble(WindowsDesktopLyricsBridge.windowBottomYPrefKey),
-        isNull,
-      );
+      expect(_positionStore.value, isNull);
 
-      // 2) 子窗上报活坐标 (400, 700)：底边 = 700 + 408 = 1108；主窗收到后落盘。
+      // 2) 子窗上报活坐标 (400, 700)：底边 = 700 + 408 = 1108；主窗写入
+      //    独立位置小文件（不触碰大 prefs）。
       await persistOverlayWindowPosition();
       expect(reports.single, {'left': 400.0, 'bottom': 1108.0});
+      expect(_positionStore.value, const Offset(400, 1108));
 
       // 3) 同会话内重开（再走一次主窗恢复读取）：读到最新底边坐标。
       final secondStart =
@@ -2765,6 +2832,99 @@ void main() {
     });
   });
 
+  group('位置恢复：拿不到显示器信息时不得覆盖已存位置', () {
+    const fallback = Offset(570, 624);
+    const primary = Rect.fromLTWH(0, 0, 1920, 1080);
+
+    test('小文件位置在 visibleAreas 为空时原样返回、不回写 fallback', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      _positionStore.value = const Offset(500, 900);
+
+      final origin = await WindowsDesktopLyricsBridge.loadStoredOverlayOrigin(
+        visibleAreas: const <Rect>[],
+        fallback: fallback,
+        windowHeight: WindowsDesktopLyricsBridge.overlayFixedWindowHeight,
+        cardBandHeight: WindowsDesktopLyricsBridge.overlayHeight,
+      );
+
+      expect(origin, const Offset(500, 900));
+      expect(_positionStore.value, const Offset(500, 900));
+      expect(_positionStore.writes, isEmpty, reason: '不得用 fallback 覆盖');
+    });
+
+    test('旧 prefs 底边位置在 visibleAreas 为空时原样返回、prefs 不被改写', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        WindowsDesktopLyricsBridge.windowBottomLeftPrefKey: 500.0,
+        WindowsDesktopLyricsBridge.windowBottomYPrefKey: 900.0,
+        WindowsDesktopLyricsBridge.windowBottomMigratedPrefKey: true,
+      });
+      final prefs = await SharedPreferences.getInstance();
+
+      final origin = await WindowsDesktopLyricsBridge.loadStoredOverlayOrigin(
+        visibleAreas: const <Rect>[],
+        fallback: fallback,
+        windowHeight: WindowsDesktopLyricsBridge.overlayFixedWindowHeight,
+        cardBandHeight: WindowsDesktopLyricsBridge.overlayHeight,
+      );
+
+      expect(origin, const Offset(500, 900));
+      expect(
+        prefs.getDouble(WindowsDesktopLyricsBridge.windowBottomLeftPrefKey),
+        500.0,
+      );
+      expect(
+        prefs.getDouble(WindowsDesktopLyricsBridge.windowBottomYPrefKey),
+        900.0,
+      );
+      expect(_positionStore.value, isNull, reason: '无可见区时不迁移落盘');
+    });
+
+    test('旧 top 键迁移在 visibleAreas 为空时不写盘不置位，下次拿到可见区再正式迁移', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        WindowsDesktopLyricsBridge.windowLeftPrefKey: 400.0,
+        WindowsDesktopLyricsBridge.windowTopPrefKey: 900.0,
+      });
+      final prefs = await SharedPreferences.getInstance();
+
+      final degraded = await WindowsDesktopLyricsBridge.loadStoredOverlayOrigin(
+        visibleAreas: const <Rect>[],
+        fallback: fallback,
+        windowHeight: WindowsDesktopLyricsBridge.overlayFixedWindowHeight,
+        cardBandHeight: WindowsDesktopLyricsBridge.overlayHeight,
+      );
+      // 顶边 900 - 36 - 212 = 652；底边 = 652 + 336 = 988（仅内存结果）。
+      expect(degraded, const Offset(400, 988));
+      expect(
+        prefs.getDouble(WindowsDesktopLyricsBridge.windowBottomLeftPrefKey),
+        isNull,
+      );
+      expect(
+        prefs.getDouble(WindowsDesktopLyricsBridge.windowBottomYPrefKey),
+        isNull,
+      );
+      expect(
+        prefs.getBool(WindowsDesktopLyricsBridge.windowBottomMigratedPrefKey),
+        isNull,
+        reason: '迁移未正式完成，语义键不得置位',
+      );
+      expect(_positionStore.value, isNull);
+
+      // 下次拿到可见区：正式迁移并写入位置小文件。
+      final normal = await WindowsDesktopLyricsBridge.loadStoredOverlayOrigin(
+        visibleAreas: const [primary],
+        fallback: fallback,
+        windowHeight: WindowsDesktopLyricsBridge.overlayFixedWindowHeight,
+        cardBandHeight: WindowsDesktopLyricsBridge.overlayHeight,
+      );
+      expect(normal, const Offset(400, 988));
+      expect(_positionStore.value, const Offset(400, 988));
+      expect(
+        prefs.getBool(WindowsDesktopLyricsBridge.windowBottomMigratedPrefKey),
+        isTrue,
+      );
+    });
+  });
+
   group('主窗 overlayPosition 消息处理（跨引擎 prefs 修复）', () {
     const multiWindowChannel = MethodChannel('mixin.one/flutter_multi_window');
     const windowEventChannel = MethodChannel(
@@ -2772,7 +2932,7 @@ void main() {
     );
     const fakeWindowId = 9;
 
-    test('收到子窗 overlayPosition：主窗写 prefs 并置位语义键，重开恢复到新位置', () async {
+    test('收到子窗 overlayPosition：主窗写独立位置文件，重开恢复到新位置', () async {
       SharedPreferences.setMockInitialValues(<String, Object>{});
       final binding = TestDefaultBinaryMessengerBinding.instance;
       binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -2809,21 +2969,15 @@ void main() {
         (ByteData? data) {},
       );
 
+      expect(_positionStore.value, const Offset(420, 880));
       final prefs = await SharedPreferences.getInstance();
       expect(
         prefs.getDouble(WindowsDesktopLyricsBridge.windowBottomLeftPrefKey),
-        420.0,
-      );
-      expect(
-        prefs.getDouble(WindowsDesktopLyricsBridge.windowBottomYPrefKey),
-        880.0,
-      );
-      expect(
-        prefs.getBool(WindowsDesktopLyricsBridge.windowBottomMigratedPrefKey),
-        isTrue,
+        isNull,
+        reason: '活位置不再写入大 prefs 文件',
       );
 
-      // 同会话重开：主窗 loadStoredOverlayOrigin 读到自己缓存里的新位置。
+      // 同会话重开：主窗 loadStoredOverlayOrigin 从位置文件读到新位置。
       final restored = await WindowsDesktopLyricsBridge.loadStoredOverlayOrigin(
         visibleAreas: const [Rect.fromLTWH(0, 0, 1920, 1080)],
         fallback: const Offset(570, 968),
@@ -2831,6 +2985,98 @@ void main() {
         cardBandHeight: WindowsDesktopLyricsBridge.overlayHeight,
       );
       expect(restored, const Offset(420, 880));
+    });
+
+    test('快速关→开：旧窗迟到的 overlayPosition 仍落盘；旧窗 windowClosed 不算用户关闭且不残留', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      _positionStore.value = const Offset(500, 900);
+      final binding = TestDefaultBinaryMessengerBinding.instance;
+      final createCalls = <MethodCall>[];
+      var nextWindowId = 100;
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        multiWindowChannel,
+        (call) async {
+          if (call.method == 'createWindow') {
+            createCalls.add(call);
+            return nextWindowId++;
+          }
+          return null;
+        },
+      );
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        windowEventChannel,
+        (call) async => null,
+      );
+      addTearDown(() {
+        binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          multiWindowChannel,
+          null,
+        );
+        binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          windowEventChannel,
+          null,
+        );
+      });
+      Future<void> simulate(
+        int fromWindowId,
+        String method, [
+        dynamic arguments,
+      ]) async {
+        const codec = StandardMethodCodec();
+        await binding.defaultBinaryMessenger.handlePlatformMessage(
+          windowEventChannel.name,
+          codec.encodeMethodCall(
+            MethodCall(method, <String, dynamic>{
+              'fromWindowId': fromWindowId,
+              'arguments': arguments,
+            }),
+          ),
+          (ByteData? data) {},
+        );
+      }
+
+      var userClosedCount = 0;
+      final bridge = WindowsDesktopLyricsBridge(
+        onVisibilityChanged: ({required bool visible, required bool userClosed}) {
+          if (userClosed) userClosedCount++;
+        },
+      );
+      expect(await bridge.show(title: '标题', artist: '歌手'), isTrue);
+      await bridge.hide(); // 窗口 100 进入关闭流程，主窗 _window 已清空
+      expect(await bridge.show(title: '标题', artist: '歌手'), isTrue); // 新窗 101
+
+      // 记忆位置随 createWindow 初始参数下发（底边左角逻辑坐标）：
+      // 子窗据此做逻辑坐标恢复兜底，且不触碰任何 prefs/位置文件。
+      final initialArgs =
+          jsonDecode(createCalls.last.arguments as String)
+              as Map<String, dynamic>;
+      expect(initialArgs['restoreOrigin'], [500.0, 900.0]);
+
+      // 旧窗 100 关闭漏斗迟到上报：新窗已就位也要接受（快速关→开不丢最后一笔）。
+      await simulate(100, 'overlayPosition', <String, dynamic>{
+        'left': 300.0,
+        'bottom': 800.0,
+      });
+      expect(_positionStore.value, const Offset(300, 800));
+
+      // 旧窗 windowClosed：既不算用户手动关闭，也不能清掉新窗状态。
+      await simulate(100, 'windowClosed');
+      expect(userClosedCount, 0);
+      expect(bridge.isVisible, isTrue);
+
+      // 旧窗收尾后已移出 closing 记录：再次迟到上报被忽略。
+      await simulate(100, 'overlayPosition', <String, dynamic>{
+        'left': 1.0,
+        'bottom': 2.0,
+      });
+      expect(_positionStore.value, const Offset(300, 800));
+
+      // 新窗 101 正常上报：接受。
+      await simulate(101, 'overlayPosition', <String, dynamic>{
+        'left': 310.0,
+        'bottom': 810.0,
+      });
+      expect(_positionStore.value, const Offset(310, 810));
     });
   });
 
@@ -3522,6 +3768,8 @@ void main() {
         isNull,
         reason: '单击不得触发位置落盘',
       );
+      expect(_positionStore.value, isNull, reason: '单击不得触发位置落盘');
+      expect(_positionStore.writes, isEmpty);
     });
 
     testWidgets('贴顶展开菜单时拖动卡片：先还原临时位移，落盘为还原后的位置', (tester) async {
@@ -3554,11 +3802,7 @@ void main() {
 
       expect(writes.take(2), [const Offset(500, -68), const Offset(500, -284)]);
       // 落盘必须是还原后的贴顶坐标（底边 124），不是让位时的 340。
-      final prefs = await SharedPreferences.getInstance();
-      expect(
-        prefs.getDouble(WindowsDesktopLyricsBridge.windowBottomYPrefKey),
-        WindowsDesktopLyricsBridge.overlayHeight,
-      );
+      expect(_positionStore.value, const Offset(500, 124));
     });
 
     testWidgets('贴顶后展开快捷菜单：窗口临时下移让菜单带完整可见，收起后移回', (tester) async {
@@ -3727,15 +3971,7 @@ void main() {
 
       await persistOverlayWindowPosition();
 
-      final prefs = await SharedPreferences.getInstance();
-      expect(
-        prefs.getDouble(WindowsDesktopLyricsBridge.windowBottomLeftPrefKey),
-        500.0,
-      );
-      expect(
-        prefs.getDouble(WindowsDesktopLyricsBridge.windowBottomYPrefKey),
-        124.0,
-      );
+      expect(_positionStore.value, const Offset(500, 124));
     });
   });
 

@@ -25,8 +25,8 @@
 //   updateOverlaySettings (DesktopLyricsSettings.toMap())（子窗请求更新设置）/
 //   openLyricsSettings {}（子窗请求打开设置页）/
 //   overlayPosition (left, bottom)（子窗拖动结束/关闭前上报窗口底边左角；
-//   主窗单一写入 SharedPreferences——子窗直接写会被主窗下一次整文件写盘用
-//   旧快照覆盖，且主窗自己的 prefs 缓存读不到，重开总回到启动时的位置）。
+//   主窗写入独立位置小文件 OverlayPositionStore——不碰大 prefs 文件，也避免
+//   跨引擎 prefs 整文件快照互相覆盖与同步整文件写盘卡主窗）。
 //
 // API 名以包源码为准（desktop_multi_window 0.2.1）：
 // - DesktopMultiWindow.createWindow([arguments]) -> WindowController
@@ -46,6 +46,7 @@ import 'package:flutter/services.dart' show MethodCall;
 import 'package:screen_retriever/screen_retriever.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'desktop_lyrics_position_store.dart';
 import 'desktop_lyrics_service.dart';
 
 class WindowsDesktopLyricsBridge {
@@ -173,11 +174,11 @@ class WindowsDesktopLyricsBridge {
   /// 位置语义迁移标记（下面三枚一次性开关）：三者为 true 表示 prefs 里的
   /// [windowTopPrefKey] 已是**现行窗口语义**，无需再迁移。
   ///
-  /// 写入职责（唯一契约，见 [markOverlayPositionSemanticsCurrent]）：凡是把
-  /// 现行语义坐标写进 prefs 的路径，都必须在同一次落盘里置位这三枚键——
-  /// 主窗 [loadStoredOverlayOrigin] 完成存量迁移/钳制之后，以及主窗
-  /// [persistOverlayPosition] 落盘子窗上报的**活窗口坐标**时。漏置一次，
-  /// 下次启动就会把这个坐标当成迁移前旧值再减一遍；多置一次是幂等的。
+  /// 写入职责（唯一契约，见 [markOverlayPositionSemanticsCurrent]）：只由
+  /// 主窗 [loadStoredOverlayOrigin] 的旧 prefs 迁移/钳制路径置位；现行活
+  /// 位置改存 [OverlayPositionStore]（独立小文件，不写 prefs），不再需要
+  /// 每次拖动置位。漏置一次，下次启动就会把这个坐标当成迁移前旧值再减
+  /// 一遍；多置一次是幂等的。
   ///
   /// 位置语义迁移（一）：124 高度之前，窗口顶边 == 歌词带顶边；
   /// 现在窗口顶边之上多了 [lyricsTopInset] 的工具栏带，存量位置必须
@@ -211,8 +212,8 @@ class WindowsDesktopLyricsBridge {
   /// 一次性加 336 换算为底边（冻结高度即迁移当时的 [overlayWindowHeight]）。
   ///
   /// 迁移（四）一次性开关：为 true 表示 prefs 已有 [windowBottomYPrefKey]
-  /// 底边坐标（由本函数迁移写入或主窗 [persistOverlayPosition] 落盘的
-  /// 活坐标），旧 top 键不再读取。
+  /// 底边坐标（由本函数迁移写入；现行活位置改存 [OverlayPositionStore]，
+  /// 只在旧版升级首次加载时从这里迁移一次），旧 top 键不再读取。
   static const String windowBottomMigratedPrefKey =
       'desktop_lyrics.window.bottom_migrated';
 
@@ -226,6 +227,15 @@ class WindowsDesktopLyricsBridge {
   WindowController? _window;
   bool _handlerRegistered = false;
   bool _visible = false;
+
+  /// 主窗发起 close 后、子窗关闭漏斗尚未回报完的窗口 id。
+  ///
+  /// 主窗 `hide()` 会先把 `_window` 置空/换新再 `window.close()`（原生只是
+  /// PostMessage，不等子窗销毁）；快速"关→开"时新窗的 windowId 可能已经
+  /// 就位，旧窗关闭前补存的最后一笔 overlayPosition 仍要落盘（快速关→开
+  /// 不丢最后一次位置）。旧窗补报的 windowClosed 用到时只清理本集合，
+  /// 按既有 windowId 守卫逻辑忽略，不会误翻可见性开关。
+  final Set<int> _closingWindowIds = <int>{};
 
   /// 本会话的显示器可见区（逻辑坐标，screen_retriever 语义），由
   /// [_initialFrame] 每次 show 时刷新，随 createWindow 参数下发给子窗。
@@ -313,11 +323,11 @@ class WindowsDesktopLyricsBridge {
       _overlayReady = false;
       // 懒注册主窗侧消息处理（先于子窗可能的 windowClosed 上报）。
       _ensureMethodHandler();
-      // 初始 frame 必须先于 createWindow 算好：_initialFrame 会读取存量位置、
-      // 做一次性语义迁移并回写 prefs，而子窗启动时直接读 prefs 恢复位置。
-      // 反过来（先建窗后迁移）子窗有机会读到迁移前的旧语义坐标，并把那个
-      // 坐标当"活坐标"再落盘，旧语义就被永久焊死。
-      final initialFrame = await _initialFrame();
+      // 初始 frame 必须先于 createWindow 算好：_initialFrame 会读取记忆位置、
+      // 做旧 prefs 的一次性语义迁移与小文件迁移；子窗启动不再读任何位置
+      // 存储，位置经 createWindow 参数（restoreOrigin）与 setFrame 下发。
+      final initial = await _initialFrame();
+      final initialFrame = initial.frame;
       final window = await DesktopMultiWindow.createWindow(
         jsonEncode(<String, dynamic>{
           'settings': _settings.toMap(),
@@ -333,14 +343,19 @@ class WindowsDesktopLyricsBridge {
           // 显示器可见区（逻辑坐标）：子窗据此做拖动落点钳制与菜单展开
           // 让位。子引擎只有 window_manager 插件，拿不到 screen_retriever。
           'visibleAreas': encodeVisibleAreas(_visibleAreas),
+          // 记忆位置（底边左角逻辑坐标）：主窗已按可见区钳制；子窗启动时
+          // 经 window_manager.setPosition 再按窗口 DPR 逻辑坐标摆一次，
+          // 兜底 screen_retriever 拿不到可见区（主窗 setFrame 只能按 1.0
+          // 缩放换算物理像素）及混合缩放多屏的落点精度。
+          'restoreOrigin': <double>[initial.origin.dx, initial.origin.dy],
         }),
       );
       try {
-        // 子引擎就绪需数百毫秒，且悬浮窗入口在完成无标题栏样式/尺寸/位置
-        // 恢复后会自行 show()（见 lyrics_overlay_window.dart 入口末尾）。
+        // 子引擎就绪需数百毫秒，且悬浮窗入口在完成无标题栏样式/尺寸后会
+        // 自行 show()（见 lyrics_overlay_window.dart 入口末尾）。
         // 主窗侧不得提前 show()，否则会闪现白底带标题栏的默认 720x120 窗口；
-        // 此处预置初始位置：记忆位置（已主窗侧迁移+钳制）或底部居中默认值，
-        // 后续由悬浮窗自行 setPosition 覆盖为记忆位置（逻辑坐标）。
+        // 此处预置初始位置：记忆位置（已主窗侧迁移+钳制）或底部居中默认值
+        // （物理像素；子窗启动会再按 restoreOrigin 逻辑坐标校准一次）。
         await window.setFrame(initialFrame);
       } on Exception catch (e) {
         debugPrint('[桌面歌词主窗] setFrame 失败: $e，关闭已创建窗口');
@@ -371,6 +386,7 @@ class WindowsDesktopLyricsBridge {
     // 子窗随之销毁：就绪状态失效，重开需等待新引擎的 overlayReady 握手。
     _overlayReady = false;
     if (window == null) return;
+    _closingWindowIds.add(window.windowId);
     try {
       // 主窗发起的关闭直接走原生 close（WM_CLOSE -> 销毁子窗与子引擎），
       // 不向子窗发 close 消息，避免与销毁竞态产生多余的 windowClosed 上报。
@@ -521,14 +537,24 @@ class WindowsDesktopLyricsBridge {
       MethodCall call,
       int fromWindowId,
     ) async {
-      // 子窗上报窗口底边左角（拖动结束/关窗前补存）：由主窗唯一写入 prefs
-      // （主窗缓存同步更新，重开悬浮窗 _initialFrame 立即读到最新位置，也
-      // 不会被跨引擎 prefs 整文件快照覆盖，详见 persistOverlayPosition）。
-      // 放在 windowId 守卫之前：主窗 hide 时会先把 _window 清空再 close，
-      // 子窗被 preventClose 拦截后补存的最后一笔位置（_window 已为 null）
-      // 仍要落盘；有活动窗时仍按 windowId 校验，防止旧窗迟到覆盖新位置。
+      // 正在关闭的旧窗（hide 时主窗已清空/替换 _window）的收尾：只清理
+      // closing 记录；绝不能落到下面的 _visible 判断误触发用户关闭回调。
+      if (call.method == 'windowClosed' &&
+          _closingWindowIds.remove(fromWindowId)) {
+        return null;
+      }
+      // 子窗上报窗口底边左角（拖动结束/关窗前补存）：由主窗写入独立位置
+      // 小文件（OverlayPositionStore，主窗缓存即真值，重开 _initialFrame
+      // 立即读到；不碰大 prefs 文件，也不受跨引擎 prefs 整文件快照覆盖，
+      // 详见 persistOverlayPosition）。
+      // 放在 windowId 守卫之前：主窗 hide 时会把 _window 清空/换新再 close，
+      // 子窗被 preventClose 拦截后补存的最后一笔位置（_window 已为 null，
+      // 或快速关→开时新窗已就位）仍要落盘；有活动窗时只额外接受
+      // _closingWindowIds 里的旧窗，防止其它旧窗迟到覆盖新位置。
       if (call.method == 'overlayPosition') {
-        if (_window != null && fromWindowId != _window!.windowId) {
+        if (_window != null &&
+            fromWindowId != _window!.windowId &&
+            !_closingWindowIds.contains(fromWindowId)) {
           return null;
         }
         final args = call.arguments;
@@ -610,39 +636,34 @@ class WindowsDesktopLyricsBridge {
     });
   }
 
-  /// 把子窗上报的窗口落点（**底边左角**逻辑坐标）落盘到 prefs 并置位
-  /// 语义键。主窗对位置 prefs 的唯一写入点。
+  /// 把子窗上报的窗口落点（**底边左角**逻辑坐标）写入独立位置小文件
+  /// （[OverlayPositionStore]）。主窗对活位置存储的唯一写入点。
   ///
-  /// 为什么必须由主窗写（而不是子窗自己 `setDouble`）：Windows 上主窗与
-  /// 歌词悬浮窗是两个独立 Flutter 引擎，`shared_preferences_windows` 在
-  /// 每个引擎各自缓存一份整文件快照，每次写盘都把**自己那份缓存整份写回
-  /// 文件**。子窗直接落盘后，主窗随后任意一次写盘（开关桌面歌词、保存设置
-  /// 等）都会用旧快照覆盖回旧位置；而且主窗自己的 prefs 缓存永远看不到
-  /// 子窗写的值——重开悬浮窗（[_initialFrame]）总是回到应用启动时的落点。
-  /// 交给主窗写之后主窗缓存同步更新，重开即恢复最后位置。
+  /// 为什么由主窗写、且不写 SharedPreferences：
+  /// 1. 跨引擎快照：Windows 上主窗与歌词悬浮窗是独立 Flutter 引擎，
+  ///    `shared_preferences_windows` 每个引擎各缓存一份整文件快照且每次
+  ///    写盘整份回写；子窗写 prefs 会被主窗随后任意一次写盘覆盖回旧值，
+  ///    主窗自己的缓存也读不到（历史"关闭后记不住位置"根因）。
+  /// 2. 大文件同步写：prefs 文件可达 MB 级（实测 1.8MB 约 40ms/次），
+  ///    写 left/bottom 两个键要两次整文件同步写（~80ms）会卡主窗 isolate。
+  ///    小文件只有两个数字，异步写开销可忽略。
   @visibleForTesting
   static Future<void> persistOverlayPosition({
     required double left,
     required double bottom,
   }) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setDouble(windowBottomLeftPrefKey, left);
-    await prefs.setDouble(windowBottomYPrefKey, bottom);
-    await markOverlayPositionSemanticsCurrent(prefs);
+    await OverlayPositionStore.instance.write(Offset(left, bottom));
   }
 
   /// 置位四枚一次性位置语义迁移键。
   ///
   /// 调用语义：**此刻 prefs 里的位置坐标已是现行窗口语义**（迁移（四）后
   /// 为 [windowBottomYPrefKey] 底边；此前为 [windowTopPrefKey] 顶边）。
-  /// 只允许两类调用点：
-  /// 1. 主窗 [loadStoredOverlayOrigin] 完成存量迁移/钳制之后（无存量坐标的
-  ///    全新安装也要置位：此刻起 prefs 里不会再有旧语义坐标，之后主窗
-  ///    [persistOverlayPosition] 落盘的活坐标必为现行语义）；
-  /// 2. 主窗 [persistOverlayPosition] 落盘子窗上报的活窗口坐标时——活
-  ///    坐标按定义就是现行语义。
+  /// 只允许主窗 [loadStoredOverlayOrigin] 的旧 prefs 迁移/钳制路径调用
+  /// （无存量坐标的全新安装也要置位）；活位置现改存 [OverlayPositionStore]，
+  /// 不再每次拖动都写 prefs，因此无需在此路径置位。
   ///
-  /// 这个契约是位置相关 bug 的唯一根源：漏置一次，下次启动就把现行坐标当
+  /// 这个契约是旧 prefs 迁移的正确性根源：漏置一次，下次启动就把现行坐标当
   /// 迁移前旧值再减一遍（[lyricsTopInset] + [overlayMenuPanelHeight]，
   /// 历史上表现为整体上跳 248px）；多置是幂等的。
   static Future<void> markOverlayPositionSemanticsCurrent(
@@ -664,18 +685,27 @@ class WindowsDesktopLyricsBridge {
     }
   }
 
-  /// 读取存量悬浮窗位置 → 一次性语义迁移 → 钳制可见区 → 回写 prefs
-  /// （坐标 + 四枚语义键）。返回最终**逻辑底边左角**（窗口底边语义）；
+  /// 读取记忆的悬浮窗位置 → 按可见区钳制 → 返回最终**逻辑底边左角**；
   /// 无存量位置（全新安装）返回 null，由调用方落主屏默认落点。
   ///
-  /// 记忆位置的主窗侧钳制不可省：悬浮窗侧（子引擎）只有 window_manager
-  /// 可用（无 screen_retriever 插件注册），无法自行判断显示器配置变化，
-  /// 不钳制的话拔掉副显示器后悬浮窗会恢复到屏幕外成为不可见的"僵尸窗"
-  /// （锁定态全穿透，用户没有任何入口找回）。
+  /// 存储优先级：
+  /// 1. 独立位置小文件 [OverlayPositionStore]（现行唯一活存储，主窗写）；
+  /// 2. 旧版 SharedPreferences（`desktop_lyrics.window.*`）：仅在无小文件
+  ///    时走既有一次性语义迁移/钳制，成功后写入小文件完成迁移，之后不再
+  ///    触碰 prefs。
   ///
-  /// **必须先于 createWindow 调用**（见 [_showInner]）：子窗启动时直接读
-  /// prefs 恢复位置，迁移晚于建窗会让子窗读到迁移前的旧语义坐标，之后它
-  /// 落盘的"活坐标"就把旧语义永久焊死。
+  /// 拿不到显示器信息（`visibleAreas` 为空，screen_retriever 瞬时失败等）
+  /// 时**不得用 fallback 覆盖/回写**已存位置：一次失败就会把用户位置清成
+  /// 默认底部居中。此时只返回已存（或按旧键迁移计算出的）坐标、完全不
+  /// 落盘，等下次能拿到可见区再正式钳制/迁移。
+  ///
+  /// 记忆位置的主窗侧钳制不可省：悬浮窗侧（子引擎）没有 screen_retriever，
+  /// 无法自行判断显示器配置变化，不钳制的话拔掉副显示器后悬浮窗会恢复到
+  /// 屏幕外成为不可见的"僵尸窗"（锁定态全穿透，用户没有任何入口找回）。
+  ///
+  /// **必须先于 createWindow 调用**（见 [_showInner]）：[_initialFrame] 用它
+  /// 算出物理 frame 后经 `window.setFrame` 摆放窗口；子窗启动不再读取任何
+  /// 位置存储。
   ///
   /// [windowHeight] 为窗口完整逻辑高度（现行恒为 [overlayFixedWindowHeight]）：
   /// 钳制按窗口完整矩形判定，由调用方传入本会话实际建窗的高度——窗口
@@ -694,14 +724,32 @@ class WindowsDesktopLyricsBridge {
     double? cardBandHeight,
   }) async {
     try {
+      // 1) 首选独立位置小文件（现行唯一活存储）。
+      final storedFile = await OverlayPositionStore.instance.read();
+      if (storedFile != null) {
+        if (visibleAreas.isEmpty) return storedFile;
+        final clamped = clampOverlayOriginToVisibleAreas(
+          storedFile,
+          visibleAreas,
+          fallback: fallback,
+          windowHeight: windowHeight,
+          cardBandHeight: cardBandHeight,
+        );
+        if (clamped != storedFile) {
+          await OverlayPositionStore.instance.write(clamped);
+        }
+        return clamped;
+      }
+
+      // 2) 旧版 SharedPreferences 位置：一次性迁移/钳制后写入小文件。
       final prefs = await SharedPreferences.getInstance();
       final bottomLeft = prefs.getDouble(windowBottomLeftPrefKey);
       final bottomY = prefs.getDouble(windowBottomYPrefKey);
       if (bottomLeft != null && bottomY != null) {
-        // 底边语义（迁移（四）后由本函数或主窗 persistOverlayPosition 写入）：
-        // 直接钳制回写。
+        final stored = Offset(bottomLeft, bottomY);
+        if (visibleAreas.isEmpty) return stored;
         final clamped = clampOverlayOriginToVisibleAreas(
-          Offset(bottomLeft, bottomY),
+          stored,
           visibleAreas,
           fallback: fallback,
           windowHeight: windowHeight,
@@ -712,14 +760,14 @@ class WindowsDesktopLyricsBridge {
           await prefs.setDouble(windowBottomYPrefKey, clamped.dy);
         }
         await markOverlayPositionSemanticsCurrent(prefs);
+        await OverlayPositionStore.instance.write(clamped);
         return clamped;
       }
       final storedLeft = prefs.getDouble(windowLeftPrefKey);
       final storedTop = prefs.getDouble(windowTopPrefKey);
       if (storedLeft == null || storedTop == null) {
-        // 全新安装：没有存量坐标要迁移，但语义键必须置位——本次会话随后由
-        // 主窗落盘子窗上报的活坐标必是现行语义，不置位就会在第二次启动被
-        // 误迁移。
+        // 全新安装：没有存量坐标要迁移，但语义键必须置位（旧 prefs 路径
+        // 若日后被回退使用也不能把坐标当迁移前旧值再迁移一遍）。
         await markOverlayPositionSemanticsCurrent(prefs);
         return null;
       }
@@ -751,6 +799,11 @@ class WindowsDesktopLyricsBridge {
       // 后旧 top 键即冻结，若因"钳制前后一致"跳过写入，下次启动会读不到
       // 底边键、把旧 top 键再迁移一遍，位置每次启动 +336 漂移。
       final bottom = top + overlayWindowHeight;
+      if (visibleAreas.isEmpty) {
+        // 拿不到显示器：先按迁移结果定位本次，但不写盘、不置位（保留迁移
+        // 未完成状态，下次拿到可见区后再正式钳制/迁移）。
+        return Offset(storedLeft, bottom);
+      }
       final clamped = clampOverlayOriginToVisibleAreas(
         Offset(storedLeft, bottom),
         visibleAreas,
@@ -761,6 +814,7 @@ class WindowsDesktopLyricsBridge {
       await prefs.setDouble(windowBottomLeftPrefKey, clamped.dx);
       await prefs.setDouble(windowBottomYPrefKey, clamped.dy);
       await markOverlayPositionSemanticsCurrent(prefs);
+      await OverlayPositionStore.instance.write(clamped);
       return clamped;
     } on Exception catch (e) {
       debugPrint('[桌面歌词主窗] 读取/钳制记忆位置失败，用默认位置: $e');
@@ -768,13 +822,14 @@ class WindowsDesktopLyricsBridge {
     }
   }
 
-  /// 悬浮窗初始 frame（物理像素，供 desktop_multi_window 的 setFrame）。
+  /// 悬浮窗初始 frame（物理像素，供 desktop_multi_window 的 setFrame）与
+  /// 记忆落点（底边左角逻辑坐标，随 createWindow 下发给子窗做逻辑恢复）。
   ///
-  /// 优先恢复记忆的拖动位置；无记忆时落主显示器底部居中。存量位置的读取/
-  /// 语义迁移/钳制/回写全部由 [loadStoredOverlayOrigin] 承担，且必须先于
+  /// 优先恢复记忆的拖动位置；无记忆时落主显示器底部居中。记忆位置的读取/
+  /// 旧 prefs 迁移/钳制全部由 [loadStoredOverlayOrigin] 承担，且必须先于
   /// createWindow 完成。记忆/默认位置统一为**底边左角**语义（对窗口高度
   /// 未来演进免疫的锚点），在此经 [overlayFrameForBottomOrigin] 换算顶边。
-  Future<Rect> _initialFrame() async {
+  Future<({Rect frame, Offset origin})> _initialFrame() async {
     var origin = overlayDegradedFallbackOrigin;
     var scaleFactor = 1.0;
     var visibleAreas = const <Rect>[];
@@ -828,7 +883,10 @@ class WindowsDesktopLyricsBridge {
           scaleForLogicalOrigin(displayScales, origin) ?? scaleFactor;
     }
     // 底边左角 → 顶边左角 + 物理像素换算（纯函数，供单测）。
-    return overlayFrameForBottomOrigin(origin, scaleFactor: scaleFactor);
+    return (
+      frame: overlayFrameForBottomOrigin(origin, scaleFactor: scaleFactor),
+      origin: origin,
+    );
   }
 
   /// 取逻辑原点所在显示器的缩放比（纯函数，供单测）。
