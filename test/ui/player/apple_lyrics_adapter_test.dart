@@ -152,7 +152,12 @@ void main() {
     expect(
       LyricPreferences.instance.fontSize,
       closeTo(
-        LyricPreferences.defaultFontSizeForCurrentPlatform * 1.5,
+        // 字号倍率仍受平台上下限夹取：Pad 默认 40px × 1.5 = 60 会被上限 50 夹住
+        // （Linux CI 上设备被识别为 Pad，Windows 本地默认 50×1.5 不触顶）。
+        (LyricPreferences.defaultFontSizeForCurrentPlatform * 1.5).clamp(
+          LyricPreferences.minFontSizeForCurrentPlatform,
+          LyricPreferences.maxFontSizeForCurrentPlatform,
+        ),
         0.001,
       ),
     );
