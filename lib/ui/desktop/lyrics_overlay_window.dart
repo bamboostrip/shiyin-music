@@ -19,9 +19,11 @@
 //   直改，由主窗落盘并经 updateSettings 回推后统一重建 + 重设穿透）
 // - toggleLike     (songHash: String)（工具栏红心被点；主窗校验后切换收藏，
 //   收藏态经 updateLikeState 回流，子窗不本地直改）
-// - overlayPosition {left, bottom}（拖动结束/关窗前上报窗口底边左角；由主窗
-//   单一写入 SharedPreferences。子窗不直接写 prefs：Windows 上两引擎各缓存
-//   一份整文件快照，子窗写盘会被主窗下一次写盘整份覆盖且主窗缓存读不到）
+// - overlayPosition {left, bottom}（拖动结束/关窗前上报窗口底边左角；主窗
+//   写入独立位置小文件 OverlayPositionStore。子窗不读不写 prefs：Windows
+//   上两引擎各缓存一份整文件快照，跨引擎写盘互相覆盖；且大 prefs 每次整
+//   文件同步写盘会卡主窗 isolate。位置恢复由主窗 createWindow 后 setFrame
+//   完成，子窗启动不再自行恢复位置）
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' show PointerDeviceKind;
@@ -31,7 +33,6 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show MethodCall;
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../services/desktop_lyrics_service.dart';
@@ -74,9 +75,12 @@ Offset _overlayMenuNudge = Offset.zero;
 /// 一份**整文件快照**，每次 `set*` 都把自己那份旧快照整份写回文件。子窗
 /// 落盘后主窗随后任意一次写盘（开关桌面歌词、保存设置等）就会把位置覆盖
 /// 回旧值，且主窗自己的缓存永远读不到新位置——重开悬浮窗总是回到启动时
-/// 的落点。因此位置统一经 `overlayPosition` 消息交给主窗单一写入（落盘
-/// 同时置位四枚位置语义键，见
+/// 的落点。因此位置统一经 `overlayPosition` 消息交给主窗写入独立小文件
+/// （`OverlayPositionStore`，不碰大 prefs 文件，见
 /// [WindowsDesktopLyricsBridge.persistOverlayPosition]）。
+///
+/// 等待主窗回包设 500ms 超时：关窗漏斗会 `await` 本函数，主窗极忙时不能
+/// 让关闭悬浮窗卡住（拖动结束已上报过位置，丢的只是关窗这一笔补存）。
 Future<void> persistOverlayWindowPosition() async {
   try {
     // 单次 getBounds 取全量几何：getPosition/getSize 底层各自再发一次
@@ -91,9 +95,9 @@ Future<void> persistOverlayWindowPosition() async {
         'left': bounds.left - nudge.dx,
         'bottom': bounds.bottom - nudge.dy,
       },
-    );
+    ).timeout(const Duration(milliseconds: 500));
   } on Exception {
-    // 位置持久化失败不影响展示（主窗退出中/测试无通道等）。
+    // 位置持久化失败不影响展示（主窗退出中/超时/测试无通道等）。
   }
 }
 
@@ -148,6 +152,10 @@ Future<void> runLyricsOverlayWindow(List<String> args) async {
   // 显示器可见区（主窗下发，逻辑坐标）：自定义拖动与菜单展开让位用。
   // 为空（主窗拿不到显示器信息）时退回原生 DragToMoveArea 拖动。
   var visibleAreas = const <Rect>[];
+  // 记忆位置（底边左角逻辑坐标，主窗下发）：只做逻辑恢复兜底，子窗不读
+  // 不写任何位置存储（prefs 大文件跨引擎快照互相覆盖，见
+  // OverlayPositionStore 注释）。
+  Offset? restoreOrigin;
   if (args.length > 2 && args[2].isNotEmpty) {
     try {
       // 包 0.2.1 的 WindowController 无 arguments getter，
@@ -168,6 +176,16 @@ Future<void> runLyricsOverlayWindow(List<String> args) async {
       visibleAreas = WindowsDesktopLyricsBridge.decodeVisibleAreas(
         initialArgs['visibleAreas'],
       );
+      final restore = initialArgs['restoreOrigin'];
+      if (restore is List &&
+          restore.length >= 2 &&
+          restore[0] is num &&
+          restore[1] is num) {
+        restoreOrigin = Offset(
+          (restore[0] as num).toDouble(),
+          (restore[1] as num).toDouble(),
+        );
+      }
     } catch (e) {
       debugPrint('[桌面歌词悬浮窗] 解析初始参数失败，使用默认值: $e');
     }
@@ -249,39 +267,23 @@ Future<void> runLyricsOverlayWindow(List<String> args) async {
   // （表现为锁定状态下重开/重启后歌词窗口空白），故此处只登记待应用。
   schedulePassthroughAfterShown(settings);
 
-  // 恢复上次拖动位置（失败不影响展示）。记忆位置已由主窗侧在 createWindow
-  // **之前**完成一次性语义迁移并钳制到可见显示器区域后回写（子引擎无
-  // screen_retriever 插件，无法自行判断显示器配置变化），这里直接信任
-  // prefs 的值。
-  //
-  // 这里不需要任何"抑制本次 programmatic move 落盘"的开关：window_manager
-  // 的 moved 事件只在 WM_EXITSIZEMOVE 且此前出现过 WM_MOVING 时发出
-  // （packages/window_manager/windows/window_manager_plugin.cpp），而
-  // SetWindowPos（setPosition 的底层）两个消息都不产生；加上监听在 runApp
-  // 之后才注册，这次恢复用的 setPosition 根本走不到 onWindowMoved。历史
-  // 实现加的 _suppressNextMovePersist 因此从不被恢复消费，只是把用户第一次
-  // 拖动的 moved（每次拖动仅此一条）白白吞掉——已移除。
-  try {
-    final prefs = await SharedPreferences.getInstance();
-    final left = prefs.getDouble(
-      WindowsDesktopLyricsBridge.windowBottomLeftPrefKey,
-    );
-    final bottom = prefs.getDouble(
-      WindowsDesktopLyricsBridge.windowBottomYPrefKey,
-    );
-    if (left != null && bottom != null) {
-      // 记忆的是窗口底边：按恒定窗口高度反推顶边。主窗侧已在
-      // createWindow 之前完成一次性语义迁移与可见区钳制，这里直接信任
-      // prefs 的值。
+  // 记忆位置（底边左角逻辑坐标）由主窗随 createWindow 参数下发（主窗已按
+  // 可见区钳制）：子窗不读不写任何位置存储/prefs（跨引擎整文件快照会互相
+  // 覆盖）。主窗已用 setFrame 按物理像素预置位置，这里再按 window_manager
+  // 逻辑坐标 setPosition 兜底 screen_retriever 拿不到可见区时的 DPI 换算
+  // 与混合缩放多屏的落点精度。
+  final savedOrigin = restoreOrigin;
+  if (savedOrigin != null) {
+    try {
       await windowManager.setPosition(
         Offset(
-          left,
-          bottom - WindowsDesktopLyricsBridge.overlayFixedWindowHeight,
+          savedOrigin.dx,
+          savedOrigin.dy - WindowsDesktopLyricsBridge.overlayFixedWindowHeight,
         ),
       );
+    } catch (e) {
+      debugPrint('[桌面歌词悬浮窗] 恢复窗口位置失败: $e');
     }
-  } catch (e) {
-    debugPrint('[桌面歌词悬浮窗] 恢复窗口位置失败: $e');
   }
 
   final model = _OverlayModel(
