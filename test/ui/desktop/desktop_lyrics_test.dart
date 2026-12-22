@@ -21,6 +21,43 @@ class _QuickSettingsHarness {
   final void Function(Offset pos) moveCursor;
 }
 
+/// 模拟主窗对子窗 `overlayPosition` 上报的落盘处理：把子窗上报的底边左角
+/// 交给 [WindowsDesktopLyricsBridge.persistOverlayPosition]（生产路径：子窗
+/// 只发消息，主窗单一写 SharedPreferences）。测试里两引擎同处一个 isolate，
+/// 用这个桩把「子窗上报 → 主窗落盘」完整链路接起来，沿用断言 prefs 的写法。
+void _installOverlayPositionSink(
+  TestDefaultBinaryMessengerBinding binding, {
+  List<Map<String, dynamic>>? reports,
+  bool persist = true,
+}) {
+  const windowEventChannel = MethodChannel(
+    'mixin.one/flutter_multi_window_channel',
+  );
+  binding.defaultBinaryMessenger.setMockMethodCallHandler(
+    windowEventChannel,
+    (call) async {
+      if (call.method == 'overlayPosition') {
+        final args = ((call.arguments as Map)['arguments'] as Map)
+            .cast<String, dynamic>();
+        reports?.add(args);
+        if (persist) {
+          await WindowsDesktopLyricsBridge.persistOverlayPosition(
+            left: (args['left'] as num).toDouble(),
+            bottom: (args['bottom'] as num).toDouble(),
+          );
+        }
+      }
+      return null;
+    },
+  );
+  addTearDown(
+    () => binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      windowEventChannel,
+      null,
+    ),
+  );
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -2584,8 +2621,8 @@ void main() {
     });
   });
 
-  group('persistOverlayWindowPosition（活坐标落盘必带语义键）', () {
-    test('落盘活窗口坐标为底边语义，同时置位四枚语义键', () async {
+  group('桌面歌词位置持久化（子窗上报 → 主窗单一落盘）', () {
+    test('子窗只上报 overlayPosition（底边语义），不直接写 prefs', () async {
       SharedPreferences.setMockInitialValues(<String, Object>{});
       const channel = MethodChannel('window_manager');
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -2604,11 +2641,38 @@ void main() {
         () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(channel, null),
       );
+      final reports = <Map<String, dynamic>>[];
+      _installOverlayPositionSink(
+        TestDefaultBinaryMessengerBinding.instance,
+        reports: reports,
+        persist: false,
+      );
 
       await persistOverlayWindowPosition();
 
-      final prefs = await SharedPreferences.getInstance();
       // 底边语义：bottom = 顶边 456 + 活窗口高度 408 = 864。
+      expect(reports, [
+        {'left': 123.0, 'bottom': 864.0},
+      ]);
+      // 子窗不得自己写 prefs：Windows 上主窗/子窗各缓存一份整文件快照，
+      // 子窗写盘会被主窗下一次写盘用旧快照覆盖，且主窗缓存永远读不到。
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getDouble(WindowsDesktopLyricsBridge.windowBottomLeftPrefKey),
+        isNull,
+        reason: '子窗不得直接写 SharedPreferences',
+      );
+    });
+
+    test('主窗落盘子窗上报的活坐标为底边语义，同时置位四枚语义键', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+
+      await WindowsDesktopLyricsBridge.persistOverlayPosition(
+        left: 123.0,
+        bottom: 864.0,
+      );
+
+      final prefs = await SharedPreferences.getInstance();
       expect(
         prefs.getDouble(WindowsDesktopLyricsBridge.windowBottomLeftPrefKey),
         123.0,
@@ -2639,10 +2703,12 @@ void main() {
       );
     });
 
-    test('全链路回归：全新安装首次落盘后，第二次启动不再上跳 248px', () async {
-      // 复现历史 bug 的最小链路：全新安装 → 子窗落盘活坐标（用户拖动，或
-      // 关闭悬浮窗时的补存）→ 第二次启动。旧实现在第三步会把现行语义坐标
-      // 再迁移一遍，歌词整体上跳 36+212=248px。
+    test('全链路回归：首次落盘后第二次启动不再上跳 248px，且同会话重开能读到最新位置', () async {
+      // 复现两条历史 bug 的最小链路：
+      // (a) 全新安装 → 上报活坐标 → 第二次启动，旧实现会把现行语义坐标再
+      //     迁移一遍，歌词整体上跳 36+212=248px；
+      // (b) 同会话内拖动 → 关闭 → 再打开：子窗直接写 prefs 时主窗缓存
+      //     读不到新位置（总是回到启动时的落点）；改走主窗落盘后恢复正确。
       SharedPreferences.setMockInitialValues(<String, Object>{});
       const primary = Rect.fromLTWH(0, 0, 1920, 1080);
       const defaultOrigin = Offset(570, 624);
@@ -2663,6 +2729,11 @@ void main() {
         () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(channel, null),
       );
+      final reports = <Map<String, dynamic>>[];
+      _installOverlayPositionSink(
+        TestDefaultBinaryMessengerBinding.instance,
+        reports: reports,
+      );
 
       // 1) 首次启动：无存量坐标，用默认落点，只置位语义键。
       final firstStart =
@@ -2672,11 +2743,18 @@ void main() {
             windowHeight: WindowsDesktopLyricsBridge.overlayFixedWindowHeight,
           );
       expect(firstStart, isNull);
+      // 主窗启动即持有 prefs 缓存快照（此时还没有位置键）。
+      final mainPrefs = await SharedPreferences.getInstance();
+      expect(
+        mainPrefs.getDouble(WindowsDesktopLyricsBridge.windowBottomYPrefKey),
+        isNull,
+      );
 
-      // 2) 子窗落盘用户的活坐标 (400, 700)：底边 = 700 + 408 = 1108。
+      // 2) 子窗上报活坐标 (400, 700)：底边 = 700 + 408 = 1108；主窗收到后落盘。
       await persistOverlayWindowPosition();
+      expect(reports.single, {'left': 400.0, 'bottom': 1108.0});
 
-      // 3) 第二次启动：底边坐标原样恢复，不再迁移。
+      // 3) 同会话内重开（再走一次主窗恢复读取）：读到最新底边坐标。
       final secondStart =
           await WindowsDesktopLyricsBridge.loadStoredOverlayOrigin(
             visibleAreas: const [primary],
@@ -2684,6 +2762,75 @@ void main() {
             windowHeight: WindowsDesktopLyricsBridge.overlayFixedWindowHeight,
           );
       expect(secondStart, const Offset(400, 1108));
+    });
+  });
+
+  group('主窗 overlayPosition 消息处理（跨引擎 prefs 修复）', () {
+    const multiWindowChannel = MethodChannel('mixin.one/flutter_multi_window');
+    const windowEventChannel = MethodChannel(
+      'mixin.one/flutter_multi_window_channel',
+    );
+    const fakeWindowId = 9;
+
+    test('收到子窗 overlayPosition：主窗写 prefs 并置位语义键，重开恢复到新位置', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final binding = TestDefaultBinaryMessengerBinding.instance;
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        multiWindowChannel,
+        (call) async => call.method == 'createWindow' ? fakeWindowId : null,
+      );
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        windowEventChannel,
+        (call) async => null,
+      );
+      addTearDown(() {
+        binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          multiWindowChannel,
+          null,
+        );
+        binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          windowEventChannel,
+          null,
+        );
+      });
+
+      final bridge = WindowsDesktopLyricsBridge();
+      expect(await bridge.show(title: '标题', artist: '歌手'), isTrue);
+
+      const codec = StandardMethodCodec();
+      await binding.defaultBinaryMessenger.handlePlatformMessage(
+        windowEventChannel.name,
+        codec.encodeMethodCall(
+          const MethodCall('overlayPosition', <String, dynamic>{
+            'fromWindowId': fakeWindowId,
+            'arguments': {'left': 420.0, 'bottom': 880.0},
+          }),
+        ),
+        (ByteData? data) {},
+      );
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getDouble(WindowsDesktopLyricsBridge.windowBottomLeftPrefKey),
+        420.0,
+      );
+      expect(
+        prefs.getDouble(WindowsDesktopLyricsBridge.windowBottomYPrefKey),
+        880.0,
+      );
+      expect(
+        prefs.getBool(WindowsDesktopLyricsBridge.windowBottomMigratedPrefKey),
+        isTrue,
+      );
+
+      // 同会话重开：主窗 loadStoredOverlayOrigin 读到自己缓存里的新位置。
+      final restored = await WindowsDesktopLyricsBridge.loadStoredOverlayOrigin(
+        visibleAreas: const [Rect.fromLTWH(0, 0, 1920, 1080)],
+        fallback: const Offset(570, 968),
+        windowHeight: WindowsDesktopLyricsBridge.overlayFixedWindowHeight,
+        cardBandHeight: WindowsDesktopLyricsBridge.overlayHeight,
+      );
+      expect(restored, const Offset(420, 880));
     });
   });
 
@@ -3214,6 +3361,7 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(() => debugSetOverlayMenuNudge(Offset.zero));
+      _installOverlayPositionSink(TestDefaultBinaryMessengerBinding.instance);
 
       var position = startTopLeft;
       // 落盘走真实的 persistOverlayWindowPosition（window_manager.getBounds），
@@ -3463,6 +3611,7 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(() => debugSetOverlayMenuNudge(Offset.zero));
+      _installOverlayPositionSink(TestDefaultBinaryMessengerBinding.instance);
 
       final writes = <Offset>[];
       var position = const Offset(500, -284); // 贴顶：底边 124
@@ -3555,6 +3704,7 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{});
       debugSetOverlayMenuNudge(const Offset(0, 216));
       addTearDown(() => debugSetOverlayMenuNudge(Offset.zero));
+      _installOverlayPositionSink(TestDefaultBinaryMessengerBinding.instance);
 
       const channel = MethodChannel('window_manager');
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

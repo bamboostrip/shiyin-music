@@ -19,6 +19,9 @@
 //   直改，由主窗落盘并经 updateSettings 回推后统一重建 + 重设穿透）
 // - toggleLike     (songHash: String)（工具栏红心被点；主窗校验后切换收藏，
 //   收藏态经 updateLikeState 回流，子窗不本地直改）
+// - overlayPosition {left, bottom}（拖动结束/关窗前上报窗口底边左角；由主窗
+//   单一写入 SharedPreferences。子窗不直接写 prefs：Windows 上两引擎各缓存
+//   一份整文件快照，子窗写盘会被主窗下一次写盘整份覆盖且主窗缓存读不到）
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' show PointerDeviceKind;
@@ -58,19 +61,22 @@ bool _overlayCloseInFlight = false;
 /// 歌词位置"，否则每次展开菜单后关窗，下次启动歌词就矮了一截。
 Offset _overlayMenuNudge = Offset.zero;
 
-/// 立即持久化当前窗口位置（防抖取消失效时与关闭前补存共用）。
+/// 上报当前窗口位置给主窗落盘（防抖取消失效时与关闭前补存共用）。
 ///
-/// 落盘**窗口底边左角**（逻辑坐标）。窗口高度现恒定
+/// 上报**窗口底边左角**（逻辑坐标）。窗口高度现恒定
 /// （[WindowsDesktopLyricsBridge.overlayFixedWindowHeight]），底边语义是
 /// 迁移（四）引入并保留的锚点——对窗口高度未来演进免疫；恢复时按恒定
 /// 窗口高度反推顶边。高度取自活窗口实测值，不直读常量，窗口高度若再
 /// 演进此处无需改动。
 ///
-/// 落盘同时置位四枚一次性位置语义迁移键：本函数写入的是**活窗口坐标**，
-/// 按定义必为现行窗口语义（主窗侧已在 createWindow 之前完成存量迁移，见
-/// [WindowsDesktopLyricsBridge.loadStoredOverlayOrigin]）。不置位的话，
-/// 全新安装用户首次落盘后，第二次启动会把这个坐标当迁移前旧值再减
-/// 36+212=248px。
+/// 为什么不在子窗直接写 SharedPreferences：Windows 上主窗与歌词悬浮窗是
+/// 两个独立 Flutter 引擎，`shared_preferences_windows` 在每个引擎各自缓存
+/// 一份**整文件快照**，每次 `set*` 都把自己那份旧快照整份写回文件。子窗
+/// 落盘后主窗随后任意一次写盘（开关桌面歌词、保存设置等）就会把位置覆盖
+/// 回旧值，且主窗自己的缓存永远读不到新位置——重开悬浮窗总是回到启动时
+/// 的落点。因此位置统一经 `overlayPosition` 消息交给主窗单一写入（落盘
+/// 同时置位四枚位置语义键，见
+/// [WindowsDesktopLyricsBridge.persistOverlayPosition]）。
 Future<void> persistOverlayWindowPosition() async {
   try {
     // 单次 getBounds 取全量几何：getPosition/getSize 底层各自再发一次
@@ -78,18 +84,16 @@ Future<void> persistOverlayWindowPosition() async {
     final bounds = await windowManager.getBounds();
     // 临时菜单位移同步捕获（await 之后可能已被收起清零）。
     final nudge = _overlayMenuNudge;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setDouble(
-      WindowsDesktopLyricsBridge.windowBottomLeftPrefKey,
-      bounds.left - nudge.dx,
+    await DesktopMultiWindow.invokeMethod(
+      0,
+      'overlayPosition',
+      <String, dynamic>{
+        'left': bounds.left - nudge.dx,
+        'bottom': bounds.bottom - nudge.dy,
+      },
     );
-    await prefs.setDouble(
-      WindowsDesktopLyricsBridge.windowBottomYPrefKey,
-      bounds.bottom - nudge.dy,
-    );
-    await WindowsDesktopLyricsBridge.markOverlayPositionSemanticsCurrent(prefs);
   } on Exception {
-    // 位置持久化失败不影响展示。
+    // 位置持久化失败不影响展示（主窗退出中/测试无通道等）。
   }
 }
 
