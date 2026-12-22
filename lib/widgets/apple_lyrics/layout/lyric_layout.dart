@@ -12,7 +12,7 @@ import 'package:shiyin_music/core/utils/lyric_wrap_plan.dart';
 /// 集中定义所有字号、行距、缩放、弹簧、滚动等布局常量与计算函数。
 ///
 /// 字号与行距支持用户偏好调节（[LyricPreferences]），不再使用固定值。
-/// 默认字号 15px，默认行间距系数 1.5（可通过设置页滑块或长按菜单调整）。
+/// 行高倍率直接取 [LyricPreferences.lineSpacing]（线性口径，不随字号二次放大）。
 class LyricLayout {
   LyricLayout._();
 
@@ -52,13 +52,11 @@ class LyricLayout {
     return clampReadableFontSize(LyricPreferences.instance.fontSize);
   }
 
-  /// 行高系数：返回用户偏好行高系数（基于 [LyricPreferences.lineSpacing]）。
+  /// 行高倍率（相对字号）：直接取用户偏好的行距系数（[LyricPreferences.lineSpacing]）。
   ///
-  /// 公式：`lineHeight = (fontSize / defaultFontSize) * lineSpacing`
-  /// 例如 fontSize=15, lineSpacing=1.5 → 1.5；
-  /// fontSize=20, lineSpacing=1.0 → (20/15)*1.0 ≈ 1.33。
-  ///
-  /// 之前是固定 1.2，现在支持跟随字号缩放 + 用户调节。
+  /// 公式：`lineHeight = lineSpacing`，`mainLineHeight = fontSize × lineHeight`。
+  /// 旧公式 `(fontSize / 15) * lineSpacing` 会让 29px 字号得到 2.7 倍行高，
+  /// 车机上句间/换行行距明显过大（issue #51），现已改为线性口径。
   static double get lineHeight => LyricPreferences.instance.lineHeightMultiplier;
 
   /// 歌词 fontFamily：返回用户偏好的字体 family（system 模式为 null）。
@@ -93,12 +91,13 @@ class LyricLayout {
 
   // ============== 自动换行 ==============
 
-  /// 换行行高系数：换行的内部行高 = 主行高 × 0.8。
+  /// 换行行高系数：换行的内部行高 = 主行高 × 0.9。
   ///
-  /// 用户确认（grill-me Q4）：换行行高 0.8x 正常行高，左边距与主行一致。
+  /// 与 clean-room 灵动口径一致：换行行比首行略紧但不贴字
+  /// （线性行高 1.45× 下为 1.305×，旧口径 2.7××0.8 仍高达 2.16×）。
   /// 即一行歌词若换为 N 个视觉行（N≥1），总高度为：
   /// `mainLineHeight + (N - 1) * mainLineHeight * wrapLineHeightFactor`
-  static const double wrapLineHeightFactor = 0.8;
+  static const double wrapLineHeightFactor = 0.9;
 
   /// 计算视口内单行歌词可用的最大文字宽度（像素）。
   ///
@@ -318,103 +317,6 @@ class LyricLayout {
   /// 与清晰层一致（主行一半）。此前副行图也用 0.5，模糊态下主副行一样亮，
   /// 调透明度时层次错乱。
   static const double blurAuxBakedAlpha = blurBakedAlpha * translationOpacity;
-
-  // ============== 副行日历式翻转动效 ==============
-
-  /// 副行翻转的最大转角（弧度）= 90°（侧立 → 就位）。
-  static const double _sublineFlipHalfTurn = math.pi / 2;
-
-  /// 翻转「剩余角」的衰减指数。
-  ///
-  /// 副行的位置与 alpha 与展开进度同源（指数趋近，前 200ms 即走完约 74%），
-  /// 若角度线性跟随进度，等副行不透明时旋转已基本结束，翻转几乎看不见。
-  /// 对剩余角取平方根（0.5）让旋转滞后于进度：半透明阶段保留较大转角，
-  /// 末段再平落就位。取 1.0 即退化为与进度线性同步。
-  static const double sublineFlipRemainPower = 0.5;
-
-  /// 翻转「离位量」的死区：`q = 1 - expand` ≤ 该值时角度直接归零。
-  ///
-  /// 入场进度是指数趋近（τ≈150ms），若角度一路跟到 q→0，末尾会留下 0.3~1s
-  /// 的「几度几度慢慢压平」拖尾（真机观感僵硬）。提前归零后翻转在约 280ms
-  /// 处干净落位，剩下的进度只影响 alpha 与位置，不再拖尾。
-  static const double sublineFlipSettleCut = 0.15;
-
-  /// 翻转透视强度（`Matrix4.setEntry(3, 2, ·)`）。
-  ///
-  /// 以像素为单位的深度倒数权重：副行文字高约 18~30px，翻转中离轴端 z 最大
-  /// ≈ 该高度，0.006 → 近/远端 w ≈ 1∓0.11（约 ±11% 缩放），有立体感但不夸张。
-  /// 置 0 退化为正交压扁（无透视，纯高度压缩）。
-  static const double sublineFlipPerspective = 0.006;
-
-  /// 副行翻转角度（弧度）。
-  ///
-  /// - [exiting] = false（入场）：绕副行底边，`expand` 0→1 对应 -90°→0°，
-  ///   副行从底边向上翻起出现；
-  /// - [exiting] = true（出场）：绕副行顶边，`expand` 1→0 对应 0°→+90°，
-  ///   副行向上翻起消失。
-  ///
-  /// `expand` 为渲染器 `translationExpand` 注入的展开进度（出场行注入的是
-  /// `1 - 收起进度`，故 1 = 就位、0 = 完全转走）；越界值钳制到 [0, 1]。
-  /// 返回 0 表示已就位，调用方应跳过任何画布变换（零开销直绘路径）。
-  ///
-  /// 两端对称：同一 `expand` 下入场/出场的转角**大小相同、符号相反**，故切行
-  /// 交接帧的副行视觉高度严格连续，只有锚线与倾斜方向镜像（见计划文档「已知代价」）。
-  static double sublineFlipAngle(double expand, {required bool exiting}) {
-    final double p = expand.clamp(0.0, 1.0);
-    // 离位量 q：0 = 完全就位，1 = 完全转走（入场 1→0，出场 0→1，同一标量）
-    final double q = 1.0 - p;
-    // 死区：q 落到 [sublineFlipSettleCut] 以内即归零，杜绝指数拖尾
-    final double t =
-        ((q - sublineFlipSettleCut) / (1.0 - sublineFlipSettleCut))
-            .clamp(0.0, 1.0);
-    final double remaining = math.pow(t, sublineFlipRemainPower).toDouble();
-    return exiting
-        ? _sublineFlipHalfTurn * remaining
-        : -_sublineFlipHalfTurn * remaining;
-  }
-
-  /// 副行翻转的锚点：**既是旋转锚线，也是透视的投影中心**。
-  ///
-  /// - x = 副行水平中点：透视除法（`w = 1 + perspective·z`）绕该 x 进行。
-  ///   不平移 x 的话，投影中心会落在画布原点（左上角），副行在翻转中会整体
-  ///   向左漂移（w≈1.11 时 x=250 处偏移可达 25px，真机观感「偏左」）；
-  /// - y = 旋转锚线：入场取副行**底边**（`transY + 副行高`）从下翻出；
-  ///   出场取副行**顶边**（`transY`）向上翻走。
-  ///
-  /// [sublineHeight] 传副行 `TextPainter.height`（= 视觉行数 × 副行字号 ×
-  /// [translationLineHeight]），不要传 [auxSubHeight]：后者含底部的 0.3em 间隙，
-  /// 会让入场锚线下移 0.3em 而与文字底边错位。
-  /// [sublineWidth] 传副行 `TextPainter.width`。
-  static Offset sublineFlipAnchor({
-    required double transX,
-    required double sublineWidth,
-    required double transY,
-    required double sublineHeight,
-    required bool exiting,
-  }) {
-    return Offset(transX + sublineWidth / 2,
-        exiting ? transY : transY + sublineHeight);
-  }
-
-  /// 副行翻转的画布变换矩阵：
-  /// `T(anchor) · P · Rx(angle) · T(-anchor)`。
-  ///
-  /// 即以 [anchor] 为轴心做 3D 旋转（角度由 [sublineFlipAngle] 给出），
-  /// [perspective] 为透视强度。**锚点必须同时给出 x**：透视除法绕锚点进行，
-  /// 只平移 y 会让投影中心停在画布左上角，副行翻转时整体左漂。
-  /// 锚线（y = anchor.dy）上的点 z=0 → w=1 → 变换后严格不动。
-  static Matrix4 sublineFlipMatrix({
-    required double angle,
-    required Offset anchor,
-    double perspective = sublineFlipPerspective,
-  }) {
-    final Matrix4 rot = Matrix4.identity()
-      ..setEntry(3, 2, perspective)
-      ..rotateX(angle);
-    return Matrix4.translationValues(anchor.dx, anchor.dy, 0)
-      ..multiply(rot)
-      ..multiply(Matrix4.translationValues(-anchor.dx, -anchor.dy, 0));
-  }
 
   // ============== 背景行（人声） ==============
 

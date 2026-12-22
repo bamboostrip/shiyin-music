@@ -730,8 +730,16 @@ class AuthController extends ChangeNotifier {
         await prefs.setStringIfChanged(_tokenKey, refreshed.token ?? '');
         await prefs.setStringIfChanged(_t1Key, refreshed.t1 ?? '');
         await _writeUserIdKey(prefs, refreshed.userId);
+      } on SessionExpiredException catch (error) {
+        // 服务端明确判定登录态失效：清掉本地会话转未登录，别把空凭证写进
+        // prefs 后还留着半登录态（旧实现不校验响应，业务失败信封会走成
+        // “空 LoginSession → setSession 清空 Rust → prefs 写空”的静默登出）。
+        if (gen != _accountGeneration) return;
+        debugPrint('[时音][auth] 启动校验登录态已失效，清理本地会话: ${error.message}');
+        await _clearSession();
+        return;
       } catch (_) {
-        // /login/token failed, continue with stored token
+        // 网络异常/超时等临时失败：继续用本地保存的 token，等恢复后再刷新。
       }
       if (gen != _accountGeneration) return;
 

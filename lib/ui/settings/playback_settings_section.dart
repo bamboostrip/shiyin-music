@@ -5,33 +5,22 @@ import 'package:flutter/material.dart';
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
-import '../../models/music_models.dart';
 import '../../services/music_api.dart';
 import '../form_factor.dart';
 import '../pages/audio_interruption_settings_page.dart';
-import '../pages/desktop_lyrics_settings_page.dart';
 import '../pages/playback_history_page.dart';
 import '../pages/playback_stats_page.dart';
-import '../pages/status_bar_lyrics_settings_page.dart';
 import '../widgets/audio_effects_sheet.dart';
-import '../widgets/toast.dart';
 import 'notification_buttons_settings.dart';
 import 'settings_widgets.dart';
 import 'startup_play_picker.dart';
 
-/// 「歌词样式」瓦片副标题：字重 · 对齐 · 行距（issue #42）。
-///
-/// 抽成纯函数便于单测（本分节构建一次要拉十几个控制器字段，单测成本过高）。
-String lyricAppearanceSummary(LyricAppearance appearance) =>
-    '${appearance.fontWeight.label} · '
-    '${appearance.alignment.label} · '
-    '行距${appearance.lineSpacing.label}';
-
 /// 设置页「播放」二级页的内容分节。
 ///
 /// 主设置页只保留「播放设置」入口；进入本页后按「音质与音效 / 播放行为 /
-/// 后台与网络 / 歌词与设备 / 内容与数据」分组，避免原来一个 15 项长卡片混在
-/// 一起。分组内条目仍按平台形态与开关前置条件动态显隐，空分组不渲染。
+/// 后台与网络 / 内容与数据」分组，避免原来一个 15 项长卡片混在一起。
+/// 分组内条目仍按平台形态与开关前置条件动态显隐，空分组不渲染。
+/// 歌词相关入口已统一迁至设置一级菜单「歌词设置」（issue #51）。
 ///
 /// [onSelectDefaultAudioQuality] 由页面注入（默认音质选择弹窗保留在
 /// `PlaybackSettingsPage`）。
@@ -42,30 +31,12 @@ class PlaybackSettingsSection extends StatelessWidget {
     required this.auth,
     required this.player,
     required this.onSelectDefaultAudioQuality,
-    this.onSelectLyricMotionStyle,
-    this.onSelectLyricStyle,
-    required this.showLyricPageSkipButtons,
   });
 
   final MusicApi api;
   final AuthController auth;
   final PlayerController player;
   final VoidCallback onSelectDefaultAudioQuality;
-
-  /// 打开「歌词动效」选择弹层（移动端歌词页与 PC 播放页共用）。
-  ///
-  /// 可选：仅测试里直接构造本分节时允许缺省（该行不可点）。
-  final VoidCallback? onSelectLyricMotionStyle;
-
-  /// 打开「歌词样式」弹层（字重 / 对齐 / 行距，issue #42）。
-  ///
-  /// 同样允许缺省：缺省时该行不可点，不影响其余分节。桌面形态整行隐藏
-  /// （PC 分栏歌词走 DesktopLyricList，不消费 LyricAppearance）。
-  final VoidCallback? onSelectLyricStyle;
-
-  /// 是否展示「歌词页切歌键」开关：仅手机/平板形态需要（移动端歌词页
-  /// 底栏才有切歌键）；PC 与车机隐藏，避免「看得到但无效」。
-  final bool showLyricPageSkipButtons;
 
   String _audioInterruptionSummary(PlayerController player) {
     final parts = <String>[];
@@ -267,21 +238,6 @@ class PlaybackSettingsSection extends StatelessWidget {
           onChanged: player.setKeepScreenOnEnabled,
         ),
       );
-      if (showLyricPageSkipButtons) {
-        // 歌词页切歌键：仅手机/平板形态提供；PC 与车机没有移动端
-        // 歌词页底栏（车机横屏走分栏布局），隐藏以免无效开关。
-        behaviorTiles.add(const SettingsDivider());
-        behaviorTiles.add(
-          SettingsSwitchTile(
-            icon: Icons.skip_next_rounded,
-            iconColor: const Color(0xFF5C6BC0),
-            title: '歌词页切歌键',
-            subtitle: '在歌词页底部显示上一首/下一首按钮，无需滑回封面页',
-            value: player.lyricPageSkipButtonsEnabled,
-            onChanged: player.setLyricPageSkipButtonsEnabled,
-          ),
-        );
-      }
     }
 
     // ---- 后台与网络（移动端/车机专属）----
@@ -334,119 +290,6 @@ class PlaybackSettingsSection extends StatelessWidget {
       }
     }
 
-    // ---- 歌词与设备 ----
-    // 歌词动效不依赖桌面歌词开关，移动端/PC 播放页都有，恒显示。
-    final lyricTiles = <Widget>[
-      SettingsTile(
-        icon: Icons.animation_rounded,
-        iconColor: const Color(0xFF00897B),
-        title: '歌词动效',
-        subtitle:
-            '${player.lyricMotionStyle.label} · '
-            '${player.lyricMotionStyle.description}',
-        onTap: onSelectLyricMotionStyle,
-      ),
-      // 歌词样式（issue #42）：车机用户反馈字重/行距/对齐都改不了。
-      // 与「歌词动效」并列放在最前，两者都是播放页歌词的观感设置。
-      //
-      // 仅非桌面形态提供：PC 分栏歌词走 DesktopLyricList，不消费
-      // LyricAppearance，桌面显示会变成「看得到但无效」。
-      if (!isDesktopFormFactor) ...[
-        const SettingsDivider(),
-        SettingsTile(
-          icon: Icons.format_align_left_rounded,
-          iconColor: const Color(0xFF00897B),
-          title: '歌词样式',
-          subtitle: lyricAppearanceSummary(player.lyricAppearance),
-          onTap: onSelectLyricStyle,
-        ),
-      ],
-    ];
-    if (player.isDesktopLyricsSupported) {
-      if (lyricTiles.isNotEmpty) lyricTiles.add(const SettingsDivider());
-      lyricTiles.add(
-        SettingsSwitchTile(
-          icon: Icons.lyrics_rounded,
-          iconColor: const Color(0xFF00B0FF),
-          title: '桌面歌词',
-          subtitle: '在其他应用上方显示歌词悬浮窗',
-          value: player.desktopLyricsEnabled,
-          onChanged: (value) async {
-            await player.setDesktopLyricsEnabled(value);
-            if (!player.desktopLyricsEnabled && value) {
-              Toast.error('需要悬浮窗权限才能使用桌面歌词');
-            }
-          },
-        ),
-      );
-      if (player.desktopLyricsEnabled) {
-        lyricTiles.add(const SettingsDivider());
-        lyricTiles.add(
-          SettingsTile(
-            icon: Icons.tune_rounded,
-            iconColor: const Color(0xFF651FFF),
-            title: '歌词设置',
-            subtitle: '透明度、颜色、锁定位置等',
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => DesktopLyricsSettingsPage(player: player),
-              ),
-            ),
-          ),
-        );
-      }
-    }
-    if (player.isBluetoothLyricsSupported) {
-      if (lyricTiles.isNotEmpty) lyricTiles.add(const SettingsDivider());
-      lyricTiles.add(
-        SettingsSwitchTile(
-          icon: Icons.bluetooth_rounded,
-          iconColor: const Color(0xFF2979FF),
-          title: '车载蓝牙歌词',
-          subtitle: '通过系统广播将歌词同步到车机/第三方歌词 App',
-          value: player.bluetoothLyricsEnabled,
-          onChanged: player.setBluetoothLyricsEnabled,
-        ),
-      );
-      // 手环/AVRCP 标题同步是车载蓝牙歌词的下级能力：只有车机
-      // 广播开启时才可见（关闭后隐藏，避免「看得到但无效」），
-      // 默认关闭——覆盖 title 会让锁屏/车机的歌名变成歌词行。
-      if (player.bluetoothLyricsEnabled) {
-        lyricTiles.add(const SettingsDivider());
-        lyricTiles.add(
-          SettingsSwitchTile(
-            icon: Icons.watch_rounded,
-            iconColor: const Color(0xFF2979FF),
-            title: '手环 / AVRCP 歌词同步',
-            subtitle: '将实时歌词同步为媒体标题，供手环、手表与车机仪表盘显示',
-            value: player.bluetoothLyricsTitleSyncEnabled,
-            onChanged: player.setBluetoothLyricsTitleSyncEnabled,
-          ),
-        );
-      }
-    }
-
-    // 状态栏悬浮歌词（issue #45）：Android 专属，独立于桌面歌词。
-    if (!isDesktopFormFactor &&
-        defaultTargetPlatform == TargetPlatform.android) {
-      if (lyricTiles.isNotEmpty) lyricTiles.add(const SettingsDivider());
-      lyricTiles.add(
-        SettingsTile(
-          icon: Icons.vertical_align_top_rounded,
-          iconColor: const Color(0xFF00897B),
-          title: '状态栏歌词',
-          subtitle: player.statusBarLyricsSettings.enabled
-              ? '已开启 · 贴顶悬浮显示'
-              : '在屏幕顶部悬浮显示歌词',
-          onTap: () => Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => StatusBarLyricsSettingsPage(player: player),
-            ),
-          ),
-        ),
-      );
-    }
-
     // ---- 内容与数据 ----
     final dataTiles = <Widget>[
       // 已下架/无版权歌曲：默认隐藏（保持现状，仅提示数量）；打开后
@@ -493,7 +336,6 @@ class PlaybackSettingsSection extends StatelessWidget {
         _group('音质与音效', qualityTiles),
         _group('播放行为', behaviorTiles),
         if (backgroundTiles.isNotEmpty) _group('后台与网络', backgroundTiles),
-        if (lyricTiles.isNotEmpty) _group('歌词与设备', lyricTiles),
         _group('内容与数据', dataTiles),
       ],
     );

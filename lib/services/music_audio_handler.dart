@@ -45,6 +45,120 @@ class _ProxyRoute {
   final String? localPath;
 }
 
+/// 进程内回环音频代理的服务器生命周期。
+///
+/// 历史实现把 `HttpServer` 和绑定中的 Future 直接放在 handler 字段里：
+/// `_ensureProxy` 只要 `_proxy != null` 就直接复用，服务端 socket 被系统或
+/// 异常关闭后也不会重建，之后所有加载都连向死端口，直到重启 App。这里把
+/// 「绑定 / 监听流结束 / 加载失败探测 / 关闭」收口到一处：
+/// - listen 流 `onDone`/`onError` 时丢弃当前 server，下次加载重绑；
+/// - 加载报错后调用 [invalidateIfUnreachable]，本机端口连不上就作废重建；
+/// - 绑定中的并发调用共享同一个 Future，失败时清掉以免后续永久等待。
+class AudioProxyServer {
+  HttpServer? _server;
+  Future<HttpServer>? _binding;
+  StreamSubscription<HttpRequest>? _subscription;
+
+  int? get port => _server?.port;
+  bool get isRunning => _server != null;
+
+  Future<HttpServer> ensureStarted(
+    void Function(HttpRequest request) onRequest,
+  ) async {
+    final existing = _server;
+    if (existing != null) return existing;
+    final binding = _binding;
+    if (binding != null) return binding;
+    final future = HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    _binding = future;
+    HttpServer? server;
+    try {
+      server = await future;
+      final bound = server;
+      _subscription = bound.listen(
+        onRequest,
+        onError: (Object error) {
+          debugPrint('[AudioHandler] proxy error: $error');
+          _forget(bound);
+        },
+        onDone: () => _forget(bound),
+      );
+      _server = bound;
+      _binding = null;
+      return bound;
+    } catch (_) {
+      _binding = null;
+      final failed = server;
+      if (failed != null) {
+        unawaited(
+          failed.close(force: true).then<void>(
+            (_) {},
+            onError: (Object _) {},
+          ),
+        );
+      }
+      rethrow;
+    }
+  }
+
+  void _forget(HttpServer server) {
+    if (!identical(_server, server)) return;
+    _server = null;
+    _subscription = null;
+  }
+
+  /// 加载失败后探测本机代理端口：连不上说明监听 socket 已死，作废当前实例
+  /// （下次 [ensureStarted] 会重绑）。返回是否发生了作废。
+  Future<bool> invalidateIfUnreachable({
+    Duration timeout = const Duration(milliseconds: 300),
+  }) async {
+    final server = _server;
+    if (server == null) return true;
+    try {
+      final probe = await Socket.connect(
+        InternetAddress.loopbackIPv4,
+        server.port,
+        timeout: timeout,
+      );
+      probe.destroy();
+      return false;
+    } catch (_) {
+      if (!identical(_server, server)) return true;
+      _server = null;
+      final subscription = _subscription;
+      _subscription = null;
+      if (subscription != null) unawaited(subscription.cancel());
+      unawaited(
+        server.close(force: true).then<void>(
+          (_) {},
+          onError: (Object _) {},
+        ),
+      );
+      return true;
+    }
+  }
+
+  Future<void> close() async {
+    final server = _server;
+    final binding = _binding;
+    final subscription = _subscription;
+    _server = null;
+    _binding = null;
+    _subscription = null;
+    await subscription?.cancel();
+    if (server != null) {
+      await server.close(force: true);
+      return;
+    }
+    if (binding != null) {
+      try {
+        final pending = await binding;
+        await pending.close(force: true);
+      } catch (_) {}
+    }
+  }
+}
+
 /// 车机与手机通知渠道解析（车机使用专属静默渠道防弹窗，手机使用标准媒体渠道支持灵动岛与锁屏控制）。
 ///
 /// 渠道 ID 与原生 MusicApplication.setupNotificationChannels 创建的渠道一一对应，
@@ -252,10 +366,8 @@ class MusicAudioHandler extends BaseAudioHandler
   int? _lastDurationMs;
   bool? _lastPlaying;
 
-  HttpServer? _proxy;
-  /// 进行中的代理端口绑定：并发首载共享同一次 bind，避免各自绑定一个
-  /// HttpServer（多余的那个永远泄漏）。失败时置空以便下次重试。
-  Future<HttpServer>? _binding;
+  /// 回环代理服务器生命周期（绑定/失效重绑/关闭集中管理，见 [AudioProxyServer]）。
+  final AudioProxyServer _proxyServer = AudioProxyServer();
   final Map<int, _ProxyRoute> _proxyRoutes = {};
   int _loadSeq = 0;
 
@@ -476,27 +588,7 @@ class MusicAudioHandler extends BaseAudioHandler
   }
 
   Future<void> _ensureProxy() async {
-    if (_proxy != null) return;
-    // 绑定调用跨越 await，不能只靠 _proxy 判重：并发首载必须共享同一个
-    // bind future，否则会绑出两个 HttpServer（其中一个泄漏）。
-    final binding = _binding;
-    if (binding != null) {
-      await binding;
-      return;
-    }
-    final future = HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    _binding = future;
-    try {
-      final server = await future;
-      server.listen(_onProxyRequest, onError: (Object e) {
-        debugPrint('[AudioHandler] proxy error: $e');
-      });
-      _proxy = server;
-    } catch (e) {
-      // 绑定失败清空在途标记，下次 load 可重试。
-      _binding = null;
-      rethrow;
-    }
+    await _proxyServer.ensureStarted(_onProxyRequest);
   }
 
   void _onProxyRequest(HttpRequest req) async {
@@ -928,13 +1020,16 @@ class MusicAudioHandler extends BaseAudioHandler
     // Content-Type）判容器，纯数字路径会被判成无法识别的媒体。
     final ext = audioExtensionOf(url);
     final proxyUrl =
-        'http://127.0.0.1:${_proxy!.port}${proxyPathFor(seq, url)}';
+        'http://127.0.0.1:${_proxyServer.port}${proxyPathFor(seq, url)}';
     // 真机排查用：代理路径（无令牌）与目标类型，iOS 上可直接确认后缀已带上。
     debugPrint('[AudioHandler] 代理加载 seq=$seq ext=${ext ?? '<none>'} '
         'target=${isRemote ? 'remote' : 'local'}');
     try {
       await _enqueueEngineLoad(seq, proxyUrl);
     } on PlayerException catch (e) {
+      // 加载失败时顺手探测本机代理是否还活着：socket 已死就作废，下一次
+      // 加载/2s 重试会自动重绑，不再整进程卡在死端口上直到重启 App。
+      await _proxyServer.invalidateIfUnreachable();
       // 诊断：code 是平台错误码（iOS = NSError.code：-11828 容器识别失败、
       // -11800/-1022 网络/ATS、-11850 会话被停）。此前只抛 message 把 code
       // 丢了，线上只能看到「Cannot Open」这种无信息文案。
@@ -942,6 +1037,10 @@ class MusicAudioHandler extends BaseAudioHandler
           'message=${e.message} ext=${ext ?? '<none>'} '
           'target=${isRemote ? 'remote' : 'local'}');
       throw Exception('播放失败: ${e.message}');
+    } catch (_) {
+      // 加载超时等非 PlayerException 同样探测一次；代理死了则下一轮重绑。
+      await _proxyServer.invalidateIfUnreachable();
+      rethrow;
     }
   }
 
@@ -1354,11 +1453,8 @@ class MusicAudioHandler extends BaseAudioHandler
   Future<void> close() async {
     await _playbackEventsSubscription?.cancel();
     _playbackEventsSubscription = null;
-    await _proxy?.close(force: true);
-    _proxy = null;
-    // 在途绑定标记必须同步清理，否则 close 后重建（热重启/重载）时
-    // _ensureProxy 会命中旧 _binding 直接返回，_proxy 仍为 null 而空崩。
-    _binding = null;
+    await _proxyServer.close();
+    _proxyRoutes.clear();
     await audioPlayer.dispose();
   }
 

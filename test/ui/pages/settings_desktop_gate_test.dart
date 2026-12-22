@@ -17,7 +17,8 @@ import 'package:shiyin_music/ui/widgets/toast.dart';
 /// 设置页可见性门控（重构后主页面只做目录，详细开关在二级页）：
 /// - 桌面端主页面显示「桌面」分组（登录自启/托盘/重置窗口）；
 /// - 移动端专属三组（连接新音频设备自动播放 / 后台打断机制 / 增加听歌时长）
-///   与常亮、歌词页切歌键都在「播放设置」二级页里按形态显隐；
+///   与常亮在「播放设置」二级页里按形态显隐；歌词页切歌键在设置一级入口
+///   「歌词设置」二级页里按形态显隐；
 /// - 车机模式下车机、PC 专属场景隐藏歌词页切歌键，车机显示分节出现在
 ///   「外观与个性化」二级页；
 /// - 开机自启切换经 [autoStartManager] 抽象调用 fake register/unregister，
@@ -50,6 +51,7 @@ void main() {
 
       // 主页面：目录化后只保留入口与短的平台分组。
       expect(find.text('播放设置'), findsOneWidget);
+      expect(find.text('歌词设置'), findsOneWidget);
       expect(find.text('存储与下载'), findsOneWidget);
       expect(find.text('外观与个性化'), findsOneWidget);
       expect(find.text('桌面'), findsOneWidget);
@@ -156,6 +158,15 @@ void main() {
       expect(find.text('连接新音频设备自动播放'), findsOneWidget);
       expect(find.text('后台打断机制'), findsOneWidget);
       expect(find.text('增加听歌时长'), findsOneWidget);
+      expect(find.text('歌词页切歌键'), findsNothing);
+
+      // 歌词相关设置统一收口在设置一级入口「歌词设置」下。
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await _openLyricsSettings(tester);
+      expect(find.text('歌词动效'), findsOneWidget);
+      expect(find.text('歌词样式'), findsOneWidget);
+      expect(find.text('全局歌词偏移'), findsOneWidget);
       expect(find.text('歌词页切歌键'), findsOneWidget);
     });
 
@@ -163,7 +174,7 @@ void main() {
       debugDesktopFormFactorOverride = false;
       final player = _FakePlayer();
       await _pump(tester, player: player);
-      await _openPlaybackSettings(tester);
+      await _openLyricsSettings(tester);
 
       expect(find.text('歌词页切歌键'), findsOneWidget);
       final switchFinder = _switchFinderForText(tester, '歌词页切歌键');
@@ -187,6 +198,11 @@ void main() {
       // 同组其他手机开关仍在，证明页面正常构建而非整体缺失。
       expect(find.text('播放页保持屏幕常亮'), findsOneWidget);
 
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await _openLyricsSettings(tester);
+      expect(find.text('歌词页切歌键'), findsNothing);
+
       // 车机模式开启时「车机显示」分节出现在外观与个性化页。
       await tester.pageBack();
       await tester.pumpAndSettle();
@@ -200,8 +216,11 @@ void main() {
       await _pump(tester, theme: _FakeTheme(isAutomotiveDevice: true));
 
       await _openPlaybackSettings(tester);
-      expect(find.text('歌词页切歌键'), findsNothing);
       expect(find.text('播放页保持屏幕常亮'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await _openLyricsSettings(tester);
+      expect(find.text('歌词页切歌键'), findsNothing);
     });
 
     testWidgets('切换车机模式后歌词页切歌键与车机显示即时显隐', (tester) async {
@@ -209,7 +228,7 @@ void main() {
       final theme = _FakeTheme();
       await _pump(tester, theme: theme);
 
-      await _openPlaybackSettings(tester);
+      await _openLyricsSettings(tester);
       expect(find.text('歌词页切歌键'), findsOneWidget);
       await tester.pageBack();
       await tester.pumpAndSettle();
@@ -224,8 +243,8 @@ void main() {
       await tester.pageBack();
       await tester.pumpAndSettle();
 
-      // 再次进入播放页：入口按当前车机状态传入，切歌键隐藏。
-      await _openPlaybackSettings(tester);
+      // 再次进入歌词设置：入口按当前车机状态传入，切歌键隐藏。
+      await _openLyricsSettings(tester);
       expect(find.text('歌词页切歌键'), findsNothing);
       await tester.pageBack();
       await tester.pumpAndSettle();
@@ -234,7 +253,7 @@ void main() {
       theme.notifyListeners();
       await tester.pump();
 
-      await _openPlaybackSettings(tester);
+      await _openLyricsSettings(tester);
       expect(find.text('歌词页切歌键'), findsOneWidget);
       await tester.pageBack();
       await tester.pumpAndSettle();
@@ -282,6 +301,11 @@ void main() {
         // 与同组「后台打断机制」「增加听歌时长」同进同出。
         expect(find.text('后台打断机制'), findsOneWidget);
         expect(find.text('增加听歌时长'), findsOneWidget);
+        expect(find.text('歌词页切歌键'), findsNothing);
+
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        await _openLyricsSettings(tester);
         expect(find.text('歌词页切歌键'), findsOneWidget);
       } finally {
         debugDefaultTargetPlatformOverride = null;
@@ -340,6 +364,12 @@ Finder _switchFinderForText(WidgetTester tester, String text) {
 /// 打开「播放设置」二级页。
 Future<void> _openPlaybackSettings(WidgetTester tester) async {
   await tester.tap(find.text('播放设置'));
+  await tester.pumpAndSettle();
+}
+
+/// 打开「歌词设置」一级入口的二级页。
+Future<void> _openLyricsSettings(WidgetTester tester) async {
+  await tester.tap(find.text('歌词设置'));
   await tester.pumpAndSettle();
 }
 
@@ -482,6 +512,9 @@ class _FakePlayer extends ChangeNotifier implements PlayerController {
   /// 歌词样式设置（issue #42）：本文件用例不验证样式，用默认值即可。
   @override
   LyricAppearance lyricAppearance = LyricAppearance.defaults;
+
+  @override
+  Duration globalLyricOffset = Duration.zero;
   @override
   bool isPersonalFmActive = false;
 

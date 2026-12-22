@@ -3,6 +3,14 @@ import 'package:flutter/material.dart';
 import '../../models/music_models.dart';
 import '../form_factor.dart';
 
+/// 「歌词样式」瓦片副标题：字重 · 对齐 · 行距（issue #42）。
+///
+/// 抽成纯函数便于单测。
+String lyricAppearanceSummary(LyricAppearance appearance) =>
+    '${appearance.fontWeight.label} · '
+    '${appearance.alignment.label} · '
+    '行距${appearance.lineSpacing.label}';
+
 /// 「歌词样式」弹层：字重 / 对齐 / 行距（issue #42）。
 ///
 /// 车机用户反馈歌词只能吃死样式——字太粗、行距改不了、想居中也不行。三项
@@ -102,11 +110,10 @@ class _LyricStyleFormState extends State<_LyricStyleForm> {
           ],
         ),
         Text(
-          // 灵动样式走 Apple 歌词渲染器，字重/行距/对齐由它自己那套动效参数
-          // 决定（LyricPreferences，本 App 未开放入口）；这里写清边界，
-          // 免得用户切到灵动后以为设置失效。
-          '播放页歌词的字重、对齐与行距；标准/景深样式下车机分栏与手机歌词页生效，'
-          '灵动样式沿用其动效参数',
+          // 标准 / 景深 / 灵动均消费同一份外观（issue #51：灵动样式此前
+          // 不跟随这三项，导致「行距调到最小」在灵动下完全无效）。
+          '播放页歌词的字重、对齐与行距；车机分栏与手机/车机歌词页均生效'
+          '（灵动样式整页套用所选字重、对齐与行距）',
           style: Theme.of(
             context,
           ).textTheme.bodyMedium?.copyWith(color: colorScheme.onSurfaceVariant),

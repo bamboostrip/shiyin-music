@@ -207,8 +207,10 @@ const _bluetoothLyricsTitleSyncSettingKey =
 // position 的 metachanged 广播，供车机端按进度滚动；1s 与 positionStream
 // 的 ~200ms tick 解耦，避免每秒 5 次 × 5 个 action 的广播风暴。
 const _kBluetoothLyricHeartbeat = Duration(seconds: 1);
-// 歌词进度偏移：按歌曲 hash 保存毫秒值（正 = 歌词提前），见 lyricOffset。
+// 歌词进度偏移：全局基准（所有歌曲生效）+ 逐曲增量（按 song.hash 保存毫秒），
+// 正 = 歌词提前。实际生效值见 lyricOffset / lyricPosition。
 const _lyricOffsetsSettingKey = 'settings.lyric_offset_per_song';
+const _lyricGlobalOffsetSettingKey = 'settings.lyric_offset_global';
 const _keepScreenOnSettingKey = 'settings.keep_screen_on';
 // 歌词页切歌键（issue #3）：默认关 = QQ 音乐原版底栏，用户可在 设置-播放 打开。
 const _lyricPageSkipButtonsSettingKey = 'settings.lyric_page_skip_buttons';
@@ -929,15 +931,27 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   /// 进行中的歌词拉取（按歌曲 hash 去重），防止进页兜底与并发触发重复请求。
   String? _lyricsFetchInFlightHash;
 
-  /// 当前歌曲的歌词进度偏移（正 = 歌词提前，负 = 歌词延后）。
+  /// 当前歌曲实际生效的歌词进度偏移（正 = 歌词提前，负 = 歌词延后）。
   ///
+  /// 等于「全局基准 [globalLyricOffset] + 本曲增量」夹取到 ±[kLyricOffsetLimit]。
   /// 调节入口：移动端播放页「详情」弹层的「歌词进度」（另支持长按歌词行），
-  /// PC 端封面开关列 `调` 按钮 / 歌词列表右键 / 桌面歌词悬浮窗快捷菜单。
+  /// PC 端封面开关列 `调` 按钮 / 歌词列表右键 / 桌面歌词悬浮窗快捷菜单；
+  /// 全局基准在「设置 → 歌词设置 → 全局歌词偏移」调节。
   /// 实际生效位置是 [lyricPosition] —— 歌词定位与卡拉OK逐字进度必须同源，
   /// 否则会"换行已提前、扫字仍延后"。
   Duration lyricOffset = Duration.zero;
 
-  /// 逐曲偏移的持久化镜像（song.hash → 毫秒）。
+  /// 全局歌词进度偏移基准（正 = 歌词提前），对所有歌曲生效。
+  ///
+  /// 单曲调整保存的是相对本基准的增量（见 [_lyricOffsets]），因此调全局后
+  /// 已单独校过的歌会一起平移，仍保留各自相对差。
+  Duration globalLyricOffset = Duration.zero;
+
+  /// 本次会话是否已调整过全局偏移：启动恢复是异步的，内存里用户刚调的
+  /// 值优先于磁盘旧值（与逐曲映射的 putIfAbsent 同口径）。
+  bool _globalLyricOffsetTouched = false;
+
+  /// 逐曲偏移的持久化镜像（song.hash → 相对全局基准的增量毫秒）。
   ///
   /// 只在内存里维护，落盘见 [_persistLyricOffsets]，启动恢复见 [_restoreSettings]。
   final Map<String, int> _lyricOffsets = <String, int>{};
@@ -1812,7 +1826,13 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
     return value;
   }
 
-  /// 当前歌曲是否带有非零歌词偏移（入口据此显示"已调整"）。
+  /// 当前歌曲是否带有自己的歌词偏移增量（区别于"跟随全局偏移"）。
+  bool get hasSongLyricOffset {
+    final song = currentSong;
+    return song != null && (_lyricOffsets[song.hash] ?? 0) != 0;
+  }
+
+  /// 当前歌曲是否带有非零实际偏移（入口据此显示"已调整"）。
   bool get hasLyricOffset => lyricOffset != Duration.zero;
 
   /// 偏移的中文描述：`歌词提前 0.5 秒` / `歌词延后 1 秒` / `无偏移`。
@@ -1961,6 +1981,13 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   Future<void> setLyricOffset(Duration value);
 
   Future<void> resetLyricOffset();
+
+  /// 全局歌词偏移：作用于所有歌曲（单曲增量叠加在其上）。
+  Future<void> adjustGlobalLyricOffset(Duration delta);
+
+  Future<void> setGlobalLyricOffset(Duration value);
+
+  Future<void> resetGlobalLyricOffset();
 
   void _loadLyricOffsetForSong(Song? song);
 

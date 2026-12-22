@@ -10,6 +10,9 @@ import 'package:flutter/widgets.dart'
 /// 而不是嫌不够粗（当前行本来就已经是 w900 天花板）。
 ///
 /// 每档同时决定当前播放行与其余行的字重，保持两者始终相差两档的层级关系。
+///
+/// 灵动（Apple Music）样式渲染器只有一个字重通道：标准沿用平台默认字重
+/// （手机 600 / Pad 900），偏细、更细逐级变细，映射见 `apple_lyrics_adapter.dart`。
 enum LyricFontWeight {
   standard(
     storageValue: 'standard',
@@ -106,6 +109,9 @@ enum LyricTextAlignment {
 /// 作为各列表默认行距/行间距的倍数使用——不同列表的基准值不同（分栏
 /// flutter_lyric 的 `lineGap` 是行间空白、移动端是 padding），乘同一系数
 /// 才能让三端观感一致。
+///
+/// 灵动（Apple Music）样式按线性行高口径换算（基准倍率 × 系数，下限 1.1em），
+/// 映射见 `apple_lyrics_adapter.dart` 的 `appleLineSpacingFor`。
 enum LyricLineSpacing {
   compact(
     storageValue: 'compact',

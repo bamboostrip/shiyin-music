@@ -132,16 +132,18 @@ mixin _PlayerLyrics on _PlayerControllerBase {
   // ---- 歌词进度偏移 ----
   // 设计见 docs/superpowers/specs/2026-09-21-lyric-progress-offset-design.md。
 
-  /// 步进调节当前歌曲的歌词进度（[delta] 为正 = 歌词提前，例如
+  /// 步进调节当前歌曲的实际歌词进度（[delta] 为正 = 歌词提前，例如
   /// [kLyricOffsetStep] 表示提前 0.5 秒）。
   @override
   Future<void> adjustLyricOffset(Duration delta) =>
       setLyricOffset(lyricOffset + delta);
 
-  /// 直接把当前歌曲的偏移设为 [value]（超过 ±[kLyricOffsetLimit] 会被夹取）。
+  /// 直接把当前歌曲的**实际**偏移设为 [value]（超过 ±[kLyricOffsetLimit]
+  /// 会被夹取），实际落盘的是相对全局基准的单曲增量。
   ///
-  /// 偏移落定后按歌曲持久化：0 即删除记录，非 0 记录毫秒值（酷狗/QQ 音乐
-  /// 同款"这首歌字幕偏了"的一次性修正，换歌不受影响、下次播放仍生效）。
+  /// 偏移落定后按歌曲持久化：增量为 0 即删除记录（回到跟随全局），非 0
+  /// 记录毫秒值（酷狗/QQ 音乐同款"这首歌字幕偏了"的一次性修正，换歌不受
+  /// 影响、下次播放仍生效）。
   @override
   Future<void> setLyricOffset(Duration value) async {
     final next = PlayerLyricOffsetLogic.clamp(value, kLyricOffsetLimit);
@@ -149,10 +151,12 @@ mixin _PlayerLyrics on _PlayerControllerBase {
     lyricOffset = next;
     final song = currentSong;
     if (song != null) {
+      // 单曲记录相对全局基准的增量：调全局时各曲保留相对差。
+      final delta = next - globalLyricOffset;
       // 先删再插：Map 保持插入序，重新插入即把该歌顶到 LRU 最新端。
       _lyricOffsets.remove(song.hash);
-      if (next != Duration.zero) {
-        _lyricOffsets[song.hash] = next.inMilliseconds;
+      if (delta != Duration.zero) {
+        _lyricOffsets[song.hash] = delta.inMilliseconds;
       }
       while (_lyricOffsets.length > kLyricOffsetStoreLimit) {
         _lyricOffsets.remove(_lyricOffsets.keys.first);
@@ -160,6 +164,53 @@ mixin _PlayerLyrics on _PlayerControllerBase {
     }
     _notifyLyricOffsetChanged();
     await _scheduleLyricOffsetPersist();
+  }
+
+  /// 步进调节全局歌词基准（对所有歌曲生效）。
+  @override
+  Future<void> adjustGlobalLyricOffset(Duration delta) =>
+      setGlobalLyricOffset(globalLyricOffset + delta);
+
+  /// 直接把全局基准设为 [value]（夹取到 ±[kLyricOffsetLimit]）。
+  ///
+  /// 当前歌曲的实际偏移随之重算（全局 + 本曲增量再夹取），并立即广播到
+  /// 桌面歌词 / 状态栏 / 超级歌词 / 蓝牙歌词等所有消费方。
+  @override
+  Future<void> setGlobalLyricOffset(Duration value) async {
+    final next = PlayerLyricOffsetLogic.clamp(value, kLyricOffsetLimit);
+    if (next == globalLyricOffset) return;
+    globalLyricOffset = next;
+    _globalLyricOffsetTouched = true;
+    final song = currentSong;
+    final nextEffective = song == null
+        ? Duration.zero
+        : PlayerLyricOffsetLogic.combine(
+            global: next,
+            songDelta: Duration(
+              milliseconds: _lyricOffsets[song.hash] ?? 0,
+            ),
+            limit: kLyricOffsetLimit,
+          );
+    final changed = nextEffective != lyricOffset;
+    lyricOffset = nextEffective;
+    if (changed) {
+      _notifyLyricOffsetChanged();
+    } else {
+      notifyListeners();
+    }
+    await _scheduleLyricOffsetPersist();
+  }
+
+  /// 重置全局基准为 0（单曲增量保留，实际偏移回到"仅本曲增量"）。
+  @override
+  Future<void> resetGlobalLyricOffset() async {
+    if (globalLyricOffset == Duration.zero) return;
+    // 重置是 deliberate 的单次动作（按钮不可长按连调）：先取消防抖窗口
+    // 再走正常落盘，保证立即生效、可断言。
+    _lyricOffsetPersistDebounce?.cancel();
+    _lyricOffsetPersistDebounce = null;
+    _lyricOffsetPersistDirty = false;
+    await setGlobalLyricOffset(Duration.zero);
   }
 
   /// 偏移落盘调度：空闲态首调立即写（单击语义与旧版一致，可确定性断言），
@@ -206,25 +257,45 @@ mixin _PlayerLyrics on _PlayerControllerBase {
     }
   }
 
-  /// 重置当前歌曲的歌词进度（回到"以歌词自带时间为准"）。
+  /// 重置当前歌曲的单曲增量（回到跟随全局基准）。
   ///
   /// 重置是 deliberate 的单次动作（按钮不可长按连调）：先取消防抖窗口
   /// 再走正常落盘，保证语义确定、可断言；否则紧跟 ± 后的重置会被记脏、
   /// 延迟到窗口结束才生效。
   @override
   Future<void> resetLyricOffset() async {
+    final song = currentSong;
+    if (song == null || !_lyricOffsets.containsKey(song.hash)) return;
     _lyricOffsetPersistDebounce?.cancel();
     _lyricOffsetPersistDebounce = null;
     _lyricOffsetPersistDirty = false;
-    await setLyricOffset(Duration.zero);
+    _lyricOffsets.remove(song.hash);
+    final next = PlayerLyricOffsetLogic.clamp(
+      globalLyricOffset,
+      kLyricOffsetLimit,
+    );
+    final changed = next != lyricOffset;
+    lyricOffset = next;
+    if (changed) {
+      _notifyLyricOffsetChanged();
+    } else {
+      notifyListeners();
+    }
+    await _scheduleLyricOffsetPersist();
   }
 
-  /// 装载某首歌自己的偏移（切歌、启动恢复时调用）；无记录即归零。
+  /// 装载某首歌的实际偏移（全局基准 + 本曲增量夹取）；无记录时只吃全局。
   @override
   void _loadLyricOffsetForSong(Song? song) {
-    final next = Duration(
-      milliseconds: song == null ? 0 : (_lyricOffsets[song.hash] ?? 0),
-    );
+    final next = song == null
+        ? Duration.zero
+        : PlayerLyricOffsetLogic.combine(
+            global: globalLyricOffset,
+            songDelta: Duration(
+              milliseconds: _lyricOffsets[song.hash] ?? 0,
+            ),
+            limit: kLyricOffsetLimit,
+          );
     if (next == lyricOffset) return;
     lyricOffset = next;
     _notifyLyricOffsetChanged();
@@ -254,9 +325,17 @@ mixin _PlayerLyrics on _PlayerControllerBase {
     if (_lyricOffsets.isEmpty) {
       // 全部归零就把键删掉，不给下次启动留一份空 JSON。
       await prefs.remove(_lyricOffsetsSettingKey);
-      return;
+    } else {
+      await prefs.setString(_lyricOffsetsSettingKey, jsonEncode(_lyricOffsets));
     }
-    await prefs.setString(_lyricOffsetsSettingKey, jsonEncode(_lyricOffsets));
+    if (globalLyricOffset == Duration.zero) {
+      await prefs.remove(_lyricGlobalOffsetSettingKey);
+    } else {
+      await prefs.setInt(
+        _lyricGlobalOffsetSettingKey,
+        globalLyricOffset.inMilliseconds,
+      );
+    }
   }
 
   /// 启动恢复逐曲偏移映射。恢复后由调用方再对齐当前歌（构造函数里
@@ -268,6 +347,38 @@ mixin _PlayerLyrics on _PlayerControllerBase {
   /// "内存优先"合并——否则启动瞬间的调整会被恢复流程抹回 0。
   @override
   void _restoreLyricOffsets(SharedPreferences prefs) {
+    final globalMs = prefs.getInt(_lyricGlobalOffsetSettingKey);
+    if (!_globalLyricOffsetTouched && globalMs != null && globalMs != 0) {
+      final restored = PlayerLyricOffsetLogic.clamp(
+        Duration(milliseconds: globalMs),
+        kLyricOffsetLimit,
+      );
+      // 启动窗口内用户可能已经在恢复完成前调过单曲偏移：这些增量是基于
+      // 当时显示的全局（初始 0）算出的，若直接补上磁盘里的非零全局，该曲
+      // 实际偏移会被额外平移（与「内存优先」同类的竞态）。这里把已存在的
+      // 内存增量整体平移 -restored，保持用户刚调出的实际偏移不变；随后
+      // 补一次落盘，让全局键与平移后的映射在磁盘上一起收敛。
+      final bool rebased = _lyricOffsets.isNotEmpty;
+      if (rebased) {
+        final int shiftMs = restored.inMilliseconds;
+        for (final key in _lyricOffsets.keys.toList()) {
+          final int next = _lyricOffsets[key]! - shiftMs;
+          if (next == 0) {
+            _lyricOffsets.remove(key);
+          } else {
+            _lyricOffsets[key] = next;
+          }
+        }
+      }
+      globalLyricOffset = restored;
+      if (rebased) {
+        if (_lyricOffsetPersistDebounce != null) {
+          _lyricOffsetPersistDirty = true;
+        } else {
+          unawaited(_persistLyricOffsets());
+        }
+      }
+    }
     final raw = prefs.getString(_lyricOffsetsSettingKey);
     if (raw == null || raw.isEmpty) return;
     try {

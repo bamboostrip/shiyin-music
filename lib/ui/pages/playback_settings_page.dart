@@ -5,13 +5,12 @@ import '../../controllers/player_controller.dart';
 import '../../services/music_api.dart';
 import '../settings/playback_settings_section.dart';
 import '../widgets/audio_quality_sheet.dart';
-import '../widgets/lyric_motion_style_sheet.dart';
-import '../widgets/lyric_style_sheet.dart';
 
 /// 「播放设置」二级页。
 ///
-/// 主设置页只保留入口，本页承载音质/音效、播放行为、后台与网络、歌词与设备、
-/// 内容与数据五组选项。设置页主体保持单列滚动，桌面端加最大宽度避免卡片
+/// 主设置页只保留入口，本页承载音质/音效、播放行为、后台与网络、
+/// 内容与数据四组选项；歌词相关设置已独立到设置一级入口「歌词设置」
+/// （issue #51）。设置页主体保持单列滚动，桌面端加最大宽度避免卡片
 /// 横跨整个窗口。
 class PlaybackSettingsPage extends StatelessWidget {
   const PlaybackSettingsPage({
@@ -19,15 +18,11 @@ class PlaybackSettingsPage extends StatelessWidget {
     required this.api,
     required this.auth,
     required this.player,
-    required this.showLyricPageSkipButtons,
   });
 
   final MusicApi api;
   final AuthController auth;
   final PlayerController player;
-
-  /// 由入口页按形态/车机模式计算后传入，见 [PlaybackSettingsSection]。
-  final bool showLyricPageSkipButtons;
 
   Future<void> _selectDefaultAudioQuality(BuildContext context) async {
     final quality = await showAudioQualitySheet(
@@ -38,24 +33,6 @@ class PlaybackSettingsPage extends StatelessWidget {
     );
     if (quality == null) return;
     await player.setAudioQuality(quality);
-  }
-
-  Future<void> _selectLyricMotionStyle(BuildContext context) async {
-    final style = await showLyricMotionStyleSheet(
-      context: context,
-      selected: player.lyricMotionStyle,
-    );
-    if (style == null) return;
-    await player.setLyricMotionStyle(style);
-  }
-
-  Future<void> _selectLyricStyle(BuildContext context) async {
-    final appearance = await showLyricStyleSheet(
-      context: context,
-      selected: player.lyricAppearance,
-    );
-    if (appearance == null) return;
-    await player.setLyricAppearance(appearance);
   }
 
   @override
@@ -78,12 +55,8 @@ class PlaybackSettingsPage extends StatelessWidget {
                 api: api,
                 auth: auth,
                 player: player,
-                showLyricPageSkipButtons: showLyricPageSkipButtons,
                 onSelectDefaultAudioQuality: () =>
                     _selectDefaultAudioQuality(context),
-                onSelectLyricMotionStyle: () =>
-                    _selectLyricMotionStyle(context),
-                onSelectLyricStyle: () => _selectLyricStyle(context),
               ),
             ],
           );

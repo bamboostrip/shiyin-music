@@ -259,6 +259,7 @@ class _LyricPlayerPageState extends State<LyricPlayerPage>
                 showTranslation: _showTranslation,
                 showRomanization: _showRomanization,
                 lyricScale: _lyricScale,
+                appearance: widget.player.lyricAppearance,
                 isPageVisible: widget.isPageVisible,
                 onLongPressLine: openLyricOffsetSheet,
               )
@@ -300,6 +301,7 @@ class _LyricPlayerPageState extends State<LyricPlayerPage>
                     showTranslation: _showTranslation,
                     showRomanization: _showRomanization,
                     lyricScale: _lyricScale,
+                    appearance: widget.player.lyricAppearance,
                     isPageVisible: widget.isPageVisible,
                     onLongPressLine: openLyricOffsetSheet,
                   )
