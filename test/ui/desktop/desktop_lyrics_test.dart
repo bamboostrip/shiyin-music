@@ -3080,6 +3080,47 @@ void main() {
     });
   });
 
+  group('首帧显示前先挂关闭拦截（防止快速连点开关堆出多个桌面歌词窗）', () {
+    test('正常：preventClose 先于 show 完成，返回 true', () async {
+      final order = <String>[];
+      var closing = false;
+      final shown = await showOverlayAfterPreventCloseArmed(
+        isClosing: () => closing,
+        preventClose: () async => order.add('preventClose'),
+        show: () async => order.add('show'),
+      );
+      expect(shown, isTrue);
+      expect(order, ['preventClose', 'show']);
+    });
+
+    test('preventClose 等待期间进入关闭流程：不得再 show', () async {
+      var closing = false;
+      final order = <String>[];
+      final shown = await showOverlayAfterPreventCloseArmed(
+        isClosing: () => closing,
+        preventClose: () async {
+          order.add('preventClose');
+          // 模拟 setPreventClose 回包前主窗 hide 的 WM_CLOSE 已触发关闭漏斗。
+          closing = true;
+        },
+        show: () async => order.add('show'),
+      );
+      expect(shown, isFalse);
+      expect(order, ['preventClose'], reason: '已进入关闭漏斗后不能再 show');
+    });
+
+    test('调用前已处于关闭流程：preventClose 与 show 都不执行', () async {
+      final order = <String>[];
+      final shown = await showOverlayAfterPreventCloseArmed(
+        isClosing: () => true,
+        preventClose: () async => order.add('preventClose'),
+        show: () async => order.add('show'),
+      );
+      expect(shown, isFalse);
+      expect(order, isEmpty);
+    });
+  });
+
   group('锁定态靠近悬浮「🔒 解锁」胶囊与鼠标动态穿透', () {
     /// 卡片带顶边的全局坐标 = 窗口顶边 + (恒定窗口高 - 卡片带高)。
     ///
