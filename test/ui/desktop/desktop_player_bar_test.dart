@@ -604,6 +604,33 @@ void main() {
       expect(player.desktopLyricsEnabled, isFalse);
     });
 
+    testWidgets('桌面歌词开关 250ms 节流：连点只触发一次，冷却后可再次切换', (
+      tester,
+    ) async {
+      final player = _FakePlayerController()
+        ..currentSong = _song
+        ..isDesktopLyricsSupported = true
+        ..desktopLyricsEnabled = false;
+      await _pumpBar(tester, player);
+
+      await tester.tap(find.byTooltip('开启桌面歌词'));
+      await tester.pump();
+      expect(player.setDesktopLyricsEnabledCalls, 1);
+      expect(player.desktopLyricsEnabled, isTrue);
+
+      // 250ms 内重复点击被节流忽略（避免快速连点灌爆子窗创建/关闭队列）。
+      await tester.tap(find.byTooltip('关闭桌面歌词'));
+      await tester.pump();
+      expect(player.setDesktopLyricsEnabledCalls, 1);
+      expect(player.desktopLyricsEnabled, isTrue);
+
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.tap(find.byTooltip('关闭桌面歌词'));
+      await tester.pump();
+      expect(player.setDesktopLyricsEnabledCalls, 2);
+      expect(player.desktopLyricsEnabled, isFalse);
+    });
+
     testWidgets('无歌曲时按钮禁用', (tester) async {
       final player = _FakePlayerController()
         ..currentSong = null

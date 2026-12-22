@@ -82,7 +82,16 @@ void BaseFlutterWindow::Close() {
   if (!handle) {
     return;
   }
-  PostMessage(handle, WM_SYSCOMMAND, SC_CLOSE, 0);
+  // LOCAL PATCH (shiyin): 直接投递 WM_CLOSE，不走 WM_SYSCOMMAND(SC_CLOSE)。
+  //
+  // 上游用 PostMessage(SC_CLOSE) 交由 DefWindowProc 再派生 WM_CLOSE。快速
+  // 反复创建/关闭桌面歌词子窗时实测偶发 SC_CLOSE 被 DefWindowProc 静默吞掉
+  // （窗口仍 enabled、样式不变，却再无 WM_CLOSE/WM_DESTROY，子引擎关闭漏斗
+  // 已跑完、主窗也已忘记该窗 → 永远残留可见的孤儿歌词窗）。直接 WM_CLOSE
+  // 与 window_manager 的 preventClose 拦截判据同源，且直达窗口过程销毁：
+  // - preventClose=true（歌词首帧后）：插件拦截并返回 -1，转 Dart 关闭漏斗；
+  // - preventClose=false（漏斗已解拦截）：插件放行，DefWindowProc 销毁窗口。
+  PostMessage(handle, WM_CLOSE, 0, 0);
 }
 
 void BaseFlutterWindow::Show() {
