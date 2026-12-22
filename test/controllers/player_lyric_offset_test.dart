@@ -570,6 +570,29 @@ void main() {
       restored.dispose();
     });
 
+    test('恢复完成前调的单曲偏移不被磁盘全局基准平移（重基增量）', () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_globalOffsetPrefsKey, 500);
+      await prefs.remove(_offsetPrefsKey);
+
+      final restored = buildController();
+      restored.currentSong = _song(1);
+      // 此刻恢复流程尚未完成（显示的全局为 0），用户把本曲调到 +0.5s。
+      await restored.setLyricOffset(kLyricOffsetStep);
+      await settle();
+
+      // 磁盘全局 +0.5s 生效，但用户刚调出的实际偏移仍是 +0.5s（不是 +1s）。
+      expect(restored.globalLyricOffset, kLyricOffsetStep);
+      expect(restored.lyricOffset, kLyricOffsetStep);
+      expect(restored.hasSongLyricOffset, isFalse, reason: '重基后增量归零应清掉单曲记录');
+
+      // 落盘收敛：全局键保留、单曲映射键删除。
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      expect(prefs.getInt(_globalOffsetPrefsKey), 500);
+      expect(prefs.getString(_offsetPrefsKey), isNull);
+      restored.dispose();
+    });
+
     test('重置全局偏移：键删除且所有歌曲回到无偏移', () async {
       final song1 = _song(1);
       controller.queue = [song1];

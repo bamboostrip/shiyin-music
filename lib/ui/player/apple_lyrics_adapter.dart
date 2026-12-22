@@ -74,13 +74,16 @@ Future<void> syncAppleLyricPreferences({
   required bool showTranslation,
   required bool showRomanization,
   required LyricAppearance appearance,
+  Object? syncScope,
 }) async {
-  final generation = ++_appleSyncGeneration;
+  final scope = syncScope ?? _defaultAppleSyncScope;
+  final generation = (_appleSyncGenerations[scope] ?? 0) + 1;
+  _appleSyncGenerations[scope] = generation;
   final prefs = LyricPreferences.instance;
   await prefs.seedShiyinDefaults();
   // 期间若有更新的同步请求（快速切换外观/字号等），丢弃本次旧值：
   // seedShiyinDefaults 的 await 可能乱序恢复，否则旧外观会晚到覆盖新值。
-  if (generation != _appleSyncGeneration) return;
+  if (generation != _appleSyncGenerations[scope]) return;
   // 所有 setter 先同步调用（内存值同步落定、避免并发调用交错写串），
   // 再统一等待磁盘写入完成。
   final pending = <Future<void>>[
@@ -115,8 +118,16 @@ Future<void> syncAppleLyricPreferences({
   await Future.wait(pending);
 }
 
-/// 适配层同步代次：只允许最后一次 [syncAppleLyricPreferences] 落值。
-int _appleSyncGeneration = 0;
+/// 顶层直接调用（含单测）共用的默认同步作用域。
+final Object _defaultAppleSyncScope = Object();
+
+/// 适配层同步代次：只允许同一作用域最后一次 [syncAppleLyricPreferences] 落值。
+///
+/// 按渲染实例隔离（[ShiyinAppleLyrics] 传自身 State 作 `syncScope`）：原先用
+/// 整进程静态计数，若同时存在两个实例（如桌面播放页与浮动歌词面板并存），
+/// 一方的在途同步会被另一方的新代次误判为过期而丢弃。Expando 弱引用作用域
+/// 对象，不阻止 State 回收。
+final Expando<int> _appleSyncGenerations = Expando<int>('appleLyricSync');
 
 /// 灵动样式行高下限（em）。
 ///
@@ -243,6 +254,7 @@ class _ShiyinAppleLyricsState extends State<ShiyinAppleLyrics> {
     showTranslation: widget.showTranslation,
     showRomanization: widget.showRomanization,
     appearance: widget.appearance,
+    syncScope: this,
   );
 
   /// 位置流（~200ms）与 player 通知（暂停时偏移调整等）都汇聚到这里。

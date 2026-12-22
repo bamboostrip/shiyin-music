@@ -1019,6 +1019,10 @@ class _LandscapeLyricPanelState extends State<LandscapeLyricPanel> {
           ? widget.player.lyricAppearance
           : LyricAppearance.defaults;
       setState(() {});
+      // 样式切换会改变驱动归属（灵动由 ShiyinAppleLyrics 自驱，标准/景深
+      // 走 flutter_lyric ticker）：除重建外必须同步 ticker 启停，否则从
+      // 灵动切回标准时 ticker 不重启、切到灵动时旧 ticker 继续空转。
+      _syncTicker();
       return;
     }
     if (motionStyle == LyricMotionStyle.lively) {

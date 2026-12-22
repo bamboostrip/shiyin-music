@@ -349,10 +349,35 @@ mixin _PlayerLyrics on _PlayerControllerBase {
   void _restoreLyricOffsets(SharedPreferences prefs) {
     final globalMs = prefs.getInt(_lyricGlobalOffsetSettingKey);
     if (!_globalLyricOffsetTouched && globalMs != null && globalMs != 0) {
-      globalLyricOffset = PlayerLyricOffsetLogic.clamp(
+      final restored = PlayerLyricOffsetLogic.clamp(
         Duration(milliseconds: globalMs),
         kLyricOffsetLimit,
       );
+      // 启动窗口内用户可能已经在恢复完成前调过单曲偏移：这些增量是基于
+      // 当时显示的全局（初始 0）算出的，若直接补上磁盘里的非零全局，该曲
+      // 实际偏移会被额外平移（与「内存优先」同类的竞态）。这里把已存在的
+      // 内存增量整体平移 -restored，保持用户刚调出的实际偏移不变；随后
+      // 补一次落盘，让全局键与平移后的映射在磁盘上一起收敛。
+      final bool rebased = _lyricOffsets.isNotEmpty;
+      if (rebased) {
+        final int shiftMs = restored.inMilliseconds;
+        for (final key in _lyricOffsets.keys.toList()) {
+          final int next = _lyricOffsets[key]! - shiftMs;
+          if (next == 0) {
+            _lyricOffsets.remove(key);
+          } else {
+            _lyricOffsets[key] = next;
+          }
+        }
+      }
+      globalLyricOffset = restored;
+      if (rebased) {
+        if (_lyricOffsetPersistDebounce != null) {
+          _lyricOffsetPersistDirty = true;
+        } else {
+          unawaited(_persistLyricOffsets());
+        }
+      }
     }
     final raw = prefs.getString(_lyricOffsetsSettingKey);
     if (raw == null || raw.isEmpty) return;
