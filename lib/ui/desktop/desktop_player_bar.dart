@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -1044,19 +1046,41 @@ class _EffectsButton extends StatelessWidget {
 /// 右区：桌面歌词显隐开关（二态：开启/关闭）。
 /// 锁定/解锁由悬浮窗胶囊、托盘或设置页负责；锁定时也可在此隐藏歌词，
 /// 重新开启时沿用已持久化的锁定状态。
-class _DesktopLyricsButton extends StatelessWidget {
+class _DesktopLyricsButton extends StatefulWidget {
   const _DesktopLyricsButton({required this.player, required this.song});
 
   final PlayerController player;
   final Song? song;
 
   @override
+  State<_DesktopLyricsButton> createState() => _DesktopLyricsButtonState();
+}
+
+class _DesktopLyricsButtonState extends State<_DesktopLyricsButton> {
+  /// 快速连点节流：一次开关对应一次子窗创建/关闭（含几百毫秒引擎启动 +
+  /// 设置写盘），250ms 内的重复点击忽略，避免连续双击把窗口队列灌爆。
+  static const Duration _toggleThrottle = Duration(milliseconds: 250);
+  Timer? _throttleTimer;
+
+  @override
+  void dispose() {
+    _throttleTimer?.cancel();
+    super.dispose();
+  }
+
+  void _toggle(bool enabled) {
+    if (_throttleTimer?.isActive ?? false) return;
+    _throttleTimer = Timer(_toggleThrottle, () {});
+    widget.player.setDesktopLyricsEnabled(!enabled);
+  }
+
+  @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return AnimatedBuilder(
-      animation: player,
+      animation: widget.player,
       builder: (context, _) {
-        final enabled = player.desktopLyricsEnabled;
+        final enabled = widget.player.desktopLyricsEnabled;
         final String tooltip;
         final IconData iconData;
         final Color color;
@@ -1066,16 +1090,12 @@ class _DesktopLyricsButton extends StatelessWidget {
           tooltip = '关闭桌面歌词';
           iconData = Icons.lyrics_rounded;
           color = colorScheme.primary;
-          onPressed = song == null
-              ? null
-              : () => player.setDesktopLyricsEnabled(false);
+          onPressed = widget.song == null ? null : () => _toggle(enabled);
         } else {
           tooltip = '开启桌面歌词';
           iconData = Icons.lyrics_outlined;
           color = colorScheme.onSurface;
-          onPressed = song == null
-              ? null
-              : () => player.setDesktopLyricsEnabled(true);
+          onPressed = widget.song == null ? null : () => _toggle(enabled);
         }
 
         return IconButton(
