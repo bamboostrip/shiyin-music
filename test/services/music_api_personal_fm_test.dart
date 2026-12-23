@@ -45,6 +45,13 @@ class _FakePersonalFmClient implements ApiClientInterface {
   }) async => throw UnimplementedError();
 
   @override
+  Future<dynamic> postEnvelope(
+    String path, {
+    Map<String, Object?> query = const {},
+    Map<String, Object?>? body,
+  }) => post(path, query: query, body: body);
+
+  @override
   void close() {}
 }
 
@@ -229,6 +236,13 @@ class _RecordingSongUrlClient implements ApiClientInterface {
     Map<String, Object?> query = const {},
     Map<String, Object?>? body,
   }) async => throw UnimplementedError();
+
+  @override
+  Future<dynamic> postEnvelope(
+    String path, {
+    Map<String, Object?> query = const {},
+    Map<String, Object?>? body,
+  }) => post(path, query: query, body: body);
 
   @override
   void close() {}

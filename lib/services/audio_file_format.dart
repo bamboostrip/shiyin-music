@@ -73,3 +73,29 @@ Future<({AudioFileFormat format, int offset})> inspectAudioFile(
     await reader.close();
   }
 }
+
+/// 下载落盘前的音频内容校验（移植自上游 `2fed4b66` + `d5834488` 的校验部分）。
+///
+/// 扩展名或 HTTP 200 本身都不能证明拿到的是音频：音源限额/风控时常见
+/// 「200 + HTML/JSON 错误页」或空/超短响应。返回识别出的音频扩展名
+/// （不含点），不是可信音频时返回 null。
+///
+/// 本 fork 的下载源只有 mp3/flac 两种，因此只认这两种，并按
+/// [inspectAudioFile] 给出的数据起始偏移校验最小有效长度：
+/// - mp3：`length - offset >= 24`（至少容纳一个完整帧头 + 帧数据，排除
+///   只有 4 字节同步字的垃圾）；
+/// - flac：`length - offset > 42`（`fLaC` + 至少 STREAMINFO 块体）。
+///
+/// 与 `DownloadController.repairDownloadedFiles` 的口径区分：这里是**新落盘**
+/// 的拒绝条件；旧库修复对不支持的旧文件仍是「跳过、不删」。
+Future<String?> audioExtension(File file) async {
+  final info = await inspectAudioFile(file.path);
+  final length = await file.length();
+  if (info.format == AudioFileFormat.mp3 && length - info.offset >= 24) {
+    return 'mp3';
+  }
+  if (info.format == AudioFileFormat.flac && length - info.offset > 42) {
+    return 'flac';
+  }
+  return null;
+}

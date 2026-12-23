@@ -894,6 +894,10 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   /// （sleep 30 分钟无法真实等待，见 `setListenClockForTest`）。
   DateTime Function() _listenClock = DateTime.now;
   bool _isReportingListenTime = false;
+
+  /// 听歌等级上报的本地账本（单调递增基线，秒）及其所属会话标识。
+  int _gradeLedgerSeconds = 0;
+  String? _gradeLedgerSession;
   int _seekSerial = 0;
   bool _isSeeking = false;
   bool _isScrubbing = false;

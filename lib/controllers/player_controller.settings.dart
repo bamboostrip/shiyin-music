@@ -971,7 +971,7 @@ mixin _PlayerSettings on _PlayerControllerBase {
   /// 把距上次锚点的听歌时长增量写入本地统计。
   ///
   /// 与服务端上报完全解耦：未登录、接口失败时统计照常增长（此前只在
-  /// `addListeningTime` 成功后才按整 5 分钟累加，导致统计恒为 0）。
+  /// `/listen/timeadd` 上报成功后才按整 5 分钟累加，导致统计恒为 0）。
   ///
   /// 周期 tick 走节流（[force] = false，满 [_statsListenFlushInterval] 才写）；
   /// 暂停/切歌/关闭开关/上报结束等需要立即结清的场景传 [force] = true。
@@ -998,6 +998,8 @@ mixin _PlayerSettings on _PlayerControllerBase {
     _listenTimeHeartbeat = null;
     _listenTimeHeartbeatPosition = null;
     _pendingListenTime = Duration.zero;
+    _gradeLedgerSeconds = 0;
+    _gradeLedgerSession = null;
     _listenTimeTimer?.cancel();
     _listenTimeTimer = null;
     // 重置要落盘：只清内存的话，下次启动会把旧余量读回来（关闭开关后
@@ -1026,7 +1028,31 @@ mixin _PlayerSettings on _PlayerControllerBase {
 
     _isReportingListenTime = true;
     try {
-      await _api.addListeningTime();
+      // 上报模式需要同时传 d_sec（服务端基线累计秒数）与 diff_sec（新增秒数），
+      // 否则接口只会查询听歌等级而不会累加时长。先查询基线再上报。
+      final deltaSeconds = _listenTimeReportInterval.inSeconds;
+      final sessionKey = _api.clientSessionId;
+      if (_gradeLedgerSession != sessionKey) {
+        _gradeLedgerSeconds = 0;
+        _gradeLedgerSession = sessionKey;
+      }
+      final serverSeconds = await _api.listeningGradeSeconds();
+      if (serverSeconds == null) {
+        throw StateError('听歌等级基线无效');
+      }
+      final baseline = serverSeconds > _gradeLedgerSeconds
+          ? serverSeconds
+          : _gradeLedgerSeconds;
+      final accepted = await _api.reportListeningTime(
+        baselineSeconds: baseline,
+        deltaSeconds: deltaSeconds,
+      );
+      if (!accepted) {
+        throw StateError(
+          '听歌等级时长上报被服务端拒绝 (d_sec=$baseline, diff_sec=$deltaSeconds)',
+        );
+      }
+      _gradeLedgerSeconds = baseline + deltaSeconds;
       // 请求在途期间可能经历休眠：结清余量前再吸收一次空档，否则休眠
       // 时长会被算进余量并触发连续补报。
       _absorbListenTimeStall();

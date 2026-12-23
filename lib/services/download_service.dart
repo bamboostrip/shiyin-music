@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:path_provider/path_provider.dart';
@@ -698,14 +700,31 @@ class DownloadService {
     // .part 带 cacheKey：不同歌曲清洗出同名文件（大小写变体/非法字符
     // 归一）时若共用 partPath，并发下载会互相写对方的半成品。
     final partPath = '$targetPath.$key.part';
+    final partFile = File(partPath);
+    // 续传版本标识 sidecar（强 ETag + 资源指纹，见 [downloadWithResume]）。
+    final validatorFile = File(_resumeValidatorPath(partPath));
     // 升级迁移：旧版 partPath 为 $targetPath.part（不带 key），新版无法
     // 复用，残留即垃圾。首次遇到顺手删除，避免公共 Download 目录堆积。
     final legacyPart = File('$targetPath.part');
-    if (legacyPart.path != partPath && legacyPart.existsSync()) {
-      try {
-        await legacyPart.delete();
-      } catch (_) {}
+    if (legacyPart.path != partPath) {
+      if (legacyPart.existsSync()) {
+        try {
+          await legacyPart.delete();
+        } catch (_) {}
+      }
+      final legacyValidator = File(_resumeValidatorPath(legacyPart.path));
+      if (legacyValidator.existsSync()) {
+        try {
+          await legacyValidator.delete();
+        } catch (_) {}
+      }
     }
+    final resourceFingerprint = resumeResourceFingerprint(
+      source: task.song.source.name,
+      hash: task.song.hash,
+      quality: task.quality.apiValue,
+      url: task.url,
+    );
     final cancelToken = CancelToken();
     // 注册表按 kind:cacheKey 隔离：下载与播放缓存写不同目录的 .part，
     // 同歌同音质可并行；若共用平键会互相覆盖取消令牌注册。
@@ -721,15 +740,21 @@ class DownloadService {
           partPath: partPath,
           onProgress: task.onProgress,
           cancelToken: cancelToken,
+          resourceFingerprint: resourceFingerprint,
         );
       } on DioException catch (error) {
         // 416 Range Not Satisfiable：.part 比远端资源还长（脏数据），
-        // 删掉整包重下，否则该任务永久失败。
+        // 删掉整包重下，否则该任务永久失败。版本 sidecar 一并清掉。
         if (error.response?.statusCode == 416) {
           try {
             await File(partPath).delete();
           } on Exception {
             // 删除失败（被占用等）：交给下一次重试再清。
+          }
+          try {
+            await validatorFile.delete();
+          } on Exception {
+            // 同上：sidecar 清理失败交给下一次重试。
           }
           await downloadWithResume(
             dio: _dio,
@@ -737,10 +762,32 @@ class DownloadService {
             partPath: partPath,
             onProgress: task.onProgress,
             cancelToken: cancelToken,
+            resourceFingerprint: resourceFingerprint,
           );
         } else {
           rethrow;
         }
+      }
+
+      // 落盘前内容校验（上游 2fed4b66 + d5834488 的校验部分）：HTTP 200
+      // 不等于音频，空/超短文件、HTML/JSON 错误页一律拒绝。用户下载与播放
+      // 缓存共用本路径，两者都会被拦下。失败删掉 .part 与 sidecar，不留垃圾。
+      //
+      // 旧库修复（DownloadController.repairDownloadedFiles）对不支持的旧
+      // 文件仍是「跳过、不删」，口径只在这里的新落盘路径生效。
+      final audioExt = await audioExtension(partFile);
+      if (audioExt == null) {
+        try {
+          if (partFile.existsSync()) await partFile.delete();
+        } on FileSystemException catch (error) {
+          debugPrint('[DownloadService] 删除非法下载内容失败（已忽略）: $error');
+        }
+        try {
+          if (validatorFile.existsSync()) await validatorFile.delete();
+        } on FileSystemException catch (error) {
+          debugPrint('[DownloadService] 删除版本标识失败（已忽略）: $error');
+        }
+        throw const FormatException('下载内容不是可识别的音频');
       }
 
       // 下载完成，重命名 .part 为最终文件。目标已存在且**音频长度**与本次
@@ -771,8 +818,22 @@ class DownloadService {
 
       return outputPath;
     } finally {
-      _cancelTokens.remove(registryKey);
-      _partPaths.remove(registryKey);
+      try {
+        // 取消：删掉半成品（上游口径：取消不保留可续传状态）。
+        if (cancelToken.isCancelled && partFile.existsSync()) {
+          await partFile.delete();
+        }
+        // part 已不存在（成功 rename / 校验失败删除 / 取消删除）时同步清
+        // sidecar，不留孤儿 `.etag`。
+        if (!partFile.existsSync() && validatorFile.existsSync()) {
+          await validatorFile.delete();
+        }
+      } on FileSystemException catch (error) {
+        debugPrint('[DownloadService] 清理临时文件失败（已忽略）: $error');
+      } finally {
+        _cancelTokens.remove(registryKey);
+        _partPaths.remove(registryKey);
+      }
     }
   }
 
@@ -963,7 +1024,49 @@ class DownloadService {
     return statusCode == HttpStatus.partialContent ? existingPartLength : 0;
   }
 
+  /// 强 ETag 语法（RFC 9110）：双引号包裹的 opaque-tag。弱 ETag
+  /// （`W/"..."`）或缺失不接受——只有强校验值才能证明 206 追加的是同一
+  /// 版本字节（上游 `7ec968a2`）。
+  static final RegExp _strongEtag = RegExp(r'^"[!#-~]*"$');
+
+  /// 续传资源指纹：来源 / hash / 请求音质 / 请求 URL 的 sha256。
+  ///
+  /// 与 sidecar 中的强 ETag 一起证明「这份 .part 属于哪个资源」：换歌、
+  /// 换音质、换签名 URL 都视为不同资源，不续传。
+  @visibleForTesting
+  static String resumeResourceFingerprint({
+    required String source,
+    required String hash,
+    required String quality,
+    required String url,
+  }) {
+    final identity = jsonEncode([source, hash, quality, url]);
+    return sha256.convert(utf8.encode(identity)).toString();
+  }
+
+  /// 续传版本标识 sidecar 路径：与 `.part` 同级，`<partPath>.etag`。
+  static String _resumeValidatorPath(String partPath) => '$partPath.etag';
+
+  static Future<void> _deleteIfExists(File file) async {
+    try {
+      if (await file.exists()) await file.delete();
+    } on FileSystemException catch (error) {
+      debugPrint('[DownloadService] 清理临时文件失败（已忽略）: $error');
+    }
+  }
+
   /// 流式下载到 .part，支持正确的断点续传（见 [resolveResumeOffset]）。
+  ///
+  /// 防音源换版串拼（上游 `7ec968a2`）：`.part` 旁放 `$partPath.etag`
+  /// sidecar，两行内容 = 资源指纹 + 强 ETag。
+  /// - 只有 part 与 sidecar 同时存在、指纹匹配、强 ETag 合法才续传，
+  ///   请求头同时带 `Range` 与 `If-Range`；旧 `.part` 无 sidecar 时从头
+  ///   重下（不报错、不删用户成品）；
+  /// - 某些 CDN 忽略 If-Range 仍回 206：响应 ETag 与记录不符则取消流、
+  ///   offset 归零重下；
+  /// - `offset == 0` 时先截断旧 part（FileMode.write），再写 sidecar；
+  ///   响应无强 ETag 则删掉旧 sidecar（下次不可续传）；
+  /// - 取消时删 part 与 sidecar。
   @visibleForTesting
   static Future<void> downloadWithResume({
     required Dio dio,
@@ -971,64 +1074,173 @@ class DownloadService {
     required String partPath,
     void Function(int received, int total)? onProgress,
     CancelToken? cancelToken,
+    String? resourceFingerprint,
   }) async {
     final partFile = File(partPath);
+    final validator = File(_resumeValidatorPath(partPath));
+    final resource = resourceFingerprint ??
+        resumeResourceFingerprint(
+          source: '',
+          hash: '',
+          quality: '',
+          url: url,
+        );
     final existingLength =
         partFile.existsSync() ? await partFile.length() : 0;
 
-    final response = await dio.get<ResponseBody>(
-      url,
-      options: Options(
-        responseType: ResponseType.stream,
-        // 酷狗 CDN 校验 UA（与播放代理注入的一致），缺失会 403。
-        headers: <String, dynamic>{
-          HttpHeaders.userAgentHeader: AppConfig.kugouUserAgent,
-          if (existingLength > 0)
-            HttpHeaders.rangeHeader: 'bytes=$existingLength-',
-        },
-      ),
-      cancelToken: cancelToken,
-    );
-    final body = response.data;
-    if (body == null) {
-      throw StateError('下载响应为空');
+    var offset = 0;
+    String? tag;
+    if (existingLength > 0 &&
+        validator.existsSync() &&
+        await validator.length() <= 4096) {
+      try {
+        final lines = await validator.readAsLines();
+        if (lines.length == 2 &&
+            lines.first == resource &&
+            _strongEtag.hasMatch(lines.last)) {
+          tag = lines.last;
+          offset = existingLength;
+        }
+      } on FileSystemException {
+        // 旧断点或损坏的版本标识不能证明资源一致，从头请求。
+      }
     }
-    final startOffset = resolveResumeOffset(
-      existingPartLength: existingLength,
-      statusCode: response.statusCode ?? 0,
-    );
-    // 200（服务器忽略 Range）时整包重写；206 时在已有 .part 之后追加。
-    final sink = partFile.openSync(
-      mode: startOffset > 0 ? FileMode.append : FileMode.write,
-    );
-    var received = 0;
-    // 206 的 contentLength 是"本次剩余字节数"，+startOffset 还原整包大小。
-    final contentTotal = body.contentLength;
-    // 期望总长：已知时用于截断校验。未知（-1）则跳过校验，保持旧行为。
-    final expectedTotal = contentTotal >= 0 ? startOffset + contentTotal : null;
+
+    Future<Response<ResponseBody>> request() => dio.get<ResponseBody>(
+          url,
+          options: Options(
+            responseType: ResponseType.stream,
+            // 酷狗 CDN 校验 UA（与播放代理注入的一致），缺失会 403。
+            headers: <String, dynamic>{
+              HttpHeaders.userAgentHeader: AppConfig.kugouUserAgent,
+              if (offset > 0) HttpHeaders.rangeHeader: 'bytes=$offset-',
+              if (offset > 0) HttpHeaders.ifRangeHeader: tag!,
+            },
+          ),
+          cancelToken: cancelToken,
+        );
+
     try {
-      await for (final chunk in body.stream) {
-        sink.writeFromSync(chunk);
-        received += chunk.length;
-        onProgress?.call(
-          startOffset + received,
-          contentTotal >= 0 ? startOffset + contentTotal : 0,
+      Response<ResponseBody> response;
+      try {
+        response = await request();
+      } on DioException catch (error) {
+        // 416 Range Not Satisfiable：.part 比远端资源还长（脏数据），
+        // 删掉整包重下，否则该任务永久失败（只重试一次）。
+        if (offset == 0 ||
+            error.response?.statusCode !=
+                HttpStatus.requestedRangeNotSatisfiable) {
+          rethrow;
+        }
+        offset = 0;
+        tag = null;
+        await _deleteIfExists(partFile);
+        await _deleteIfExists(validator);
+        response = await request();
+      }
+      var body = response.data;
+      if (body == null) {
+        throw StateError('下载响应为空');
+      }
+      // 某些 CDN 忽略 If-Range 仍返回 206：未确认版本时不能把新版本字节
+      // 追加到旧版本 .part 后面，取消流、清掉版本标识后从头重下。
+      if (offset > 0 &&
+          response.statusCode == HttpStatus.partialContent &&
+          response.headers.value(HttpHeaders.etagHeader) != tag) {
+        await body.stream.listen(null).cancel();
+        offset = 0;
+        tag = null;
+        response = await request();
+        body = response.data;
+        if (body == null) {
+          throw StateError('下载响应为空');
+        }
+      }
+      // 错误页拒绝（内容类型的维度）：HTML/JSON 错误页即使 HTTP 200 也不
+      // 写盘。大小写与参数（`text/html; charset=utf-8`）都按媒体类型前缀识别。
+      final contentType = response.headers
+              .value(HttpHeaders.contentTypeHeader)
+              ?.trim()
+              .toLowerCase() ??
+          '';
+      if (contentType.startsWith('text/html') ||
+          contentType.startsWith('application/json')) {
+        await body.stream.listen(null).cancel();
+        throw const FormatException('服务器返回错误页面');
+      }
+      // 服务器忽略 Range 返回 200 时整包重写（resolveResumeOffset 返回 0）。
+      offset = resolveResumeOffset(
+        existingPartLength: offset,
+        statusCode: response.statusCode ?? 0,
+      );
+      // 200（服务器忽略 Range）时整包重写；206 时在已有 .part 之后追加。
+      final sink = partFile.openSync(
+        mode: offset > 0 ? FileMode.append : FileMode.write,
+      );
+      var received = 0;
+      // 206 的 contentLength 是"本次剩余字节数"，+offset 还原整包大小。
+      final contentTotal = body.contentLength;
+      // 期望总长：已知时用于截断校验。未知（-1）则跳过校验，保持旧行为。
+      final expectedTotal = contentTotal >= 0 ? offset + contentTotal : null;
+      var cancelled = false;
+      try {
+        if (offset == 0) {
+          // 先截断旧 part（openSync FileMode.write 已截断）再写 sidecar：
+          // 进程中断也不会把旧内容当成新版本。仅接受强 ETag。
+          final next = response.headers.value(HttpHeaders.etagHeader);
+          if (next != null && _strongEtag.hasMatch(next)) {
+            // 先删旧 sidecar 再写新的：写失败/中断时没有 sidecar 只会
+            // 退化到整包重下，不会拿旧版本标识去续新版本 part。
+            await _deleteIfExists(validator);
+            await validator.writeAsString('$resource\n$next', flush: true);
+          } else {
+            await _deleteIfExists(validator);
+          }
+        }
+        await for (final chunk in body.stream) {
+          if (cancelToken != null && cancelToken.isCancelled) {
+            throw cancelToken.cancelError ??
+                DioException.requestCancelled(
+                  requestOptions: response.requestOptions,
+                  reason: '下载已取消',
+                );
+          }
+          sink.writeFromSync(chunk);
+          received += chunk.length;
+          onProgress?.call(
+            offset + received,
+            contentTotal >= 0 ? offset + contentTotal : 0,
+          );
+        }
+        await sink.flush();
+      } catch (_) {
+        cancelled = cancelToken?.isCancelled ?? false;
+        rethrow;
+      } finally {
+        await sink.close();
+        if (cancelled) {
+          await _deleteIfExists(partFile);
+          await _deleteIfExists(validator);
+        }
+      }
+      if (received == 0 && offset == 0) {
+        throw StateError('下载内容为空');
+      }
+      // 截断校验：流“干净结束”但字节不足时不 rename，保留 .part 供续传。
+      // 弱网/代理提前 FIN 即落在此分支，避免残缺文件被当完整落盘。
+      if (expectedTotal != null && offset + received != expectedTotal) {
+        throw StateError(
+          '下载不完整：已收 ${offset + received}，期望 $expectedTotal，'
+          '保留半成品供续传',
         );
       }
-      await sink.flush();
-    } finally {
-      await sink.close();
-    }
-    if (received == 0 && startOffset == 0) {
-      throw StateError('下载内容为空');
-    }
-    // 截断校验：流“干净结束”但字节不足时不 rename，保留 .part 供续传。
-    // 弱网/代理提前 FIN 即落在此分支，避免残缺文件被当完整落盘。
-    if (expectedTotal != null && startOffset + received != expectedTotal) {
-      throw StateError(
-        '下载不完整：已收 ${startOffset + received}，期望 $expectedTotal，'
-        '保留半成品供续传',
-      );
+    } catch (_) {
+      // 取消时清理 part 与 sidecar（覆盖请求阶段/建连阶段被取消）。
+      if (cancelToken != null && cancelToken.isCancelled) {
+        await _deleteIfExists(partFile);
+        await _deleteIfExists(validator);
+      }
+      rethrow;
     }
   }
 
@@ -1123,15 +1335,37 @@ class DownloadService {
   ///
   /// [excludePaths] 中的文件跳过（在播文件）；`.part` 半成品默认跳过——
   /// 在途任务结束会自己 rename，删了必失败；超过 24h 的孤儿 part（崩溃
-  /// 残留）才顺手回收，避免无限堆积。
+  /// 残留）才顺手回收，避免无限堆积。`.part.etag` 续传版本 sidecar 跟随
+  /// 对应 part：在途/新鲜 part 的 sidecar 保留，part 缺失或过期时一并删。
   Future<void> clearPlayCacheDir({Set<String> excludePaths = const {}}) async {
     final dir = await playCacheDir();
     if (!dir.existsSync()) return;
     final inFlightParts = Set.of(_partPaths.values);
+    bool isFreshPart(File part) {
+      try {
+        final stat = part.statSync();
+        return DateTime.now().difference(stat.modified) <
+            const Duration(hours: 24);
+      } catch (_) {
+        return true;
+      }
+    }
+
     await for (final entity in dir.list()) {
       if (entity is! File) continue;
       final path = entity.path;
       if (excludePaths.contains(path)) continue;
+      if (path.endsWith('.part.etag')) {
+        final partPath = path.substring(0, path.length - '.etag'.length);
+        if (inFlightParts.contains(partPath)) continue;
+        final part = File(partPath);
+        // part 仍在且未过期 → part 不会被清，sidecar 也要留着供续传。
+        if (part.existsSync() && isFreshPart(part)) continue;
+        try {
+          await entity.delete();
+        } catch (_) {}
+        continue;
+      }
       if (path.endsWith('.part')) {
         if (inFlightParts.contains(path)) continue;
         try {
@@ -1147,6 +1381,13 @@ class DownloadService {
       try {
         await entity.delete();
       } catch (_) {}
+      if (path.endsWith('.part')) {
+        // 删 part 时一并删 sidecar，避免留下孤儿 `.etag`。
+        try {
+          final validator = File(_resumeValidatorPath(path));
+          if (validator.existsSync()) await validator.delete();
+        } catch (_) {}
+      }
     }
   }
 

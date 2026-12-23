@@ -77,6 +77,15 @@ class RustApiClient implements ApiClientInterface {
     return _request('POST', path, query, body);
   }
 
+  @override
+  Future<dynamic> postEnvelope(
+    String path, {
+    Map<String, Object?> query = const {},
+    Map<String, Object?>? body,
+  }) {
+    return _request('POST', path, query, body, unwrap: false);
+  }
+
   /// 播放主链路统一超时：Rust 引擎弱网下可能不返回，不加超时 playSong
   /// 会无限挂起，智能降级/重试拿不到错误。取 20s 给长尾留余量；
   /// 超时转为 408 ApiException 进正常错误处理链。
@@ -106,8 +115,9 @@ class RustApiClient implements ApiClientInterface {
     String method,
     String path,
     Map<String, Object?> query,
-    Map<String, Object?>? body,
-  ) async {
+    Map<String, Object?>? body, {
+    bool unwrap = true,
+  }) async {
     final queryJson = jsonEncode(
       query.map((k, v) => MapEntry(k, v?.toString() ?? '')),
     );
@@ -123,7 +133,7 @@ class RustApiClient implements ApiClientInterface {
       ).timeout(_requestTimeout);
       if (result.isEmpty || result == 'null') return null;
       final decoded = await _decodeBody(result);
-      return unwrapData(decoded);
+      return unwrap ? unwrapData(decoded) : decoded;
     } on TimeoutException {
       throw ApiException('请求超时，请检查网络后重试', statusCode: 408);
     } catch (e) {

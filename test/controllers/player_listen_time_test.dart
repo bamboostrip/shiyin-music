@@ -147,16 +147,48 @@ class _EngineAudioHandler extends Fake implements MusicAudioHandler {
 }
 
 class _MockMusicApi extends Fake implements MusicApi {
-  int addListeningTimeCalls = 0;
+  String? sessionIdValue = 'session-a';
 
-  /// 非 null 时 `addListeningTime` 抛该异常（模拟断网/服务端失败）。
-  Object? addListeningTimeError;
+  int listeningGradeSecondsCalls = 0;
+  int reportListeningTimeCalls = 0;
+
+  /// 查询模式返回的服务端累计听歌秒数基线（null 模拟未登录/响应无效）。
+  int? serverSeconds = 1000;
+
+  /// 非 null 时查询/上报抛该异常（模拟断网/服务端失败）。
+  Object? error;
+
+  /// 非 null 时仅上报阶段抛该异常（查询成功但上报失败）。
+  Object? reportOnlyError;
+
+  /// 上报模式是否被服务端接受。
+  bool reportAccepted = true;
+
+  final List<int> reportedBaselines = [];
+  final List<int> reportedDeltas = [];
 
   @override
-  Future<void> addListeningTime() async {
-    addListeningTimeCalls++;
-    final error = addListeningTimeError;
-    if (error != null) throw error;
+  String? get clientSessionId => sessionIdValue;
+
+  @override
+  Future<int?> listeningGradeSeconds() async {
+    listeningGradeSecondsCalls++;
+    final failure = error;
+    if (failure != null) throw failure;
+    return serverSeconds;
+  }
+
+  @override
+  Future<bool> reportListeningTime({
+    required int baselineSeconds,
+    required int deltaSeconds,
+  }) async {
+    reportListeningTimeCalls++;
+    final failure = error ?? reportOnlyError;
+    if (failure != null) throw failure;
+    reportedBaselines.add(baselineSeconds);
+    reportedDeltas.add(deltaSeconds);
+    return reportAccepted;
   }
 
   @override
@@ -270,7 +302,8 @@ void main() {
     await c.reportListeningTimeForTest();
     await settle();
 
-    expect(api!.addListeningTimeCalls, 1, reason: '超过周期应上报一次');
+    expect(api!.reportListeningTimeCalls, 1, reason: '超过周期应上报一次');
+    expect(api!.listeningGradeSecondsCalls, 1, reason: '上报前应先查询服务端基线');
     final stats = await PlaybackStatsService().getStats();
     expect(
       stats.totalListenTime,
@@ -296,6 +329,138 @@ void main() {
       remainder.inMilliseconds,
       reason: '上报成功后的余量必须落盘',
     );
+  });
+
+  test('上报请求携带服务端基线与 5min 增量', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      _pendingKey: 10 * 60 * 1000,
+    });
+    final c = create();
+    await settle();
+    api!.serverSeconds = 12345;
+
+    await c.reportListeningTimeForTest();
+    await settle();
+
+    expect(api!.listeningGradeSecondsCalls, 1);
+    expect(api!.reportListeningTimeCalls, 1);
+    expect(api!.reportedBaselines.single, 12345);
+    expect(api!.reportedDeltas.single, 300);
+    expect(
+      c.pendingListenTimeForTest,
+      const Duration(minutes: 5),
+      reason: '接受后按 5min 推进水位',
+    );
+  });
+
+  test('服务端拒绝上报：不推进水位、余量原样保留', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      _pendingKey: 10 * 60 * 1000,
+    });
+    final c = create();
+    await settle();
+    api!.reportAccepted = false;
+
+    await c.reportListeningTimeForTest();
+    await settle();
+
+    expect(api!.reportListeningTimeCalls, 1);
+    expect(
+      c.pendingListenTimeForTest,
+      const Duration(minutes: 10),
+      reason: '被拒绝时不能推进 5min 水位',
+    );
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getInt(_pendingKey), 10 * 60 * 1000);
+  });
+
+  test('基线查询无效（未登录/响应无效）：不上报、不推进水位', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      _pendingKey: 10 * 60 * 1000,
+    });
+    final c = create();
+    await settle();
+    api!.serverSeconds = null;
+
+    await c.reportListeningTimeForTest();
+    await settle();
+
+    expect(api!.listeningGradeSecondsCalls, 1);
+    expect(api!.reportListeningTimeCalls, 0);
+    expect(c.pendingListenTimeForTest, const Duration(minutes: 10));
+  });
+
+  test('基线取 max(服务端, 本地账本)：服务端回退时按账本续报', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      _pendingKey: 15 * 60 * 1000,
+    });
+    final c = create();
+    await settle();
+
+    api!.serverSeconds = 1000;
+    await c.reportListeningTimeForTest();
+    await settle();
+    expect(api!.reportedBaselines, [1000]);
+    expect(
+      c.pendingListenTimeForTest,
+      const Duration(minutes: 10),
+    );
+
+    // 服务端基线回退（缓存/多端同步延迟）：应按本地账本 1000+300=1300 报。
+    api!.serverSeconds = 900;
+    await c.reportListeningTimeForTest();
+    await settle();
+
+    expect(api!.reportedBaselines, [1000, 1300]);
+    expect(api!.reportedDeltas, [300, 300]);
+    expect(
+      c.pendingListenTimeForTest,
+      const Duration(minutes: 5),
+    );
+  });
+
+  test('上报阶段抛异常：不推进水位，账本不增长', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      _pendingKey: 10 * 60 * 1000,
+    });
+    final c = create();
+    await settle();
+    api!.reportOnlyError = Exception('timeout');
+
+    await c.reportListeningTimeForTest();
+    await settle();
+
+    expect(api!.reportListeningTimeCalls, 1);
+    expect(c.pendingListenTimeForTest, const Duration(minutes: 10));
+
+    // 恢复后以服务端基线重新上报，说明失败未污染账本。
+    api!.reportOnlyError = null;
+    api!.serverSeconds = 500;
+    await c.reportListeningTimeForTest();
+    await settle();
+    expect(api!.reportedBaselines, [500]);
+  });
+
+  test('clientSessionId 变化时账本清零，按新会话服务端基线重算', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      _pendingKey: 15 * 60 * 1000,
+    });
+    final c = create();
+    await settle();
+
+    api!.sessionIdValue = 'session-a';
+    api!.serverSeconds = 1000;
+    await c.reportListeningTimeForTest();
+    await settle();
+    expect(api!.reportedBaselines, [1000]);
+
+    // 切号：新会话服务端基线更低，但账本已清零，不能沿用旧账号的 1300。
+    api!.sessionIdValue = 'session-b';
+    api!.serverSeconds = 200;
+    await c.reportListeningTimeForTest();
+    await settle();
+
+    expect(api!.reportedBaselines, [1000, 200]);
   });
 
   test('关闭听歌时长开关（重置）清零并落盘', () async {
@@ -324,12 +489,13 @@ void main() {
     });
     final c = create();
     await settle();
-    api!.addListeningTimeError = Exception('network down');
+    api!.error = Exception('network down');
 
     await c.reportListeningTimeForTest();
     await settle();
 
-    expect(api!.addListeningTimeCalls, 1);
+    expect(api!.listeningGradeSecondsCalls, 1);
+    expect(api!.reportListeningTimeCalls, 0);
     expect(
       c.pendingListenTimeForTest,
       const Duration(minutes: 10),
@@ -353,14 +519,14 @@ void main() {
     await c.reportListeningTimeForTest();
     await settle();
 
-    expect(api!.addListeningTimeCalls, 0, reason: '未满 5min 不应触发上报');
+    expect(api!.reportListeningTimeCalls, 0, reason: '未满 5min 不应触发上报');
     expect(c.pendingListenTimeForTest, const Duration(minutes: 4));
   });
 
   test('本地统计与上报解耦：上报失败时暂停仍累计真实播放时长', () async {
     final c = create();
     await settle();
-    api!.addListeningTimeError = Exception('network down');
+    api!.error = Exception('network down');
 
     c.currentSong = _song(1);
     engine!.playing = true;

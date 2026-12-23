@@ -39,6 +39,13 @@ class _FakeAuthClient implements ApiClientInterface {
   }) async => throw UnimplementedError();
 
   @override
+  Future<dynamic> postEnvelope(
+    String path, {
+    Map<String, Object?> query = const {},
+    Map<String, Object?>? body,
+  }) => post(path, query: query, body: body);
+
+  @override
   void close() {}
 }
 
