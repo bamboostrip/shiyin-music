@@ -328,4 +328,50 @@ void main() {
       await gesture.removePointer();
     });
   });
+
+  group('musiclib_id 为 0 不误判为收藏专辑（issue #56）', () {
+    test('自建歌单 musiclib_id 为 0 仍判定为自建，不是专辑', () {
+      final playlist = PlaylistSummary.fromUser({
+        'name': '通勤歌单',
+        'listid': '11',
+        'global_collection_id': 'collection_3_1_11_0',
+        'list_create_gid': 'collection_3_1_11_0',
+        'musiclib_id': 0,
+        'type': 0,
+      }, currentUserId: '1');
+
+      expect(playlist.isCollectedAlbum, isFalse);
+      expect(playlist.isCreatedPlaylist, isTrue);
+      expect(playlist.albumId, isNull);
+    });
+
+    test('自建歌单 musiclib_id 为字符串 "0" 同样不误判', () {
+      final playlist = PlaylistSummary.fromUser({
+        'name': '通勤歌单',
+        'listid': '12',
+        'global_collection_id': 'collection_3_1_12_0',
+        'list_create_gid': 'collection_3_1_12_0',
+        'musiclib_id': '0',
+        'type': 0,
+      }, currentUserId: '1');
+
+      expect(playlist.isCollectedAlbum, isFalse);
+      expect(playlist.isCreatedPlaylist, isTrue);
+    });
+
+    test('真实专辑 musiclib_id 仍判定为收藏专辑', () {
+      final playlist = PlaylistSummary.fromUser({
+        'name': '叶惠美',
+        'listid': '998877',
+        'musiclib_id': 2997052,
+        'type': 1,
+        'source': 2,
+        'list_create_listid': 2997052,
+        'list_create_gid': '',
+      }, currentUserId: '1');
+
+      expect(playlist.isCollectedAlbum, isTrue);
+      expect(playlist.albumId, '2997052');
+    });
+  });
 }

@@ -51,6 +51,17 @@ class PlaylistSummary {
   /// 酷狗系统「默认收藏」歌单（is_def=1），不可删除，一般不展示。
   bool get isSystemDefaultCollect => isDefault == 1 || title.trim() == '默认收藏';
 
+  /// `musiclib_id` 是否是可用的专辑 id。
+  ///
+  /// 上游对普通歌单可能下发 `0` / `"0"`（后端模型同样以 `> 0` 判有效），
+  /// `asString(0)` 会得到非空的 `"0"`，不能只判 `.isNotEmpty`（issue #56）。
+  bool get _hasValidMusiclibId {
+    final raw = musiclibId?.trim();
+    if (raw == null || raw.isEmpty) return false;
+    final parsed = int.tryParse(raw);
+    return parsed == null || parsed != 0;
+  }
+
   /// 收藏专辑：`musiclib_id`（专辑 id）是权威标记；没有它时再按字段组合兜底。
   /// 注意：自建歌单也可能没有 `list_create_gid`，不能单靠 sourceGlobalId 为空判断。
   bool get isCollectedAlbum {
@@ -59,7 +70,7 @@ class PlaylistSummary {
     }
     // `musiclib_id` 是专辑 id：带它就一定是收藏专辑。
     // 酷狗专辑收藏条目的 `type` 可能与收藏歌单同值（1），只看 type 会误判成歌单。
-    if (musiclibId != null && musiclibId!.isNotEmpty) {
+    if (_hasValidMusiclibId) {
       return true;
     }
     // `/user/playlist` 条目：type 0=自建/默认歌单，1=收藏歌单，都不是专辑
@@ -79,7 +90,7 @@ class PlaylistSummary {
     if (!isCollectedAlbum) {
       return null;
     }
-    if (musiclibId?.isNotEmpty == true) {
+    if (_hasValidMusiclibId) {
       return musiclibId;
     }
     if (sourceListId?.isNotEmpty == true) {

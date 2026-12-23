@@ -1676,7 +1676,9 @@ class AuthController extends ChangeNotifier {
 
   Future<List<PlaylistSummary>> _loadUserPlaylistsWithCache([String? uid]) async {
     final owner = uid ?? session?.userId;
-    final fetched = await _api.userPlaylists(pageSize: 100);
+    // 歌单可能超过单页上限：必须翻页拉全，否则自建/收藏较多的账号只会同步
+    // 到第一页（issue #56 / 上游 #209）。
+    final fetched = await _api.userPlaylistsAll();
 
     // 身份不明（未登录 / 空 userId 的匿名会话）不碰任何分键缓存：键会退化成
     // `_default` 共享桶，而 [_clearUserData] 又拒绝清理空 uid → 脏桶永久留在

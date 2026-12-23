@@ -7,23 +7,84 @@ mixin _MusicApiPlaylist on _MusicApiBase {
   final Map<String, ({DateTime at, Map<String, Song> songs})>
   _shieldedMetaCache = {};
 
+  /// 当前用户歌单（单页）。
+  ///
+  /// 只取一页；需要完整列表（自建 + 收藏可能超过单页上限）请用
+  /// [userPlaylistsAll]。
   Future<List<PlaylistSummary>> userPlaylists({
     int page = 1,
     int pageSize = 30,
+  }) async {
+    final data = await _fetchUserPlaylistsPage(page: page, pageSize: pageSize);
+    return _orderUserPlaylistsForDisplay(data.items);
+  }
+
+  /// 拉取当前用户的全部歌单（自动翻页）。
+  ///
+  /// 酷狗 `/user/playlist` 单页上限约 100 条；歌单较多的账号只取第一页会
+  /// 表现为「自建歌单同步不全」（上游 issue #209 / 本仓库 issue #56）。
+  ///
+  /// 判停策略：
+  /// - 空页；
+  /// - 本页没有任何新 id（服务端忽略 `page` 参数时避免死循环）；
+  /// - 响应带 `list_count` 且已收齐总数；
+  /// - 无 `list_count` 时退回「当页不足 [pageSize]」。
+  ///
+  /// 不直接以「当页不足 pageSize」作为唯一判停条件：若服务端把请求的
+  /// pagesize 压回更小的值，仅按该条件会在第一页就误判到底。合并去重后
+  /// 统一排序——排序会反转第 3 个及之后的条目，每页各自排序会乱序。
+  Future<List<PlaylistSummary>> userPlaylistsAll({
+    int pageSize = 100,
+    int maxPages = 20,
+  }) async {
+    final all = <PlaylistSummary>[];
+    final seenIds = <String>{};
+    int? totalCount;
+    for (var page = 1; page <= maxPages; page++) {
+      final data = await _fetchUserPlaylistsPage(
+        page: page,
+        pageSize: pageSize,
+      );
+      totalCount ??= data.totalCount;
+      final items = data.items;
+      if (items.isEmpty) break;
+      var added = 0;
+      for (final item in items) {
+        if (seenIds.add(item.id)) {
+          all.add(item);
+          added++;
+        }
+      }
+      if (added == 0) break;
+      if (totalCount != null && totalCount > 0 && all.length >= totalCount) {
+        break;
+      }
+      if ((totalCount == null || totalCount <= 0) &&
+          items.length < pageSize) {
+        break;
+      }
+    }
+    return _orderUserPlaylistsForDisplay(all);
+  }
+
+  Future<({List<PlaylistSummary> items, int? totalCount})>
+  _fetchUserPlaylistsPage({
+    required int page,
+    required int pageSize,
   }) async {
     final json = asMap(
       await _client.get('/user/playlist', {'page': page, 'pagesize': pageSize}),
     );
     final currentUserId = asString(json['userid']);
     final rawItems = asList(json['info']).whereType<Map<String, dynamic>>();
-    final playlists = rawItems
+    final items = rawItems
         .map(
           (item) =>
               PlaylistSummary.fromUser(item, currentUserId: currentUserId),
         )
         .where((item) => item.id.isNotEmpty)
         .toList();
-    return _orderUserPlaylistsForDisplay(playlists);
+    return (items: items, totalCount: asInt(json['list_count']));
   }
 
   Future<List<PlaylistSummary>> recommendedPlaylists({

@@ -26,6 +26,7 @@ class _FakeAlbumClient implements ApiClientInterface {
   _FakeAlbumClient({this.userPlaylists = const []});
 
   List<Map<String, dynamic>> userPlaylists;
+  Map<String, dynamic> Function(int page, int pageSize)? playlistHandler;
   Map<String, dynamic> postResp = const {'status': 1, 'error_code': 0};
   int playlistCalls = 0;
   final posts = <String>[];
@@ -44,6 +45,12 @@ class _FakeAlbumClient implements ApiClientInterface {
   ]) async {
     if (path == '/user/playlist') {
       playlistCalls++;
+      final handler = playlistHandler;
+      if (handler != null) {
+        final page = int.tryParse('${query['page'] ?? 1}') ?? 1;
+        final pageSize = int.tryParse('${query['pagesize'] ?? 30}') ?? 30;
+        return handler(page, pageSize);
+      }
       return {'userid': 'u1', 'info': userPlaylists};
     }
     throw UnimplementedError(path);
@@ -86,6 +93,39 @@ void main() {
     expect(auth.errorMessage, isNull);
     expect(auth.playlists.where((p) => p.isCollectedAlbum), hasLength(1));
     expect(client.posts, ['/album/sub']);
+  });
+
+  test('用户歌单超过单页上限时跨页刷新仍能找到收藏专辑（issue #56）', () async {
+    final client = _FakeAlbumClient()
+      ..playlistHandler = (page, pageSize) {
+        if (page == 1) {
+          return {
+            'userid': 'u1',
+            'list_count': 101,
+            'info': [
+              for (var i = 0; i < 100; i++)
+                {
+                  'name': '旧歌单$i',
+                  'global_collection_id': 'gid-$i',
+                  'listid': 'list-$i',
+                  'type': 0,
+                },
+            ],
+          };
+        }
+        return {
+          'userid': 'u1',
+          'list_count': 101,
+          'info': [_albumEntry],
+        };
+      };
+    final auth = _buildAuth(client);
+
+    await auth.collectAlbum(name: '叶惠美', albumId: '2997052', singerId: '3520');
+
+    expect(auth.errorMessage, isNull);
+    expect(client.playlistCalls, 2, reason: '刷新歌单必须翻页而不是只取第一页');
+    expect(auth.playlists.where((p) => p.isCollectedAlbum), hasLength(1));
   });
 
   test('刷新列表为空：保留旧列表，不误报收藏失败', () async {
