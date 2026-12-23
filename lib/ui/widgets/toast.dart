@@ -22,6 +22,23 @@ class Toast {
 
   static OverlayEntry? _currentEntry;
   static Timer? _dismissTimer;
+  static AppLifecycleListener? _lifecycle;
+  static const _fadeOut = Duration(milliseconds: 180);
+
+  static bool _hidden(AppLifecycleState? state) =>
+      state == AppLifecycleState.hidden ||
+      state == AppLifecycleState.paused ||
+      state == AppLifecycleState.detached;
+
+  static void _remove() {
+    _dismissTimer?.cancel();
+    _dismissTimer = null;
+    _lifecycle?.dispose();
+    _lifecycle = null;
+    _currentEntry?.remove();
+    _currentEntry?.dispose();
+    _currentEntry = null;
+  }
 
   /// 显示一条 Toast。
   ///
@@ -33,42 +50,42 @@ class Toast {
     Duration duration = const Duration(seconds: 2),
   }) {
     final overlay = navigatorKey.currentState?.overlay;
-    if (overlay == null) return;
+    _remove();
+    if (overlay == null || _hidden(WidgetsBinding.instance.lifecycleState)) {
+      return;
+    }
 
-    _dismissTimer?.cancel();
-    _currentEntry?.remove();
-
+    final key = GlobalKey<_ToastViewState>();
     final entry = OverlayEntry(
-      builder: (context) => _ToastView(
-        message: message,
-        type: type,
-        onDismissed: () {
-          if (_currentEntry != null) {
-            _currentEntry?.remove();
-            _currentEntry = null;
-          }
-        },
-      ),
+      builder: (_) => _ToastView(key: key, message: message, type: type),
     );
     _currentEntry = entry;
     overlay.insert(entry);
-
+    _lifecycle = AppLifecycleListener(
+      onStateChange: (state) {
+        if (_hidden(state) && identical(entry, _currentEntry)) _remove();
+      },
+    );
+    // 定时器归 OverlayEntry 所有。首帧未挂载或动画停帧时也能清除。
     _dismissTimer = Timer(duration, () {
-      // 触发淡出动画，动画结束后 _ToastView 会调用 onDismissed 移除 entry。
-      _currentState?.dismiss();
+      if (!identical(entry, _currentEntry)) return;
+      final view = key.currentState;
+      if (view == null) {
+        _remove();
+        return;
+      }
+      final fadeOut = view.dismiss();
+      _dismissTimer = Timer(_fadeOut, () {
+        if (identical(entry, _currentEntry)) _remove();
+      });
+      // 淡出动画自然结束（含起点即终点的同步完成）立即清理，不让兜底定时器
+      // 残留到测试收尾；动画停帧时由上面的定时器兜底。
+      unawaited(
+        fadeOut.whenComplete(() {
+          if (identical(entry, _currentEntry)) _remove();
+        }),
+      );
     });
-  }
-
-  static _ToastViewState? _currentState;
-
-  static void _registerState(_ToastViewState state) {
-    _currentState = state;
-  }
-
-  static void _unregisterState(_ToastViewState state) {
-    if (identical(_currentState, state)) {
-      _currentState = null;
-    }
   }
 
   /// 快捷方法：信息提示。
@@ -85,15 +102,10 @@ class Toast {
 }
 
 class _ToastView extends StatefulWidget {
-  const _ToastView({
-    required this.message,
-    required this.type,
-    required this.onDismissed,
-  });
+  const _ToastView({required this.message, required this.type, super.key});
 
   final String message;
   final ToastType type;
-  final VoidCallback onDismissed;
 
   @override
   State<_ToastView> createState() => _ToastViewState();
@@ -104,15 +116,13 @@ class _ToastViewState extends State<_ToastView>
   late final AnimationController _controller;
   late final Animation<double> _fade;
   late final Animation<Offset> _slide;
-  bool _dismissed = false;
 
   @override
   void initState() {
     super.initState();
-    Toast._registerState(this);
     _controller = AnimationController(
       duration: const Duration(milliseconds: 220),
-      reverseDuration: const Duration(milliseconds: 180),
+      reverseDuration: Toast._fadeOut,
       vsync: this,
     );
     _fade = CurvedAnimation(parent: _controller, curve: Curves.easeOut);
@@ -125,18 +135,11 @@ class _ToastViewState extends State<_ToastView>
 
   @override
   void dispose() {
-    Toast._unregisterState(this);
     _controller.dispose();
     super.dispose();
   }
 
-  void dismiss() {
-    if (_dismissed || !mounted) return;
-    _dismissed = true;
-    _controller.reverse().whenComplete(() {
-      if (mounted) widget.onDismissed();
-    });
-  }
+  Future<void> dismiss() => _controller.reverse();
 
   @override
   Widget build(BuildContext context) {

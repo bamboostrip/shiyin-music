@@ -855,6 +855,24 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   Duration _lastSmoothPosition = Duration.zero;
   final _shuffleQueue = ShuffleQueue();
 
+  /// 「下一首播放」待播段长度：队列中紧接当前曲（`currentIndex`）之后的
+  /// `_pendingCount` 项是通过 [addSongsToQueue]/[insertNext]/[addToQueue]
+  /// 排入的待播歌曲。连续多批插入都追加在该段末尾（FIFO），下一首先消费段首。
+  ///
+  /// 不变式（`currentIndex >= 0` 时）：`0 <= _pendingCount <=
+  /// queue.length - 1 - currentIndex`；无当前曲时为 0。所有改变当前曲/队列
+  /// 布局的路径（[playSong]、[replaceQueue]、[addSongsToQueue]、恢复队列）
+  /// 都必须同步维护，详见各处注释。
+  int _pendingCount = 0;
+
+  /// 洗牌模式下本轮已由待播段播放过的队列下标：洗牌抽到它们时跳过，
+  /// 避免待播项同轮重复。队列/洗牌重建或离开随机模式时清空。
+  final Set<int> _shuffleSkippedIndices = <int>{};
+
+  /// 当前「下一首播放」待播段长度（测试观察边界维护用）。
+  @visibleForTesting
+  int get pendingCount => _pendingCount;
+
   /// 高潮试听结束时间（播放到该时间自动暂停）。
   Duration? _climaxEndTime;
 
@@ -1959,11 +1977,17 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
       }
       return null;
     }
+    // 待播段优先：无论播放模式（含随机/循环回绕），待播项都按 FIFO 紧跟
+    // 当前曲播放。peek 只观察不消费、不推进洗牌游标；真正的消费在
+    // playSong 把当前曲切到待播项时更新 [_pendingCount]。
+    if (_pendingCount > 0 && index >= 0 && index + 1 < queue.length) {
+      return queue[index + 1];
+    }
     if (playbackMode == PlaybackMode.shuffle) {
       if (queue.length == 1) return queue.first;
       final nextIndex = peek
-          ? _shuffleQueue.peekNext(queue.length)
-          : _shuffleQueue.next(queue.length);
+          ? _peekNextShuffleIndex(queue.length)
+          : _nextShuffleIndex(queue.length);
       if (nextIndex >= 0 && nextIndex < queue.length) {
         return queue[nextIndex];
       }
@@ -1975,6 +1999,85 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
     }
 
     return queue.first;
+  }
+
+  /// 随机模式下一首（会推进游标）：跳过本轮已由待播段消费过的下标；
+  /// 洗牌跨轮重建（generation 变化）时清空跳过集合。
+  int _nextShuffleIndex(int length) {
+    for (var attempt = 0; attempt <= length; attempt++) {
+      final generation = _shuffleQueue.generation;
+      final candidate = _shuffleQueue.next(length);
+      if (_shuffleQueue.generation != generation) {
+        _shuffleSkippedIndices.clear();
+        return candidate;
+      }
+      if (!_shuffleSkippedIndices.contains(candidate)) {
+        return candidate;
+      }
+    }
+    return _shuffleQueue.next(length);
+  }
+
+  /// 随机模式下一首（不推进游标）：按当前乱序序列向前找第一个未跳过的
+  /// 下标；若本轮剩余都被待播段消费，交给 [ShuffleQueue.peekNext] 近似
+  /// 返回下一轮首项（与原有 peek 跨轮语义一致）。
+  int _peekNextShuffleIndex(int length) {
+    final indices = _shuffleQueue.indices;
+    final cursor = _shuffleQueue.cursor;
+    if (indices.length == length && cursor >= 0) {
+      for (var step = 1; cursor + step < indices.length; step++) {
+        final candidate = indices[cursor + step];
+        if (!_shuffleSkippedIndices.contains(candidate)) {
+          return candidate;
+        }
+      }
+    }
+    final generation = _shuffleQueue.generation;
+    final candidate = _shuffleQueue.peekNext(length);
+    if (_shuffleQueue.generation != generation) {
+      _shuffleSkippedIndices.clear();
+    }
+    return candidate;
+  }
+
+  /// 把待播段边界迁移到本次 playSong 的新当前曲。
+  ///
+  /// - 队列整体被替换（[queueChanged]）或新当前曲不在队列：待播段清零；
+  /// - 同一首歌（同下标）：保持待播段；
+  /// - 顺序前进进入待播段（`newIndex - previousIndex <= 旧待播数`）：消费
+  ///   经过的待播项，返回 `movedIntoPending = true` 与偏移 [offset]；
+  /// - 跳到待播段之外（上一首 / 手动点别的歌）：待播段清零。
+  ({bool movedIntoPending, int offset}) _applyPendingTransition({
+    required int previousIndex,
+    required int previousPending,
+    required int newIndex,
+    required bool queueChanged,
+  }) {
+    int clampPending(int value, int index) {
+      if (index < 0) return 0;
+      final maxPending = queue.length - 1 - index;
+      if (maxPending <= 0 || value <= 0) return 0;
+      return value > maxPending ? maxPending : value;
+    }
+
+    if (queueChanged ||
+        newIndex < 0 ||
+        previousIndex < 0 ||
+        previousPending <= 0) {
+      _pendingCount = 0;
+      return (movedIntoPending: false, offset: 0);
+    }
+    if (newIndex == previousIndex) {
+      _pendingCount = clampPending(previousPending, newIndex);
+      return (movedIntoPending: false, offset: 0);
+    }
+    final offset = newIndex - previousIndex;
+    if (offset > 0 && offset <= previousPending) {
+      _pendingCount = clampPending(previousPending - offset, newIndex);
+      return (movedIntoPending: true, offset: offset);
+    }
+    _pendingCount = 0;
+    return (movedIntoPending: false, offset: offset);
   }
 
   Future<void> loadLyrics(Song song);

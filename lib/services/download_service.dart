@@ -18,6 +18,7 @@ import 'download_metadata_writer.dart';
 import 'flac_tag_writer.dart';
 import 'id3_tag_writer.dart';
 import 'image_disk_cache.dart';
+import 'path_utils.dart';
 
 /// 下载任务类型。
 enum DownloadTaskKind { download, playCache }
@@ -196,6 +197,11 @@ class DownloadService {
     return list.where((e) => e.trim().isNotEmpty).toList();
   }
 
+  /// 测试注入：替代 path_provider 的 [getDownloadsDirectory]（单测环境没有
+  /// 平台实现，会抛 UnsupportedError / MissingPluginException）。
+  @visibleForTesting
+  Future<Directory?> Function()? testDownloadsDirectoryProvider;
+
   /// 探测目录是否可用作下载位置：确保存在并真实可写。
   ///
   /// 设置页保存前调用：选到不可写目录（权限不足、只读介质、路径是文件等）
@@ -207,9 +213,7 @@ class DownloadService {
       if (!dir.existsSync()) {
         await dir.create(recursive: true);
       }
-      final probe = File(
-        '${dir.path}${Platform.pathSeparator}.shiyin_write_test',
-      );
+      final probe = File(joinPath(dir.path, '.shiyin_write_test'));
       await probe.writeAsString('ok');
       await probe.delete();
       return dir;
@@ -290,7 +294,7 @@ class DownloadService {
         final external = await getExternalStorageDirectory();
         if (external != null) {
           return _ensureDir(
-            Directory('${external.path}/${AppConfig.downloadDirName}'),
+            Directory(joinPath(external.path, AppConfig.downloadDirName)),
           );
         }
       } catch (_) {
@@ -298,7 +302,7 @@ class DownloadService {
       }
       final base = await getApplicationDocumentsDirectory();
       return _ensureDir(
-        Directory('${base.path}/${AppConfig.downloadDirName}'),
+        Directory(joinPath(base.path, AppConfig.downloadDirName)),
       );
     }
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
@@ -309,20 +313,23 @@ class DownloadService {
       if (custom != null) {
         return _ensureDir(Directory(custom));
       }
-      final downloadsDir = await getDownloadsDirectory();
+      final downloadsDir = testDownloadsDirectoryProvider != null
+          ? await testDownloadsDirectoryProvider!()
+          : await getDownloadsDirectory();
       if (downloadsDir != null) {
-        final dir =
-            Directory('${downloadsDir.path}/${AppConfig.downloadDirName}');
+        final dir = Directory(
+          joinPath(downloadsDir.path, AppConfig.downloadDirName),
+        );
         return _ensureDir(dir);
       }
       final base = await getApplicationDocumentsDirectory();
       return _ensureDir(
-        Directory('${base.path}/${AppConfig.downloadDirName}'),
+        Directory(joinPath(base.path, AppConfig.downloadDirName)),
       );
     }
     final base = await getApplicationDocumentsDirectory();
     return _ensureDir(
-      Directory('${base.path}/${AppConfig.downloadDirName}'),
+      Directory(joinPath(base.path, AppConfig.downloadDirName)),
     );
   }
 
@@ -489,7 +496,7 @@ class DownloadService {
       for (final base in [docs, downloads]) {
         if (base == null) continue;
         for (final name in _legacyDownloadDirNameCandidates) {
-          dirs.add(Directory('${base.path}/$name'));
+          dirs.add(Directory(joinPath(base.path, name)));
         }
       }
       // 桌面历史自定义目录：换位置后旧文件搬入当前目录，与「以文件为准」
@@ -512,18 +519,19 @@ class DownloadService {
       for (final base in bases) {
         if (base == null) continue;
         for (final name in _legacyDownloadDirNameCandidates) {
-          dirs.add(Directory('${base.path}/$name'));
+          dirs.add(Directory(joinPath(base.path, name)));
         }
       }
     }
-    // 排除当前下载目录（macOS/Linux 下文档目录兜底路径可能与历史路径重合）
+    // 排除当前下载目录（macOS/Linux 下文档目录兜底路径可能与历史路径重合；
+    // 历史数据可能带另一种分隔符/尾部分隔符，按归一化比较）。
     Directory? current;
     try {
       current = await downloadDir();
     } catch (_) {}
     final resolved = current;
     if (resolved != null) {
-      dirs.removeWhere((d) => d.path == resolved.path);
+      dirs.removeWhere((d) => isSamePath(d.path, resolved.path));
     }
     return dirs;
   }
@@ -537,7 +545,7 @@ class DownloadService {
     if (custom == null) return false;
     try {
       final current = await downloadDir();
-      return current.path != custom;
+      return !isSamePath(current.path, custom);
     } catch (_) {
       return true;
     }
@@ -546,7 +554,7 @@ class DownloadService {
   /// 临时播放缓存目录。
   Future<Directory> playCacheDir() async {
     final base = await getTemporaryDirectory();
-    final dir = Directory('${base.path}/${AppConfig.playCacheDirName}');
+    final dir = Directory(joinPath(base.path, AppConfig.playCacheDirName));
     if (!dir.existsSync()) {
       await dir.create(recursive: true);
     }
@@ -696,7 +704,7 @@ class DownloadService {
     final dir = task.kind == DownloadTaskKind.download
         ? await downloadDir()
         : await playCacheDir();
-    final targetPath = '${dir.path}/$fileName';
+    final targetPath = joinPath(dir.path, fileName);
     // .part 带 cacheKey：不同歌曲清洗出同名文件（大小写变体/非法字符
     // 归一）时若共用 partPath，并发下载会互相写对方的半成品。
     final partPath = '$targetPath.$key.part';
@@ -1354,7 +1362,7 @@ class DownloadService {
     await for (final entity in dir.list()) {
       if (entity is! File) continue;
       final path = entity.path;
-      if (excludePaths.contains(path)) continue;
+      if (excludePaths.any((excluded) => isSamePath(excluded, path))) continue;
       if (path.endsWith('.part.etag')) {
         final partPath = path.substring(0, path.length - '.etag'.length);
         if (inFlightParts.contains(partPath)) continue;
@@ -1418,7 +1426,9 @@ class DownloadService {
 
     for (final entry in sorted) {
       if (totalSize <= limit) break;
-      if (excludePaths.contains(entry.filePath)) continue;
+      if (excludePaths.any((excluded) => isSamePath(excluded, entry.filePath))) {
+        continue;
+      }
       final size = fileSizes[entry.filePath] ?? 0;
       await deleteFile(entry.filePath);
       totalSize -= size;

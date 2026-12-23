@@ -8,6 +8,7 @@ import 'package:shiyin_music/controllers/download_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/services/download_service.dart';
 import 'package:shiyin_music/services/music_api.dart';
+import 'package:shiyin_music/services/path_utils.dart';
 
 /// 下载索引对账（reconcileDownloads）：
 /// - 外部删除：文件到处不存在 → 移除条目并持久化；
@@ -124,8 +125,8 @@ void main() {
 
     final entry = controller.entryFor(_song);
     expect(entry?.status, DownloadStatus.downloaded);
-    expect(entry?.filePath, '${currentDir.path}/a.mp3');
-    expect(File('${currentDir.path}/a.mp3').existsSync(), isTrue);
+    expect(entry?.filePath, joinPath(currentDir.path, 'a.mp3'));
+    expect(File(joinPath(currentDir.path, 'a.mp3')).existsSync(), isTrue);
     expect(File(legacyPath).existsSync(), isFalse);
   });
 
@@ -138,9 +139,9 @@ void main() {
     await controller.initialize();
 
     final entry = controller.entryFor(_song);
-    expect(entry?.filePath, '${currentDir.path}/a.mp3');
+    expect(entry?.filePath, joinPath(currentDir.path, 'a.mp3'));
     expect(File(kaPath).existsSync(), isFalse);
-    expect(File('${currentDir.path}/a.mp3').existsSync(), isTrue);
+    expect(File(joinPath(currentDir.path, 'a.mp3')).existsSync(), isTrue);
   });
 
   test('当前目录同名采用：索引路径失效但当前目录已有同名文件 → 直接采用', () async {
@@ -152,7 +153,7 @@ void main() {
 
     final entry = controller.entryFor(_song);
     expect(entry?.status, DownloadStatus.downloaded);
-    expect(entry?.filePath, '${currentDir.path}/a.mp3');
+    expect(entry?.filePath, joinPath(currentDir.path, 'a.mp3'));
   });
 
   test('同名同大小冲突：索引指向现有文件，历史目录源文件保留', () async {
@@ -164,7 +165,7 @@ void main() {
     await controller.initialize();
 
     final entry = controller.entryFor(_song);
-    expect(entry?.filePath, '${currentDir.path}/a.mp3');
+    expect(entry?.filePath, joinPath(currentDir.path, 'a.mp3'));
     // 绝不自动删除用户数据：源文件原地保留
     expect(File(legacyPath).existsSync(), isTrue);
   });
@@ -181,7 +182,7 @@ void main() {
     await controller.initialize();
 
     final entry = controller.entryFor(_song);
-    expect(entry?.filePath, '${currentDir.path}/a (2).mp3');
+    expect(entry?.filePath, joinPath(currentDir.path, 'a (2).mp3'));
     expect(File('${currentDir.path}/a.mp3').existsSync(), isTrue);
     expect(File('${currentDir.path}/a (2).mp3').existsSync(), isTrue);
     expect(File(legacyPath).existsSync(), isFalse);
@@ -197,6 +198,34 @@ void main() {
     final entry = controller.entryFor(_song);
     expect(entry?.filePath, legacyPath);
     expect(File(legacyPath).existsSync(), isTrue);
+  });
+
+  test('历史索引使用旧 `/` 混合分隔符：按归一化目录匹配搬入并改写为平台分隔符', () async {
+    // 旧版本在 Windows 上手拼 `/`：`C:\...\legacy_shiyin/a.mp3`。
+    final legacyNative = writeFile(joinPath(legacyDir.path, 'a.mp3')).path;
+    final legacyMixed = legacyNative.replaceAll('\\', '/');
+    final controller = buildController();
+    await seedIndex(_song, legacyMixed);
+
+    await controller.initialize();
+
+    final entry = controller.entryFor(_song);
+    expect(entry?.filePath, joinPath(currentDir.path, 'a.mp3'));
+    expect(File(joinPath(currentDir.path, 'a.mp3')).existsSync(), isTrue);
+    expect(File(legacyNative).existsSync(), isFalse);
+  });
+
+  test('在播文件判定忽略分隔符差异：播放器路径用 `/` 也跳过搬移', () async {
+    final legacyNative = writeFile(joinPath(legacyDir.path, 'a.mp3')).path;
+    final controller = buildController()
+      ..playingPathProvider = () => legacyNative.replaceAll('\\', '/');
+    await seedIndex(_song, legacyNative);
+
+    await controller.initialize();
+
+    final entry = controller.entryFor(_song);
+    expect(entry?.filePath, legacyNative);
+    expect(File(legacyNative).existsSync(), isTrue);
   });
 
   test('下载中条目不受对账影响', () async {
@@ -303,7 +332,7 @@ void main() {
 
     expect(
       controller.entryFor(_song)?.filePath,
-      '${currentDir.path}/a.mp3',
+      joinPath(currentDir.path, 'a.mp3'),
     );
   });
 

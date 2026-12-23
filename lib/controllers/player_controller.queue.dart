@@ -16,6 +16,8 @@ mixin _PlayerQueue on _PlayerControllerBase {
       PlaybackMode.shuffle => PlaybackMode.singleLoop,
       PlaybackMode.singleLoop => PlaybackMode.playlistLoop,
     };
+    // 模式切换后洗牌游标/本轮跳过集合都不再适用；待播段与模式无关仍保留。
+    _shuffleSkippedIndices.clear();
     if (playbackMode == PlaybackMode.shuffle) {
       _shuffleQueue.reset(queue.length, currentIndex: currentIndex);
     }
@@ -94,6 +96,9 @@ mixin _PlayerQueue on _PlayerControllerBase {
     // （丢掉 album id，音质/VIP 判定走偏）。见 _isPersonalFmQueue。
     _isPersonalFmQueue = false;
     queue = List<Song>.of(songs);
+    // 整队替换（队列编辑/歌单切换/换歌单）后原待播段位置失效：归零。
+    _pendingCount = 0;
+    _shuffleSkippedIndices.clear();
     if (playbackMode == PlaybackMode.shuffle) {
       _shuffleQueue.reset(queue.length, currentIndex: currentIndex);
     }
@@ -116,6 +121,18 @@ mixin _PlayerQueue on _PlayerControllerBase {
     final seen = <String>{};
     final toInsert = <Song>[];
 
+    // 去重会在 nextQueue 中移除已在队列里的同曲（移动位置）。移除点位于
+    // 当前曲之前/当前曲本身会移动当前下标；位于待播段内会缩短待播段——
+    // 都在本循环内同步修正，保证插入点仍紧接「当前曲 + 旧待播段」。
+    var pending = currentIndex < 0 ? 0 : _pendingCount;
+    var currentPos = currentIndex;
+    if (currentPos >= 0) {
+      final maxPending = nextQueue.length - 1 - currentPos;
+      pending = pending.clamp(0, maxPending < 0 ? 0 : maxPending);
+    } else {
+      pending = 0;
+    }
+
     for (final song in songs) {
       final songKey = song.hash.isNotEmpty ? song.hash : song.id;
       if (songKey.isEmpty || songKey == currentSongKey) continue;
@@ -125,7 +142,17 @@ mixin _PlayerQueue on _PlayerControllerBase {
         final itemKey = item.hash.isNotEmpty ? item.hash : item.id;
         return itemKey.isNotEmpty && itemKey == songKey;
       });
+      // 当前在播项永不移出队列（currentIndex 兜底匹配时可能撞上同 key 项；
+      // 移走它会让待播段边界失去锚点）：已在当前槽位则不重复插入。
+      if (existingIndex == currentPos) continue;
       if (existingIndex >= 0) {
+        if (currentPos >= 0) {
+          if (existingIndex < currentPos) {
+            currentPos--;
+          } else if (existingIndex <= currentPos + pending) {
+            pending--;
+          }
+        }
         nextQueue.removeAt(existingIndex);
       }
       toInsert.add(song);
@@ -135,16 +162,31 @@ mixin _PlayerQueue on _PlayerControllerBase {
 
     if (nextQueue.isEmpty) {
       nextQueue.addAll(toInsert);
+      pending = 0;
+      currentPos = -1;
+    } else if (currentPos < 0) {
+      nextQueue.insertAll(0, toInsert);
+      pending = 0;
     } else {
-      final index = currentIndex;
-      final insertIndex = index < 0
-          ? 0
-          : (index + 1).clamp(0, nextQueue.length);
+      final insertIndex = (currentPos + 1 + pending).clamp(
+        0,
+        nextQueue.length,
+      );
       nextQueue.insertAll(insertIndex, toInsert);
+      pending += toInsert.length;
     }
 
     queue = nextQueue;
+    final resolvedIndex = currentIndex;
+    if (resolvedIndex < 0) {
+      _pendingCount = 0;
+    } else {
+      final maxPending = queue.length - 1 - resolvedIndex;
+      _pendingCount = pending.clamp(0, maxPending < 0 ? 0 : maxPending);
+    }
     if (playbackMode == PlaybackMode.shuffle) {
+      // 队列内容/长度已变，洗牌序列重建；待播项消费时再逐个记入跳过集合。
+      _shuffleSkippedIndices.clear();
       _shuffleQueue.reset(queue.length, currentIndex: currentIndex);
     }
     await _audioHandler.setSongQueue(

@@ -13,6 +13,7 @@ import '../services/download_metadata_writer.dart';
 import '../services/download_service.dart';
 import '../services/lyric_cache_service.dart';
 import '../services/music_api.dart';
+import '../services/path_utils.dart';
 import '../ui/widgets/toast.dart';
 
 /// 下载状态枚举。
@@ -1012,7 +1013,13 @@ class DownloadController extends ChangeNotifier {
   }
 
   /// 目标路径是否为当前正在播放的文件（在播保护，同 [clearPlayCache] 口径）。
-  bool _isPlayingFile(String path) => playingPathProvider?.call() == path;
+  ///
+  /// 索引里的路径可能来自旧版本（混合分隔符），与播放器给出的路径按归一化
+  /// 比较，避免在播文件保护漏判。
+  bool _isPlayingFile(String path) {
+    final playing = playingPathProvider?.call();
+    return playing != null && isSamePath(playing, path);
+  }
 
   /// 删除单个已下载歌曲。
   Future<void> deleteDownload(Song song) async {
@@ -1120,11 +1127,10 @@ class DownloadController extends ChangeNotifier {
 
       if (await file.exists()) {
         // 文件在历史目录中 → 搬入当前目录（同目录体系的条目不动）。
-        // 目录比较为字符串精确匹配：候选与索引路径同源于 downloadDir 的
-        // '<原生分隔符目录>/<名字>' 拼接口径，构造上必然一致（Windows
-        // 大小写漂移只会退化为"不搬移"，安全无害）。
+        // 目录比较按归一化分隔符进行：用户自定义目录/历史索引可能来自
+        // 旧版本（手拼 `/` 混用 `\`），字符串精确比较会漏搬移。
         if (currentDir != null &&
-            legacyDirs.any((d) => d.path == file.parent.path) &&
+            legacyDirs.any((d) => isSamePath(d.path, file.parent.path)) &&
             !_isPlayingFile(path)) {
           final moved = await _moveIntoDownloadDir(file, currentDir);
           if (moved != null) {
@@ -1137,7 +1143,7 @@ class DownloadController extends ChangeNotifier {
 
       // 索引路径失效：同名文件找回——当前目录优先，其次历史目录（搬入）
       if (currentDir != null && name != null) {
-        final candidate = File('${currentDir.path}/$name');
+        final candidate = File(joinPath(currentDir.path, name));
         if (await candidate.exists()) {
           rewrites[downloadKey] = candidate.path;
           changed = true;
@@ -1147,7 +1153,7 @@ class DownloadController extends ChangeNotifier {
       String? legacyHit;
       if (name != null) {
         for (final dir in legacyDirs) {
-          final candidate = File('${dir.path}/$name');
+          final candidate = File(joinPath(dir.path, name));
           if (await candidate.exists()) {
             legacyHit = candidate.path;
             break;
@@ -1212,7 +1218,7 @@ class DownloadController extends ChangeNotifier {
     try {
       final name = _basenameOf(source.path);
       if (name == null) return null;
-      final target = '${dir.path}/$name';
+      final target = joinPath(dir.path, name);
       final finalPath = _service.resolveNonCollidingPath(target, source.path);
       if (finalPath == target && File(target).existsSync()) {
         // resolve 判定为同内容重复：采用现有文件，不动源文件
@@ -1226,7 +1232,7 @@ class DownloadController extends ChangeNotifier {
       // （对账是快照遍历，无并发改名，结论一致）。
       final name = _basenameOf(source.path);
       if (name == null) return null;
-      final target = '${dir.path}/$name';
+      final target = joinPath(dir.path, name);
       final retryPath = _service.resolveNonCollidingPath(target, source.path);
       // 此分支里 retryPath 必然是本次新建的（外层已排除「目标已存在且同
       // 内容」的采用分支，"(n)" 备选名选的也是不存在路径）。复制与删源
@@ -1596,7 +1602,8 @@ class DownloadController extends ChangeNotifier {
     await _service.clearPlayCacheDir(excludePaths: effective);
     _playCache.removeWhere(
       (key, e) =>
-          !effective.contains(e.filePath) && !inFlight.contains(key),
+          !effective.any((path) => isSamePath(path, e.filePath)) &&
+          !inFlight.contains(key),
     );
     _playCacheByHash.clear();
     for (final e in _playCache.values) {
@@ -1651,7 +1658,8 @@ class DownloadController extends ChangeNotifier {
     final toRemove = <String>[];
     for (final entry in _playCache.values) {
       final size = await _service.fileSize(entry.filePath);
-      if (size == 0 && !effective.contains(entry.filePath)) {
+      if (size == 0 &&
+          !effective.any((path) => isSamePath(path, entry.filePath))) {
         toRemove.add(entry.cacheKey);
       }
     }

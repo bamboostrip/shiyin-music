@@ -114,6 +114,9 @@ mixin _PlayerPlayback on _PlayerControllerBase {
     bool userInitiated = true,
     int? expectedIntent,
   }) async {
+    // 待播段迁移基准：必须在任何 currentSong/queue 改写之前采样。
+    final pendingPreviousIndex = currentIndex;
+    final pendingPreviousCount = _pendingCount;
     // 播放意图在**任何网络/音源加载之前**登记（上游 3.3.0 `9426621`）：
     // 用户在这次加载期间暂停/切歌/断开蓝牙，都会推进企图代次，加载完成时
     // _requestPlayback 比对不上就不会出声。内部调用方（自动下一首、曲末
@@ -268,18 +271,40 @@ mixin _PlayerPlayback on _PlayerControllerBase {
     } else if (this.queue.isEmpty) {
       this.queue = [song];
     }
+    // 待播段边界随新布局迁移：进入待播段则消费经过的待播项；同曲保持；
+    // 换队列/跳到待播段之外归零。
+    final pendingTransition = _applyPendingTransition(
+      previousIndex: pendingPreviousIndex,
+      previousPending: pendingPreviousCount,
+      newIndex: currentIndex,
+      queueChanged: queueChanged,
+    );
     if (playbackMode == PlaybackMode.shuffle) {
       // 随机起点统一走 currentIndex 的身份兜底：旧实现按 hash 内联查找，
       // 无 hash 歌会命中队列第一首空 hash 歌（或 -1 → 落到 0），起点错位。
       final songIndex = currentIndex;
       if (queueChanged || _shuffleQueue.length != this.queue.length) {
+        _shuffleSkippedIndices.clear();
         _shuffleQueue.reset(
           this.queue.length,
           currentIndex: songIndex >= 0 ? songIndex : 0,
         );
       } else if (songIndex >= 0) {
-        _shuffleQueue.syncCurrentIndex(this.queue.length, songIndex);
+        if (pendingTransition.movedIntoPending) {
+          // 待播项刚成为当前曲：记入本轮跳过集合，防止洗牌随后再次抽到；
+          // 顺序消费（offset == 1）保持游标不动，避免跳过本轮尚未播的歌。
+          _shuffleSkippedIndices.add(songIndex);
+          if (pendingTransition.offset > 1) {
+            _shuffleQueue.syncCurrentIndex(this.queue.length, songIndex);
+          }
+        } else {
+          // 普通随机前进/外部点播：跳过集合保留到本轮结束（洗牌重建或
+          // generation 递增时清），避免已由待播段播过的歌同轮再被抽中。
+          _shuffleQueue.syncCurrentIndex(this.queue.length, songIndex);
+        }
       }
+    } else {
+      _shuffleSkippedIndices.clear();
     }
     notifyListeners();
     // 诊断：放在 currentSong/queue 落定之后，快照里的 song= 才是本次请求的歌。

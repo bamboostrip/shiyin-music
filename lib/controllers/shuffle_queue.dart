@@ -14,6 +14,7 @@ class ShuffleQueue {
 
   List<int> _indices = const [];
   int _cursor = -1;
+  int _generation = 0;
 
   /// 当前乱序索引列表（只读）。
   List<int> get indices => List.unmodifiable(_indices);
@@ -24,11 +25,15 @@ class ShuffleQueue {
   /// 当前洗牌队列容量。
   int get length => _indices.length;
 
+  /// 每重建一次序列（含跨轮 reset）递增，调用方据此识别"进入新一轮"。
+  int get generation => _generation;
+
   /// 基于队列长度重建洗牌序列。
   ///
   /// - [currentIndex]: 当前正在播放的歌曲在原队列中的索引。若提供，则将其置于洗牌序列的第 0 位（游标设为 0）。
   /// - [avoidFirstIndex]: 重新洗牌时应尽量避免排在第 0 位的索引（用于跨轮次防重）。
   void reset(int queueLength, {int? currentIndex, int? avoidFirstIndex}) {
+    _generation++;
     if (queueLength <= 0) {
       _indices = const [];
       _cursor = -1;

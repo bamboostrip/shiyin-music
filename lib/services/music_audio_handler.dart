@@ -250,7 +250,10 @@ class NotificationActionBridge {
 
 class MusicAudioHandler extends BaseAudioHandler
     with QueueHandler, SeekHandler {
-  MusicAudioHandler({bool enableNotificationActions = true}) {
+  MusicAudioHandler({
+    bool enableNotificationActions = true,
+    AudioPlayer? player,
+  }) : audioPlayer = player ?? AudioPlayer(handleInterruptions: false) {
     // 注意：不能用 playbackEventStream.map(...).pipe(playbackState)。
     // audio_service 的 playbackState 是 rxdart Subject，addStream 开始后
     // （源流永不关闭）_isAddingStreamItems 恒为 true，此后任何手动
@@ -289,7 +292,7 @@ class MusicAudioHandler extends BaseAudioHandler
   /// 自行 `play()`，绕过用户主动暂停与「蓝牙断开停止播放」，表现就是
   /// 「暂停后接个电话，挂断自己开始播」。关掉它之后 pause/resume/duck
   /// 全部由控制器按显式意图决定，这也是 `play({userInitiated})` 存在的前提。
-  final AudioPlayer audioPlayer = AudioPlayer(handleInterruptions: false);
+  final AudioPlayer audioPlayer;
 
   bool _notificationActionsEnabled = false;
   NotificationActionBridge? _notificationActions;
@@ -1092,6 +1095,16 @@ class MusicAudioHandler extends BaseAudioHandler
     _hasLoadedMedia = true;
     _queueIndex = queueIndex < 0 ? 0 : queueIndex;
     queue.add(_buildSystemQueue(queueSongs, _queueIndex));
+    // 暂停时编辑队列不会触发引擎事件，须同步更新系统当前项。
+    final state = playbackState.value;
+    if (state.queueIndex != _queueIndex) {
+      playbackState.add(
+        state.copyWith(
+          queueIndex: _queueIndex,
+          updatePosition: audioPlayer.position,
+        ),
+      );
+    }
     if (currentSong != null) {
       // 换队列但当前曲没变（歌单分页补全、插入下一首）时复用歌词快照重建，
       // 别把锁屏歌词/手环标题冲掉；真正换歌则清空快照按新歌重建。

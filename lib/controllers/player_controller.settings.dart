@@ -754,6 +754,9 @@ mixin _PlayerSettings on _PlayerControllerBase {
       }
 
       queue = queueList;
+      // 恢复出来的队列不保留上一会话的「下一首播放」待播段/洗牌跳过集合。
+      _pendingCount = 0;
+      _shuffleSkippedIndices.clear();
       final savedIndex = state['currentIndex'] as int? ?? 0;
       final savedHash = state['currentSongHash'] as String? ?? '';
       // 优先按 hash 找回当前歌（窗口保存后相对下标不再等于原始下标）；

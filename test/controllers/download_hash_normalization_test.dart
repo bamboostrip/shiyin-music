@@ -23,6 +23,7 @@ import 'package:shiyin_music/controllers/download_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/services/download_service.dart';
 import 'package:shiyin_music/services/music_api.dart';
+import 'package:shiyin_music/services/path_utils.dart';
 
 const _indexKey = 'shiyin_downloads_index';
 
@@ -380,8 +381,8 @@ void main() {
         hash: 'legacy_key',
       );
       final entry = controller.entryFor(lower);
-      expect(entry?.filePath, '${currentDir.path}/migrate.mp3');
-      expect(File('${currentDir.path}/migrate.mp3').existsSync(), isTrue);
+      expect(entry?.filePath, joinPath(currentDir.path, 'migrate.mp3'));
+      expect(File(joinPath(currentDir.path, 'migrate.mp3')).existsSync(), isTrue);
       expect(File(legacyFile.path).existsSync(), isFalse);
     });
   });
