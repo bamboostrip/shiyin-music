@@ -376,10 +376,11 @@ class MusicAudioHandler extends BaseAudioHandler
 
   /// 控制器接线（由 main.dart 在创建后注入）。
   ///
-  /// [onPlay] / [onPause] 只在**用户发起**的播放/暂停时回调（通知栏、锁屏、
-  /// 耳机线控、媒体键），供控制器作废「自动恢复」定时器与断连保护。
+  /// [onPlay] / [onPause] 只在**系统媒体会话发起**的播放/暂停时回调（通知栏、
+  /// 锁屏、耳机线控、媒体键、车机方控），控制器统一按 `PlayOrigin.systemMedia`
+  /// 过安全闸门——不视为 App 内用户显式点击，不能解除断连挂起。
   /// 控制器内部走 `play(userInitiated: false)` / `pause(userInitiated: false)`，
-  /// 不会反过来把流程自己发的指令当成用户意图。
+  /// 不会反过来把流程自己发的指令当成系统意图。
   void attachTransportControls({
     required Future<void> Function() onNext,
     required Future<void> Function() onPrevious,
@@ -1394,7 +1395,15 @@ class MusicAudioHandler extends BaseAudioHandler
 
   @override
   Future<void> play({bool userInitiated = true}) async {
-    if (userInitiated) _onPlay?.call();
+    // 系统媒体入口（audio_service 无参调用 play()，userInitiated 默认 true）
+    // 必须完整经控制器闸门：这里只转发 _onPlay，不再自己直调
+    // audioPlayer.play()，否则断连挂起 / SCO-only / 永久失焦会被绕过外放
+    // （且不会走控制器的 _confirmPlaybackStarted，导致状态与磁盘标记不一致）。
+    // 控制器内部起播走 play(userInitiated: false)，仍由 _requestPlayback 单点过闸。
+    if (userInitiated) {
+      _onPlay?.call();
+      return;
+    }
     // 曲末恢复：completed 且位置停在尾部时，移动端原生 just_audio 的
     // playing 是陈旧 true（EOF 不回写），直接 play() 会被其首行
     // `if (playing) return` 短路——通知栏/锁屏/耳机媒体键的播放键在曲末

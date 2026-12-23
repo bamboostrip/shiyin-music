@@ -200,14 +200,21 @@ mixin _PlayerQueue on _PlayerControllerBase {
   }
 
   @override
-  Future<void> next() async {
-    // 用户显式切歌：作废自动恢复与断连保护（与 togglePlay 同源）。
-    _handleManualPlay();
-    await _advanceToNext();
+  Future<void> next() => nextWithOrigin(PlayOrigin.userTap);
+
+  @override
+  Future<void> nextWithOrigin(PlayOrigin origin) async {
+    // App 内用户切歌可解除断连保护；系统媒体键/车机方控仅作废自动恢复。
+    if (origin == PlayOrigin.userTap) {
+      _handleManualPlay();
+    } else {
+      _cancelExternalResumeIntent();
+    }
+    await _advanceToNext(origin);
   }
 
   @override
-  Future<void> _advanceToNext() async {
+  Future<void> _advanceToNext(PlayOrigin origin) async {
     // 私人 FM：队列末尾的「下一首」= 续拉下一批推荐（不循环回第一首）。
     if (_isPersonalFmActive && _isAtQueueEnd) {
       await _loadNextPersonalFmBatch(isOverplay: false);
@@ -215,8 +222,9 @@ mixin _PlayerQueue on _PlayerControllerBase {
     }
     final nextSong = _nextSong();
     if (nextSong == null) return;
-    await playSong(
+    await _playSongWithOrigin(
       nextSong,
+      origin: origin,
       queue: queue,
       preservePersonalFmSession: _isPersonalFmActive,
       userInitiated: false,
@@ -236,8 +244,15 @@ mixin _PlayerQueue on _PlayerControllerBase {
   }
 
   @override
-  Future<void> previous() async {
-    _handleManualPlay();
+  Future<void> previous() => previousWithOrigin(PlayOrigin.userTap);
+
+  @override
+  Future<void> previousWithOrigin(PlayOrigin origin) async {
+    if (origin == PlayOrigin.userTap) {
+      _handleManualPlay();
+    } else {
+      _cancelExternalResumeIntent();
+    }
     if (queue.isEmpty) {
       await _seekToStartSafe();
       return;
@@ -247,8 +262,9 @@ mixin _PlayerQueue on _PlayerControllerBase {
     if (_isPersonalFmActive) {
       final fmIndex = currentIndex;
       if (fmIndex > 0) {
-        await playSong(
+        await _playSongWithOrigin(
           queue[fmIndex - 1],
+          origin: origin,
           queue: queue,
           preservePersonalFmSession: true,
           userInitiated: false,
@@ -266,8 +282,9 @@ mixin _PlayerQueue on _PlayerControllerBase {
       }
       final prevIndex = _shuffleQueue.previous(queue.length);
       if (prevIndex >= 0 && prevIndex < queue.length) {
-        await playSong(
+        await _playSongWithOrigin(
           queue[prevIndex],
+          origin: origin,
           queue: queue,
           userInitiated: false,
         );
@@ -277,7 +294,12 @@ mixin _PlayerQueue on _PlayerControllerBase {
 
     final index = currentIndex;
     if (index > 0) {
-      await playSong(queue[index - 1], queue: queue, userInitiated: false);
+      await _playSongWithOrigin(
+        queue[index - 1],
+        origin: origin,
+        queue: queue,
+        userInitiated: false,
+      );
     } else {
       await _seekToStartSafe();
     }

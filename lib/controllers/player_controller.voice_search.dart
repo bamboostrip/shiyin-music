@@ -111,17 +111,29 @@ mixin _PlayerVoiceSearch on _PlayerControllerBase {
             ? queue.indexWhere((item) => _isSameSongIdentity(item, song))
             : queue.indexWhere((item) => item.hash == song.hash);
         if (existingIndex >= 0) {
-          await playSong(queue[existingIndex], queue: queue);
+          await _playSongWithOrigin(
+            queue[existingIndex],
+            origin: PlayOrigin.systemMedia,
+            queue: queue,
+          );
         } else {
           final newQueue = List<Song>.of(queue);
           // currentIndex 源自 queue（≤ length-1），+1 后必落在 [0, length]。
           final insertAt = currentIndex < 0 ? 0 : currentIndex + 1;
           newQueue.insert(insertAt, song);
-          await playSong(song, queue: newQueue);
+          await _playSongWithOrigin(
+            song,
+            origin: PlayOrigin.systemMedia,
+            queue: newQueue,
+          );
         }
       } else {
         // 全部结果（默认）：搜索结果整队替换，从第一首开始。
-        await playSong(song, queue: songs);
+        await _playSongWithOrigin(
+          song,
+          origin: PlayOrigin.systemMedia,
+          queue: songs,
+        );
       }
       // playSong 失败不抛异常、只写 errorMessage（见 playback 的失败收尾），
       // 所以这里必须据此区分「已起播」与「起播失败」：否则日志永远说成功，
@@ -169,12 +181,16 @@ mixin _PlayerVoiceSearch on _PlayerControllerBase {
   Future<void> _runVoiceSearchControl(VoiceSearchControl control) async {
     debugPrint('[shiyin][voice] 播控指令: ${control.name}');
     final action = switch (control) {
-      VoiceSearchControl.next => next(),
-      VoiceSearchControl.previous => previous(),
-      VoiceSearchControl.pause =>
-        isPlaying ? togglePlay() : Future<void>.value(),
-      VoiceSearchControl.play =>
-        isPlaying ? Future<void>.value() : togglePlay(),
+      VoiceSearchControl.next =>
+        nextWithOrigin(PlayOrigin.systemMedia),
+      VoiceSearchControl.previous =>
+        previousWithOrigin(PlayOrigin.systemMedia),
+      VoiceSearchControl.pause => isPlaying
+          ? togglePlayWithOrigin(PlayOrigin.systemMedia)
+          : Future<void>.value(),
+      VoiceSearchControl.play => isPlaying
+          ? Future<void>.value()
+          : togglePlayWithOrigin(PlayOrigin.systemMedia),
     };
     await action;
   }

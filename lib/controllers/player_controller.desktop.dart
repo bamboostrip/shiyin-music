@@ -13,22 +13,24 @@ mixin _PlayerDesktop on _PlayerControllerBase {
   ///   任何一处裸 `setVolume` 都会被下一次 `applyGain` 覆盖，还会和用户音量
   ///   互相打。duck（导航播报/通知提示音）保持现状：不暂停也不改音量。
   /// - **起播收口是 [_requestPlayback]**（带平台确认超时），不是上游的
-  ///   `_startPlayback`，所以企图代次守卫加在那里。
+  ///   `_startPlayback`，所以企图代次与 [_guard] 裁决都加在那里。
   /// - **自动恢复统一走 [_scheduleAutomaticResume]**：定时器代次
-  ///   （[_autoResumeSerial]）负责让排队中的旧回调失效。旧实现直接
-  ///   `Timer(callback)`，用户在这一拍里暂停也拦不住。
+  ///   （[_autoResumeSerial]）负责让排队中的旧回调失效，并新增 `enabled`
+  ///   到点复查用户设置。
+  /// - **路由事件唯一消费入口是 [_handleRouteChange]**：becomingNoisy 快通道
+  ///   与设备增删兜底通道由 [AudioRouteMonitor] 汇成 abandoned/ready/snapshot。
   Future<void> _setupAudioSessionListeners() async {
+    _routeChangeSub = _routeMonitor.changes.listen(_handleRouteChange);
     try {
       final session = await _audioSessionProvider();
       await session.configure(_audioSessionConfiguration);
       _interruptionSub = session.interruptionEventStream.listen(
-        handleInterruptionEvent,
+        _handleInterruptionEvent,
       );
-      _becomingNoisySub = session.becomingNoisyEventStream.listen(
-        (_) => handleBecomingNoisy(),
-      );
-      _previousDevices = await session.getDevices();
-      _devicesSub = session.devicesStream.listen(handleDevicesChanged);
+      // 会话配置完成后立刻接入 becomingNoisy 快通道，不等待设备枚举；
+      // 枚举失败/不支持的平台保持 unknown 路由，闸门不做路由拦截。
+      _routeMonitor.listenForDisconnect(session);
+      unawaited(_routeMonitor.start());
     } catch (_) {
       // AudioSession not available on this platform
     }
@@ -39,41 +41,57 @@ mixin _PlayerDesktop on _PlayerControllerBase {
   /// 公开给测试直接驱动：`AudioSession` 是私有构造的单例，单测无法伪造，
   /// 而这里的决策逻辑（要不要暂停、要不要恢复）才是容易错的部分。
   @visibleForTesting
-  void handleInterruptionEvent(AudioInterruptionEvent event) {
+  void handleInterruptionEvent(AudioInterruptionEvent event) =>
+      _handleInterruptionEvent(event);
+
+  void _handleInterruptionEvent(AudioInterruptionEvent event) {
     if (event.begin) {
+      // 打断开始只取消排队恢复与推进自动恢复代次，**不推进企图代次**：
+      // 在途的切音质重载会走完加载，但起播会被 focus 闸门拦下并照常落盘进度。
       _autoResumeTimer?.cancel();
       _autoResumeSerial++;
-      // 同一轮打断会连发多次 begin（不同焦点类型），只在首次采样，
-      // 否则后到的 begin 看到的是「已经被我 pause 掉」的 false。
-      if (!_isAudioInterrupted) {
-        _wasPlayingAtInterruption =
-            audioPlayer.playing ||
-            _pendingPlaybackIntent == _playbackIntentSerial;
-      }
-      _isAudioInterrupted = true;
+      final wasPlaying =
+          audioPlayer.playing ||
+          _pendingPlaybackIntent == _playbackIntentSerial;
+      final route = _currentRouteSnapshot();
       if (event.type == AudioInterruptionType.duck) {
-        // 见类注释：音量归 LoudnessService，这里不接管。
+        // 见类注释：音量归 LoudnessService，duck 不暂停也不改音量。
+        if (audioInterruptionEnabled) {
+          _guard.recordInterruptionBegin(
+            InterruptionPhase.ducked,
+            wasPlaying: wasPlaying,
+            currentRoute: route,
+          );
+        }
         return;
       }
-      _interruptionRequiresPause = true;
       if (audioInterruptionEnabled) {
+        // pause → transient（来电等临时焦点丢失）；unknown → permanent。
+        _guard.recordInterruptionBegin(
+          event.type == AudioInterruptionType.pause
+              ? InterruptionPhase.transient
+              : InterruptionPhase.permanent,
+          wasPlaying: wasPlaying,
+          currentRoute: route,
+        );
         // 关闭了 just_audio 的自动打断，暂停必须由我们自己发；
         // userInitiated=false：这是流程动作，不能当成用户放弃播放。
-        unawaited(_audioHandler.pause(userInitiated: false));
-      } else if (_wasPlayingAtInterruption) {
+        unawaited(_enginePause(userInitiated: false));
+      } else if (wasPlaying) {
         // 「阻止打断」模式：主动对抗系统的暂停。
         _scheduleAutomaticResume(
           const Duration(milliseconds: 300),
+          enabled: () => !audioInterruptionEnabled,
           allowDuringInterruption: true,
         );
       }
       return;
     }
 
-    final shouldResume = _wasPlayingAtInterruption;
-    _wasPlayingAtInterruption = false;
-    _isAudioInterrupted = false;
-    _interruptionRequiresPause = false;
+    final wasPlayingAtBegin = _guard.resumeAfterInterruption;
+    _guard.recordInterruptionEnd(
+      permanentLossResolved: event.type == AudioInterruptionType.unknown,
+    );
     if (event.type != AudioInterruptionType.duck &&
         audioInterruptionEnabled &&
         (!autoResumeAfterInterruption ||
@@ -83,73 +101,82 @@ mixin _PlayerDesktop on _PlayerControllerBase {
       _cancelAutomaticResume();
     }
     if (event.type == AudioInterruptionType.pause &&
-        shouldResume &&
+        wasPlayingAtBegin &&
         (autoResumeAfterInterruption || (!audioInterruptionEnabled)) &&
         currentSong != null) {
-      _scheduleAutomaticResume(const Duration(milliseconds: 500));
+      _scheduleAutomaticResume(
+        const Duration(milliseconds: 500),
+        enabled: () => autoResumeAfterInterruption || !audioInterruptionEnabled,
+      );
     }
   }
 
-  /// 音频路由即将变得「不私密」（拔耳机 / 蓝牙断开）。
+  /// 路由事件唯一消费入口（[AudioRouteMonitor.changes] 订阅）。
   @visibleForTesting
-  void handleBecomingNoisy() {
+  void handleRouteChange(AudioRouteChange change) =>
+      _handleRouteChange(change);
+
+  void _handleRouteChange(AudioRouteChange change) {
+    switch (change.reason) {
+      case AudioRouteChangeReason.abandoned:
+        _handleRouteAbandoned(change.snapshot);
+      case AudioRouteChangeReason.ready:
+        _handleRouteReady(change.snapshot);
+      case AudioRouteChangeReason.snapshot:
+        // 普通快照刷新无需动作：decide 每次起播实时读取当前路由。
+        break;
+    }
+  }
+
+  /// 外部媒体输出丢失（becomingNoisy 快通道 / 设备移除兜底共用，幂等）。
+  void _handleRouteAbandoned(AudioRouteSnapshot snapshot) {
+    debugPrint('[时音][gate] route abandoned -> ${snapshot.short}');
+    final wasPlaying =
+        audioPlayer.playing ||
+        _pendingPlaybackIntent == _playbackIntentSerial;
+    _cancelAutomaticResume();
+    // 无论「断开停止播放」是否开启，都必须立刻暂停（防外放是底线）。
+    unawaited(_enginePause(userInitiated: false));
     if (autoPauseOnDeviceDisconnect) {
-      // 蓝牙掉线/拔耳机：Android 会把音频改路由到扬声器继续播。
-      // 置断连保护并立刻暂停；保护只能由用户显式播放解除。
-      _resumeBlockedByDisconnect = true;
-      _cancelAutomaticResume();
-      unawaited(_audioHandler.pause(userInitiated: false));
+      // 断开即暂停并记录断连挂起：只在路由回连或用户显式播放后解除，
+      // 绝不从扬声器自动续播（I1/B2/B6）。
+      _guard.recordPause(PauseCause.disconnect, snapshot);
+      // 真实用户暂停（> 5 秒）不被断连覆盖时，不要落盘断连标记：
+      // 否则重启后的自启闸门会把用户的主动暂停误判成断连挂起。
+      if (_guard.lastPause == PauseCause.disconnect) {
+        _persistDisconnectPause(true);
+      }
       return;
     }
-    if (!audioInterruptionEnabled) {
-      // 阻止打断模式下忽略耳机拔出（用户明确表示不想被打断）。
-      return;
-    }
-    // 关闭了「断开停止播放」：仍要暂停（防外放是底线），
-    // 只是允许按 autoResumeAfterInterruption 自行恢复。
-    final wasPlaying = audioPlayer.playing;
-    unawaited(_audioHandler.pause(userInitiated: false));
-    if (wasPlaying && autoResumeAfterInterruption && currentSong != null) {
-      _scheduleAutomaticResume(const Duration(milliseconds: 500));
-    }
-  }
-
-  /// 音频设备列表变化（插拔耳机/接上车机）。
-  @visibleForTesting
-  void handleDevicesChanged(Set<AudioDevice> devices) {
-    if (_previousDevices != null) {
-      final addedDevices = devices.difference(_previousDevices!);
-      if (addedDevices.isNotEmpty) {
-        // ignore: experimental_member_use
-        final hasNewAudioDevice = addedDevices.any(
-          (d) =>
-              // ignore: experimental_member_use
-              d.type == AudioDeviceType.bluetoothA2dp ||
-              // ignore: experimental_member_use
-              d.type == AudioDeviceType.bluetoothLe ||
-              // ignore: experimental_member_use
-              d.type == AudioDeviceType.bluetoothSco ||
-              // ignore: experimental_member_use
-              d.type == AudioDeviceType.wiredHeadset ||
-              // ignore: experimental_member_use
-              d.type == AudioDeviceType.wiredHeadphones ||
-              // ignore: experimental_member_use
-              d.type == AudioDeviceType.carAudio,
+    // 上游 B7：用户显式关闭「断开停止播放」后，仍暂停但按打断语义
+    // 归因，允许按 autoResumeAfterInterruption 自行恢复（而非建立断连挂起
+    // 把自动恢复永远 defer 在扬声器上）。
+    if (wasPlaying) {
+      _guard.recordPause(PauseCause.interruption, snapshot);
+      if (autoResumeAfterInterruption && currentSong != null) {
+        _scheduleAutomaticResume(
+          const Duration(milliseconds: 500),
+          enabled: () => !autoPauseOnDeviceDisconnect && autoResumeAfterInterruption,
         );
-
-        if (hasNewAudioDevice &&
-            autoPlayOnDeviceConnected &&
-            currentSong != null &&
-            !isPlaying &&
-            // 打断期间不抢占：来电中接上车机不该开始放歌。
-            !_isAudioInterrupted) {
-          // 重新接上设备等同「用户把耳机插回来」，解除断连保护。
-          _resumeBlockedByDisconnect = false;
-          _scheduleAutomaticResume(const Duration(milliseconds: 500));
-        }
       }
     }
-    _previousDevices = devices;
+  }
+
+  /// 外部输出确认可用（重连/插入，经防抖确认）。
+  void _handleRouteReady(AudioRouteSnapshot snapshot) {
+    debugPrint('[时音][gate] route ready -> ${snapshot.short}');
+    final disconnectResolved = _guard.recordRouteReady(snapshot);
+    // 断连恢复与新设备自动播放是两个独立开关，到点后仍复查一次。
+    bool enabled() =>
+        (disconnectResolved && autoResumeAfterInterruption) ||
+        (autoPlayOnDeviceConnected &&
+            _guard.focus == InterruptionPhase.none);
+    if (enabled() && currentSong != null && !audioPlayer.playing) {
+      _scheduleAutomaticResume(
+        const Duration(milliseconds: 300),
+        enabled: enabled,
+      );
+    }
   }
 
   /// 根据打断设置生成 AudioSessionConfiguration。

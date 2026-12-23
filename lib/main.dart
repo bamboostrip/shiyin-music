@@ -13,6 +13,7 @@ import 'config/app_config.dart';
 import 'controllers/auth_controller.dart';
 import 'controllers/download_controller.dart';
 import 'controllers/player_controller.dart';
+import 'services/playback_guard.dart';
 import 'controllers/local_music_controller.dart';
 import 'controllers/theme_controller.dart';
 import 'core/api_client_interface.dart';
@@ -667,22 +668,27 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
           debugPrint('[DeepLink] 搜索无结果，忽略：$query');
           return;
         }
-        // 与上游一致：播放第一首并把整页结果作为队列。
-        return _player.playSong(songs.first, queue: songs);
+        // 与上游一致：播放第一首并把整页结果作为队列；深链属于外部唤起，
+        // 断连挂起态下不得绕过闸门从扬声器外放。
+        return _player.playSongWithOrigin(
+          PlayOrigin.externalLink,
+          songs.first,
+          queue: songs,
+        );
       case DeepLinkControlCommand(:final action):
         switch (action) {
           case DeepLinkControlAction.next:
-            return _player.next();
+            return _player.nextWithOrigin(PlayOrigin.externalLink);
           case DeepLinkControlAction.previous:
-            return _player.previous();
+            return _player.previousWithOrigin(PlayOrigin.externalLink);
           case DeepLinkControlAction.toggle:
-            return _player.togglePlay();
+            return _player.togglePlayWithOrigin(PlayOrigin.externalLink);
           case DeepLinkControlAction.play:
             if (_player.isPlaying) return;
-            return _player.togglePlay();
+            return _player.togglePlayWithOrigin(PlayOrigin.externalLink);
           case DeepLinkControlAction.pause:
             if (!_player.isPlaying) return;
-            return _player.togglePlay();
+            return _player.togglePlayWithOrigin(PlayOrigin.externalLink);
         }
     }
   }

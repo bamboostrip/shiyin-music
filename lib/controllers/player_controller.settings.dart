@@ -431,7 +431,7 @@ mixin _PlayerSettings on _PlayerControllerBase {
     _sleepFinishCurrentSongOption = false;
     sleepTimerRemaining = null;
     notifyListeners();
-    unawaited(_audioHandler.pause(userInitiated: false));
+    unawaited(_enginePause(userInitiated: false));
   }
 
   @override
@@ -591,6 +591,12 @@ mixin _PlayerSettings on _PlayerControllerBase {
     autoPauseOnDeviceDisconnect =
         prefs.getBool(_autoPauseOnDeviceDisconnectSettingKey) ??
         autoPauseOnDeviceDisconnect;
+    // 跨重启恢复断连挂起：磁盘标记必须进入内存闸门，否则开机自启播放与
+    // 系统媒体入口会在扬声器上放行（上游 B6）。
+    if (prefs.getBool(_disconnectPauseKey) ?? false) {
+      _guard.recordPause(PauseCause.disconnect, _currentRouteSnapshot());
+      debugPrint('[时音][gate] restored disconnect hold from disk');
+    }
     bluetoothLyricsEnabled =
         prefs.getBool(_bluetoothLyricsEnabledSettingKey) ??
         bluetoothLyricsEnabled;

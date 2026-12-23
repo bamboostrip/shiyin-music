@@ -1174,6 +1174,10 @@ class DownloadService {
       if (contentType.startsWith('text/html') ||
           contentType.startsWith('application/json')) {
         await body.stream.listen(null).cancel();
+        // 与落盘前内容校验同口径：清掉旧 .part/.etag，避免下次续传拿
+        // 过期断点去拼新内容。
+        await _deleteIfExists(partFile);
+        await _deleteIfExists(validator);
         throw const FormatException('服务器返回错误页面');
       }
       // 服务器忽略 Range 返回 200 时整包重写（resolveResumeOffset 返回 0）。

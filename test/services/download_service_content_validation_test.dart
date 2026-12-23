@@ -208,6 +208,44 @@ void main() {
       );
     });
 
+    test('content-type 拒绝同时清理既有 .part/.etag 断点，不留过期续传', () async {
+      final server = _StubServer((req) async {
+        req.response.statusCode = HttpStatus.ok;
+        req.response.headers.set(
+          HttpHeaders.contentTypeHeader,
+          'text/html; charset=utf-8',
+        );
+        req.response.write('<html><body>error</body></html>');
+        await req.response.close();
+      });
+      final url = await server.start();
+      addTearDown(server.stop);
+
+      final target = '${downloadDir.path}/${service.fileNameFor(_song, AudioQuality.standard)}';
+      final partPath =
+          '$target.${service.cacheKeyFor(_song, AudioQuality.standard)}.part';
+      final fingerprint = DownloadService.resumeResourceFingerprint(
+        source: _song.source.name,
+        hash: _song.hash,
+        quality: AudioQuality.standard.apiValue,
+        url: url,
+      );
+      await downloadDir.create(recursive: true);
+      File(partPath).writeAsBytesSync(buildMp3(audioLength: 64));
+      File('$partPath.etag').writeAsStringSync('$fingerprint\n"v1"');
+
+      await expectLater(
+        service.download(
+          song: _song,
+          quality: AudioQuality.standard,
+          url: url,
+          onProgress: (_, _) {},
+        ),
+        throwsA(isA<FormatException>()),
+      );
+      expect(downloadDir.existsSync() ? downloadDir.listSync() : const [], isEmpty);
+    });
+
     test('内容维度：伪称 audio/mpeg 但正文是 HTML → 拒绝', () async {
       await expectRejected(
         reason: '伪装音频类型的 HTML',

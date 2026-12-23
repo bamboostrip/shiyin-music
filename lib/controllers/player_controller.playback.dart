@@ -113,6 +113,44 @@ mixin _PlayerPlayback on _PlayerControllerBase {
     bool preservePersonalFmSession = false,
     bool userInitiated = true,
     int? expectedIntent,
+  }) =>
+      _playSongWithOrigin(
+        song,
+        origin: userInitiated ? PlayOrigin.userTap : PlayOrigin.automatic,
+        queue: queue,
+        isRetry: isRetry,
+        initialPosition: initialPosition,
+        preserveClimax: preserveClimax,
+        preservePersonalFmSession: preservePersonalFmSession,
+        userInitiated: userInitiated,
+        expectedIntent: expectedIntent,
+      );
+
+  @override
+  Future<void> playSongWithOrigin(
+    PlayOrigin origin,
+    Song song, {
+    List<Song>? queue,
+    bool userInitiated = true,
+  }) =>
+      _playSongWithOrigin(
+        song,
+        origin: origin,
+        queue: queue,
+        userInitiated: userInitiated,
+      );
+
+  @override
+  Future<void> _playSongWithOrigin(
+    Song song, {
+    required PlayOrigin origin,
+    List<Song>? queue,
+    bool isRetry = false,
+    Duration? initialPosition,
+    bool preserveClimax = false,
+    bool preservePersonalFmSession = false,
+    bool userInitiated = true,
+    int? expectedIntent,
   }) async {
     // 待播段迁移基准：必须在任何 currentSong/queue 改写之前采样。
     final pendingPreviousIndex = currentIndex;
@@ -127,7 +165,15 @@ mixin _PlayerPlayback on _PlayerControllerBase {
     // 的代次传进来（与 userInitiated:false 搭配）；否则这里只能取「等待结束
     // 后的当前代次」，等待期间用户的暂停/断连就会被吞掉。不传时行为与旧实现
     // 完全一致。
-    if (userInitiated) _handleManualPlay();
+    if (userInitiated) {
+      // 只有 App 内用户点击（userTap）能解除断连挂起；
+      // 深链/系统媒体等外部来源仅作废在途自动恢复，仍要过闸门。
+      if (origin == PlayOrigin.userTap) {
+        _handleManualPlay();
+      } else {
+        _cancelExternalResumeIntent();
+      }
+    }
     // 记下本次起播的来源：播放中断路径（_handleMidPlaybackError）拿不到参数，
     // 只能靠它判断失败该不该计入用户可见的 streak（见字段注释）。
     // 用「进门前登记」而不是给 playSong 加参数：`implements PlayerController`
@@ -443,7 +489,10 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       // 起播请求不能无界 await：Android 端平台确认会拖到曲末，把本方法的
       // finally（→ _changingSourceDepth）钉在 1 一整首歌，completed 分支与
       // 中途错误处理都会被整条挡掉。理由详见 [_kPlayConfirmTimeout]。
-      final confirm = await _requestPlayback(expectedIntent: intentSerial);
+      final confirm = await _requestPlayback(
+        expectedIntent: intentSerial,
+        origin: origin,
+      );
       if (confirm == PlayConfirm.blocked) {
         // 加载期间用户已暂停/切歌/断开蓝牙（或仍在打断中）：不出声、不记账。
         // 不计失败是刻意的——这不是播放失败，是「本来就不该播」。
@@ -570,7 +619,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         debugPrint('[时音][player] 失败落错误态前歌曲已切换，跳过: ${song.title}');
         return;
       }
-      unawaited(_audioHandler.pause(userInitiated: false));
+      unawaited(_enginePause(userInitiated: false));
       // 失败收尾：本次切歌可能已把旧音频静音，按代际解除，避免引擎停留在
       // 静音态（先 pause 再还原音量，用户不会再听到旧歌外放）。
       await _unmuteEngineForSourceSwitch(
@@ -693,7 +742,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         : (song.duration ?? Duration.zero);
     if (songDuration > Duration.zero &&
         songDuration - errorPosition <= _kNearEndDecodeErrorThreshold) {
-      unawaited(_audioHandler.pause(userInitiated: false));
+      unawaited(_enginePause(userInitiated: false));
       isPlaying = false;
       notifyListeners();
       // 本次「完成」若会被 _handleCompleted 去重掉（同曲已完成过/正在处理），
@@ -738,7 +787,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       'errorPos=${errorPosition.inMilliseconds}ms '
       'songDur=${songDuration.inMilliseconds}ms err=$error',
     );
-    unawaited(_audioHandler.pause(userInitiated: false));
+    unawaited(_enginePause(userInitiated: false));
     // 同步收敛播放态：pause 是引擎异步确认，不先置 false 的话 UI 会
     // 在错误提示出现后仍短暂显示「播放中」。
     isPlaying = false;
@@ -955,7 +1004,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         debugPrint('[时音][player] 自动跳过放弃(已切歌): ${song.title}');
         return;
       }
-      unawaited(_advanceToNext());
+      unawaited(_advanceToNext(PlayOrigin.automatic));
     });
   }
 
@@ -1142,28 +1191,36 @@ mixin _PlayerPlayback on _PlayerControllerBase {
   }
 
   @override
-  Future<void> togglePlay() async {
+  Future<void> togglePlay() => _togglePlay();
+
+  @override
+  Future<void> togglePlayWithOrigin(PlayOrigin origin) =>
+      _togglePlay(origin: origin);
+
+  Future<void> _togglePlay({PlayOrigin origin = PlayOrigin.userTap}) async {
     // 以 controller 的 isPlaying 为 UI 真相源：completed 后它已收敛为
     // false（见 playerStateStream 监听），而 just_audio.playing 在这种状态下
     // 可能仍是 true（PC 端适配层已在 EOF 回写真话，移动端原生实现仍会陈旧）。
     // 若继续读 audioPlayer.playing，曲终点「播放」会走进 pause 分支
     // （图标与行为相反）。
     if (isPlaying) {
-      // 用户主动暂停：作废排队中的自动恢复与在途起播（「暂停后接电话、
-      // 挂断自己开始播」就是靠这一步修掉的）。
-      _cancelAutomaticResume();
-      // 用户按下暂停 = 明确不要「自己接着播」：断网恢复 watchdog 一并收手
-      // （错误态下点播放会走下面的起播分支，那条由 _handleManualPlay 收）。
-      _cancelNetworkRecovery();
-      await _audioHandler.pause(userInitiated: false);
+      // 暂停（含系统媒体键/车机方控）：作废排队中的自动恢复与在途起播，
+      // 并记录用户暂停归因（5 秒窗口内允许真实断连覆盖）。
+      _handleExternalPause();
+      await _enginePause(userInitiated: false);
       // 暂停瞬间落盘一次进度：用户经常暂停后直接退出，周期任务可能还没轮到。
       // 这里不 await —— prefs 写盘不该挡住 UI 的播放/暂停图标切换；退出路径
       // 另有 flushPlaybackState() 会 await 同一份进度。
       unawaited(_saveCurrentPosition());
       return;
     }
-    // 用户主动播放：解除断连保护（断连只能由显式播放解除）。
-    _handleManualPlay();
+    // 只有 App 内用户点击（userTap）能解除断连保护；系统媒体键/深链等
+    // 外部来源只作废自动恢复，仍由 _requestPlayback 的 _guard 裁决。
+    if (origin == PlayOrigin.userTap) {
+      _handleManualPlay();
+    } else {
+      _cancelExternalResumeIntent();
+    }
     final intentSerial = _playbackIntentSerial;
     _pendingPlaybackIntent = intentSerial;
     try {
@@ -1182,8 +1239,9 @@ mixin _PlayerPlayback on _PlayerControllerBase {
               _resumePosition ??
               (position > Duration.zero ? position : null);
           _pendingIdlePosition = null;
-          await playSong(
+          await _playSongWithOrigin(
             song,
+            origin: origin,
             queue: queue,
             initialPosition: initPos,
             userInitiated: false,
@@ -1198,12 +1256,12 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         // 这一轮是同一首歌的全新一遍：先清完成去重/曲末耗尽残留，否则本遍
         // 播完时 completed 会被上一轮的标记去重吞掉，队列不再前进。
         _resetCompletionLatchForReplay();
-        await _audioHandler.pause(userInitiated: false);
+        await _enginePause(userInitiated: false);
         await _audioHandler.seek(Duration.zero);
-        await _requestPlayback(expectedIntent: intentSerial);
+        await _requestPlayback(expectedIntent: intentSerial, origin: origin);
         return;
       }
-      await _requestPlayback(expectedIntent: intentSerial);
+      await _requestPlayback(expectedIntent: intentSerial, origin: origin);
     } finally {
       if (_pendingPlaybackIntent == intentSerial) _pendingPlaybackIntent = null;
     }
@@ -1303,8 +1361,11 @@ mixin _PlayerPlayback on _PlayerControllerBase {
     if (audioPlayer.processingState == ProcessingState.completed) {
       _resetCompletionLatchForReplay();
     }
-    await _audioHandler.pause(userInitiated: false);
-    await _requestPlayback(expectedIntent: intentSerial);
+    await _enginePause(userInitiated: false);
+    await _requestPlayback(
+      expectedIntent: intentSerial,
+      origin: PlayOrigin.userTap,
+    );
   }
 
   /// 当前歌曲「原地重新起播」（曲末点播放 / 曲末点歌词定位）时清掉上一轮的
@@ -1377,7 +1438,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         _sleepFinishCurrentSongOption = false;
         sleepTimerRemaining = null;
         notifyListeners();
-        unawaited(_audioHandler.pause(userInitiated: false));
+        unawaited(_enginePause(userInitiated: false));
         _nextLog('完成处理分支: 睡眠定时"播完这首再停" → 暂停，不切歌');
         return;
       }
@@ -1395,7 +1456,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         // completed 后 just_audio.playing 仍为 true，play() 会被
         // `if (playing) return` 短路——必须先 pause 归零再起播。
         _nextLog('完成处理分支: 单曲循环 → 重播本曲');
-        await _audioHandler.pause(userInitiated: false);
+        await _enginePause(userInitiated: false);
         await seek(Duration.zero);
         if (currentSong?.hash != song.hash) return;
         // 同样有界等待：无界 await 会让完成锁一直留到曲末，下一轮重播的
@@ -1596,7 +1657,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         // 预算耗尽：停住并给持久提示（Toast 瞬态，errorMessage 持久）。
         // 不 seek(0)：留在冻结处可 fail-fast，用户点播只需验证尾部，
         // 不必重听整首；若用户手动播完触发自然 completed，预算会正常重置。
-        unawaited(_audioHandler.pause(userInitiated: false));
+        unawaited(_enginePause(userInitiated: false));
         isPlaying = false;
         errorMessage = '连续多次在曲末播放失败，已停止自动切歌';
         _tailSkipExhausted = true;

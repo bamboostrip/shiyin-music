@@ -51,7 +51,7 @@ void main() {
         expect(joinPath(base, 'name.mp3'), expected);
         expect(joinPath('$base\\', 'name.mp3'), expected);
         expect(joinPath('$base/', 'name.mp3'), expected);
-        expect(joinPath('${base}///', 'name.mp3'), expected);
+        expect(joinPath('$base///', 'name.mp3'), expected);
         expect(joinPath('C:\\', 'name.mp3'), 'C:\\name.mp3');
       } else {
         expect(joinPath('/tmp/demo', 'name.mp3'), '/tmp/demo/name.mp3');

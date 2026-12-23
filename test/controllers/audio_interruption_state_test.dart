@@ -6,14 +6,16 @@ import 'package:just_audio/just_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shiyin_music/controllers/player_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
+import 'package:shiyin_music/services/audio_route_monitor.dart';
 import 'package:shiyin_music/services/music_api.dart';
 import 'package:shiyin_music/services/music_audio_handler.dart';
 
-/// 打断 / 断连状态机的回归用例（上游 3.3.0 `56d0c9f` + `9426621` + `c7ba1e6`）。
+/// 打断 / 断连状态机的回归用例（上游 5.0.0 P0 闸门 + fork 收口）。
 ///
-/// 这里直接驱动 `handleInterruptionEvent` / `handleBecomingNoisy`：
-/// `AudioSession` 是私有构造的单例，单测无法伪造，而容易错的恰恰是
-/// 「要不要暂停、要不要恢复」这些决策；真实事件流只是把它们转接过来。
+/// 这里经 `@visibleForTesting` 入口直接驱动 `handleInterruptionEvent` 与
+/// `handleRouteChange`（AudioRouteChange 的 abandoned/ready/snapshot）：
+/// `AudioSession` 是私有构造的单例，单测无法伪造，真实事件流由
+/// `AudioRouteMonitor` 汇成路由变化后转交给控制器。
 class _FakeAudioPlayer extends Fake implements AudioPlayer {
   final _positionController = StreamController<Duration>.broadcast();
   final _playerStateController = StreamController<PlayerState>.broadcast();
@@ -238,7 +240,12 @@ void main() {
       await startPlaying(tester);
       handler.pauseCallCount = 0;
 
-      controller.handleBecomingNoisy();
+      controller.handleRouteChange(
+        const AudioRouteChange(
+          snapshot: AudioRouteSnapshot.unknown(),
+          reason: AudioRouteChangeReason.abandoned,
+        ),
+      );
       await tester.pump();
 
       expect(handler.pauseCallCount, 1, reason: '断开必须立刻暂停，否则外放');
@@ -262,7 +269,12 @@ void main() {
 
     testWidgets('用户显式点播放后解除断连保护', (tester) async {
       await startPlaying(tester);
-      controller.handleBecomingNoisy();
+      controller.handleRouteChange(
+        const AudioRouteChange(
+          snapshot: AudioRouteSnapshot.unknown(),
+          reason: AudioRouteChangeReason.abandoned,
+        ),
+      );
       await tester.pump();
       expect(controller.isPlaying, isFalse);
 
@@ -280,7 +292,12 @@ void main() {
       final started = controller.startPersonalFm();
       await tester.pump();
 
-      controller.handleBecomingNoisy();
+      controller.handleRouteChange(
+        const AudioRouteChange(
+          snapshot: AudioRouteSnapshot.unknown(),
+          reason: AudioRouteChangeReason.abandoned,
+        ),
+      );
       await tester.pump();
 
       api.fmGate!.complete();
@@ -309,11 +326,43 @@ void main() {
       await controller.setAutoPauseOnDeviceDisconnect(false);
       handler.pauseCallCount = 0;
 
-      controller.handleBecomingNoisy();
+      controller.handleRouteChange(
+        const AudioRouteChange(
+          snapshot: AudioRouteSnapshot.unknown(),
+          reason: AudioRouteChangeReason.abandoned,
+        ),
+      );
       await tester.pump();
 
       expect(handler.pauseCallCount, 1);
       expect(controller.isPlaying, isFalse);
+
+      finish();
+    });
+
+    testWidgets('关闭「断开停止播放」并开启打断恢复：暂停后按开关自动恢复',
+        (tester) async {
+      await startPlaying(tester);
+      await controller.setAutoPauseOnDeviceDisconnect(false);
+      await controller.setAutoResumeAfterInterruption(true);
+      handler.pauseCallCount = 0;
+      handler.playCallCount = 0;
+
+      controller.handleRouteChange(
+        const AudioRouteChange(
+          snapshot: AudioRouteSnapshot.unknown(),
+          reason: AudioRouteChangeReason.abandoned,
+        ),
+      );
+      await tester.pump();
+      expect(handler.pauseCallCount, 1);
+      expect(controller.isPlaying, isFalse);
+
+      // 上游 B7：该分支按打断语义归因，而非建立断连挂起把自动恢复
+      // 永远 defer 在扬声器上。
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(handler.playCallCount, 1);
+      expect(controller.isPlaying, isTrue);
 
       finish();
     });
@@ -323,7 +372,12 @@ void main() {
     testWidgets('断连保护期间自动跳过不得起播', (tester) async {
       await startPlaying(tester); // 队列 [歌曲1, 歌曲2]，歌曲1 在播
       handler.playCallCount = 0;
-      controller.handleBecomingNoisy(); // 断连保护 + 暂停
+      controller.handleRouteChange(
+        const AudioRouteChange(
+          snapshot: AudioRouteSnapshot.unknown(),
+          reason: AudioRouteChangeReason.abandoned,
+        ),
+      ); // 断连保护 + 暂停
       await tester.pump();
       expect(controller.isPlaying, isFalse);
 
@@ -672,7 +726,12 @@ void main() {
       );
       await tester.pump();
       // 重载还在解析时拔耳机/蓝牙断开。
-      controller.handleBecomingNoisy();
+      controller.handleRouteChange(
+        const AudioRouteChange(
+          snapshot: AudioRouteSnapshot.unknown(),
+          reason: AudioRouteChangeReason.abandoned,
+        ),
+      );
       await tester.pump();
       handler.playCallCount = 0;
 

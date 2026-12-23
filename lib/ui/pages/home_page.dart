@@ -961,6 +961,13 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
 
   Future<void> _checkAndAutoPlay() async {
     if (!widget.player.autoPlayOnStartupEnabled || _hasAutoPlayed) return;
+    // 上次会话因耳机/蓝牙断开而暂停时，开机自启不得在扬声器上自动外放；
+    // 只有 App 内用户显式点播放才解除（上游 B6）。放在启动恢复 await 之前，
+    // 不改动「恢复放行 → postFrame → 起播」这段时序。
+    if (await PlayerController.isPausedByDisconnect()) {
+      debugPrint('[时音][home] 上次因断连暂停，跳过开机自启播放');
+      return;
+    }
     // 重入闸：await 期间首页数据可能再次到达（静默刷新/手动刷新）而再次
     // 触发本方法，两路都会消费掉这次自启机会并重复起播。
     if (_autoPlayPending) return;

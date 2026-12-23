@@ -40,6 +40,8 @@ import '../services/media_key_service.dart';
 import '../services/music_api.dart';
 import '../services/music_audio_handler.dart';
 import '../services/network_monitor.dart';
+import '../services/audio_route_monitor.dart';
+import '../services/playback_guard.dart';
 import '../services/playback_history_service.dart';
 import '../services/playback_stats_service.dart';
 import '../services/status_bar_lyrics_service.dart';
@@ -194,6 +196,9 @@ const _autoPlayOnStartupSettingKey = 'settings.auto_play_on_startup';
 const _voiceSearchModeSettingKey = 'settings.voice_search_mode';
 const _autoPlayOnDeviceConnectedSettingKey =
     'settings.auto_play_on_device_connected';
+// 跨重启「因断连暂停」挂起标记（上游 B6）：断连暂停后杀进程/开机自启
+// 不得在扬声器上自动恢复，只有 App 内用户显式播放才能解除。
+const _disconnectPauseKey = 'playback.paused_by_disconnect';
 const _bluetoothLyricsEnabledSettingKey = 'settings.bluetooth_lyrics_enabled';
 // 状态栏悬浮歌词（issue #45）：整份设置序列化成 JSON，一次读写。
 const _statusBarLyricsSettingsKey = 'settings.status_bar_lyrics_settings';
@@ -323,6 +328,16 @@ class PlayerController extends _PlayerControllerBase
   static const equalizerPresets = kEqualizerPresets;
   static const audioEffectProfiles = kAudioEffectProfiles;
 
+  /// 上次运行是否因耳机/蓝牙断开而暂停（首页开机自启前据此禁止自动外放）。
+  static Future<bool> isPausedByDisconnect() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(_disconnectPauseKey) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 车机方向盘媒体键前台兜底（issue #15）：部分车机把方控 KeyEvent 直接
   /// 派发到前台 Activity，audio_service 的 MediaSession 收不到。原生侧
   /// 经 MethodChannel 下发，这里转成播控动作；非 Android 平台内部 no-op。
@@ -392,16 +407,14 @@ class PlayerController extends _PlayerControllerBase
         );
       },
     );
-    // 通知栏/锁屏/耳机线控：**不走去重闸门**——每个按键都是用户显式意图，
-    // 快速连点两次就是想跳两首；这些通道历史上也没有双投递（系统对媒体键
-    // 要么路由给 MediaSession 要么派给前台 Activity，二选一）。
+    // 系统媒体会话（通知栏/锁屏/耳机线控/车机 AVRCP）：全部按
+    // PlayOrigin.systemMedia 过闸门，绝不走 _handleManualPlay——
+    // 断连挂起态下媒体键 PLAY 不得解除保护、从扬声器外放（上游 B3）。
     _audioHandler.attachTransportControls(
-      onNext: next,
-      onPrevious: previous,
-      // 通知栏/锁屏/耳机线控是**用户显式意图**：作废自动恢复并解除断连保护，
-      // 与 togglePlay 内部再调一次是幂等的（_cancelAutomaticResume 只推进代次）。
-      onPlay: _handleManualPlay,
-      onPause: _cancelAutomaticResume,
+      onNext: () => nextWithOrigin(PlayOrigin.systemMedia),
+      onPrevious: () => previousWithOrigin(PlayOrigin.systemMedia),
+      onPlay: () => togglePlayWithOrigin(PlayOrigin.systemMedia),
+      onPause: _handleExternalPause,
     );
     // 语音点歌（系统助手/车机语音）的**媒体会话热路径**：系统对 MediaSession
     // 发 onPlayFromSearch 时 audio_service 调 handler.playFromSearch，这里把
@@ -417,26 +430,38 @@ class PlayerController extends _PlayerControllerBase
     _mediaKeyService.attach(
       onTogglePlay: () => carGated(
         isPlaying ? 'pause' : 'play',
-        togglePlay,
+        () => togglePlayWithOrigin(PlayOrigin.systemMedia),
       ),
       onPlay: () => carGated(
         'play',
         () async {
-          if (!isPlaying) await togglePlay();
+          if (!isPlaying) {
+            await togglePlayWithOrigin(PlayOrigin.systemMedia);
+          }
         },
       ),
       onPause: () => carGated(
         'pause',
         () async {
-          if (isPlaying) await togglePlay();
+          if (isPlaying) {
+            await togglePlayWithOrigin(PlayOrigin.systemMedia);
+          }
         },
       ),
-      onNext: () => carGated('next', next),
-      onPrevious: () => carGated('previous', previous),
+      onNext: () => carGated(
+        'next',
+        () => nextWithOrigin(PlayOrigin.systemMedia),
+      ),
+      onPrevious: () => carGated(
+        'previous',
+        () => previousWithOrigin(PlayOrigin.systemMedia),
+      ),
       onStop: () => carGated(
         'stop',
         () async {
-          if (isPlaying) await togglePlay();
+          if (isPlaying) {
+            await togglePlayWithOrigin(PlayOrigin.systemMedia);
+          }
         },
       ),
     );
@@ -444,13 +469,17 @@ class PlayerController extends _PlayerControllerBase
     // EAS 媒体中心 Binder 回调下发；EAS 回调与媒体键兜底两条「车机侧」
     // 输入共用 carControlGate 去重（同一次按键双路由时折叠）。
     attachCarMediaCenter(
-      onNext: next,
-      onPrevious: previous,
+      onNext: () => nextWithOrigin(PlayOrigin.systemMedia),
+      onPrevious: () => previousWithOrigin(PlayOrigin.systemMedia),
       onPlay: () async {
-        if (!isPlaying) await togglePlay();
+        if (!isPlaying) {
+          await togglePlayWithOrigin(PlayOrigin.systemMedia);
+        }
       },
       onPause: () async {
-        if (isPlaying) await togglePlay();
+        if (isPlaying) {
+          await togglePlayWithOrigin(PlayOrigin.systemMedia);
+        }
       },
     );
     _setupDesktopLyricsListeners();
@@ -497,9 +526,20 @@ class PlayerController extends _PlayerControllerBase
       // 但移动端原生实现不会（just_audio 只在 play/pause/stop 里改它），
       // 若直接采信 playing，播完瞬间的迟到引擎错误会被
       // _handleMidPlaybackError 当成「播放中出错」，Toast 挂在刚播完的歌上。
+      final engineWasPlaying = isPlaying;
       isPlaying =
           value.playing &&
           value.processingState != ProcessingState.completed;
+      // 引擎在无本应用暂停请求的情况下突然停住：MIUI 等 ROM 拔耳机/
+      // 断蓝牙既不发 becomingNoisy、设备事件也可能缺席，这里做最后一道
+      // 归因兜底（查权威路由：外部输出→无外部输出即判断连并持久化）。
+      if (!value.playing && engineWasPlaying) {
+        if (value.processingState == ProcessingState.completed) {
+          _guard.recordPause(PauseCause.completion, _currentRouteSnapshot());
+        } else {
+          unawaited(_detectUnexpectedEnginePause());
+        }
+      }
       // 桌面滤镜链重放：系统停止（audio_service stop）/播放错误转 idle
       // 会让 just_audio 销毁并重建平台实例（setPlatform → 全新
       // MediaKitPlayer），新实例的 mpv af 从零开始，音效链静默丢失；Android
@@ -712,8 +752,8 @@ class PlayerController extends _PlayerControllerBase
     _errorSub.cancel();
     _androidAudioSessionSub.cancel();
     _interruptionSub?.cancel();
-    _becomingNoisySub?.cancel();
-    _devicesSub?.cancel();
+    _routeChangeSub?.cancel();
+    _routeMonitor.dispose();
     _completionFallbackTimer?.cancel();
     _nearEndStallRecheck?.cancel();
     _saveStateTimer?.cancel();
@@ -789,8 +829,11 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
     this._api,
     this._audioHandler, {
     Future<AudioSession> Function()? audioSessionProvider,
-  }) : _audioSessionProvider =
-           audioSessionProvider ?? (() => AudioSession.instance);
+  })  : _audioSessionProvider =
+            audioSessionProvider ?? (() => AudioSession.instance),
+        _routeMonitor = AudioRouteMonitor(
+          sessionProvider: audioSessionProvider ?? (() => AudioSession.instance),
+        );
 
   /// AudioSession 获取入口（可注入）。
   ///
@@ -845,10 +888,23 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   late final StreamSubscription<PlayerException> _errorSub;
   late final StreamSubscription<int?> _androidAudioSessionSub;
   StreamSubscription<AudioInterruptionEvent>? _interruptionSub;
-  StreamSubscription<void>? _becomingNoisySub;
   StreamSubscription<void>? _networkRestoredSub;
-  StreamSubscription<Set<AudioDevice>>? _devicesSub;
-  Set<AudioDevice>? _previousDevices;
+  StreamSubscription<AudioRouteChange>? _routeChangeSub;
+
+  /// 音频断连/外放安全闸门的单点裁决核心（替代四个散落布尔）。
+  final PlaybackGuard _guard = PlaybackGuard();
+
+  /// becomingNoisy 快通道 + 设备增删兜底双源路由监听。
+  final AudioRouteMonitor _routeMonitor;
+
+  /// 仅测试注入的权威路由覆盖（桌面/AudioSession 不可用测试无法伪造插件）。
+  @visibleForTesting
+  AudioRouteSnapshot? testRouteSnapshot;
+
+  /// 本应用最近一次主动暂停的时刻（[_detectUnexpectedEnginePause] 据此
+  /// 排除自己发出的 pause 与迟到的 playerState 回调）。
+  DateTime? _lastSelfPauseAt;
+
   final Stopwatch _positionClock = Stopwatch();
   // 平滑位置的上一次取值：用于过滤位置流的小幅倒退（音频缓冲/时钟抖动），
   // 避免歌词高亮和卡拉OK进度出现回跳。seek/换歌的大跨度回退会重建基线。
@@ -1328,31 +1384,10 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
 
   Timer? _autoResumeTimer;
 
-  // ---- 音频打断 / 断连保护状态（上游 3.3.0 `9426621`）----------------------
+  // ---- 音频打断 / 断连保护状态（上游 5.0.0 P0 闸门 + fork 收口）------------
   //
-  // 背景：just_audio 自带的打断处理会在焦点回来后自行起播，绕过用户主动暂停；
-  // 我们的「自动恢复」定时器又只看「有当前歌且没在播」，两者叠加就是
-  // 「暂停后接个电话，挂断自己开始播」。把打断策略收归控制器后，这里保存
-  // 决策所需的全部状态。
-
-  /// 进入打断/断连事件时，播放器是否正在播放（或有一个**用户发起**的
-  /// 起播请求仍在途）。打断结束时只有它为真才允许恢复。
-  bool _wasPlayingAtInterruption = false;
-
-  /// 当前是否处于系统音频打断中（来电、语音助手等）。
-  bool _isAudioInterrupted = false;
-
-  /// 本次打断是否要求我们处于暂停态（非 duck 类打断）。
-  ///
-  /// 用于拦住「打断期间仍在解析的起播请求」：地址解析 + 重试可能跨数秒，
-  /// 期间来电已经让我们暂停，解析完成后那个请求不能自己把声音放出来。
-  bool _interruptionRequiresPause = false;
-
-  /// 蓝牙/耳机断开后置位，**只有显式用户播放**才能解除。
-  ///
-  /// 与 [autoPauseOnDeviceDisconnect] 配合：断开即暂停，且断开前发出的
-  /// 自动恢复/在途起播一律作废，避免声音意外切到扬声器外放。
-  bool _resumeBlockedByDisconnect = false;
+  // 焦点阶段、暂停原因、断连挂起与路由一致性统一由 [_guard] 裁决；
+  // 控制器只保留企图代次、自动恢复代次与被动暂停探测时间戳。
 
   /// 自动恢复定时器代次：重启定时器或用户手动操作时递增，
   /// 使已排队的旧回调自行失效（定时器本身 cancel 不足以覆盖 await 之后）。
@@ -1576,29 +1611,42 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   /// 直接返回 [PlayConfirm.blocked] 而不出声。这是「加载完成不得授予新权限」
   /// 的唯一执行点（上游 3.3.0 `9426621`）。
   ///
+  /// [origin]：播放来源，所有出声请求都经 [_guard.decide] 单点裁决。
+  /// 默认 automatic：内部流程（自动恢复/切歌/重载）不得借机解除断连挂起。
+  ///
   /// [allowDuringInterruption]：只有「阻止打断」模式下的主动对抗恢复才为真。
   Future<PlayConfirm> _requestPlayback({
     int? expectedIntent,
+    PlayOrigin origin = PlayOrigin.automatic,
     bool allowDuringInterruption = false,
   }) async {
-    // 断连保护与打断闩锁是全局闸门：即使调用方没传 expectedIntent（旧入口
-    // 如切音质重载）也不得绕过。只有 allowDuringInterruption（「阻止打断」
-    // 模式的主动对抗恢复）能越过打断闩锁；断连保护只认用户显式播放。
-    if (_resumeBlockedByDisconnect ||
-        (expectedIntent != null && expectedIntent != _playbackIntentSerial) ||
-        (_interruptionRequiresPause &&
-            audioInterruptionEnabled &&
-            !allowDuringInterruption)) {
+    // 企图代次与焦点闩锁是全局闸门：即使调用方没传 expectedIntent
+    // （旧入口如切音质重载）也不得绕过。焦点/断连/路由一致性由 _guard 裁决。
+    final staleIntent =
+        expectedIntent != null && expectedIntent != _playbackIntentSerial;
+    final focusBlocked =
+        _guard.focus != InterruptionPhase.none && !allowDuringInterruption;
+    if (staleIntent || focusBlocked) {
       _nextLog(
-        '起播被拒绝: '
-        '${expectedIntent != null && expectedIntent != _playbackIntentSerial ? '企图已过期' : ''}'
-        '${_resumeBlockedByDisconnect ? ' 断连保护' : ''}'
-        '${_interruptionRequiresPause && !allowDuringInterruption ? ' 打断待恢复' : ''}',
+        '起播被拒绝: ${staleIntent ? '企图已过期' : ''}'
+        '${focusBlocked ? ' 打断待恢复' : ''}',
+      );
+      return PlayConfirm.blocked;
+    }
+    final decision = _guard.decide(origin, _currentRouteSnapshot());
+    if (decision != PlayDecision.allow) {
+      _nextLog(
+        '起播被闸门拒绝: ${origin.name} → ${decision.name} '
+        'route=${_currentRouteSnapshot().short} guard=$_guard',
       );
       return PlayConfirm.blocked;
     }
     try {
       await _audioHandler.play(userInitiated: false).timeout(_kPlayConfirmTimeout);
+      _confirmPlaybackStarted(
+        systemMedia:
+            origin == PlayOrigin.systemMedia || origin == PlayOrigin.externalLink,
+      );
       // 真正出声后才需要周期存进度（只加载/只准备不建定时器）。
       _startPositionSaving();
       return PlayConfirm.confirmed;
@@ -1614,17 +1662,37 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
       );
       // 超时但引擎确实在播（Android play(Result) 拖到曲末的已知行为）：
       // 等同起播成功，周期存进度照常启动。
-      if (enginePlaying) _startPositionSaving();
+      if (enginePlaying) {
+        _confirmPlaybackStarted(
+          systemMedia: origin == PlayOrigin.systemMedia ||
+              origin == PlayOrigin.externalLink,
+        );
+        _startPositionSaving();
+      }
       return enginePlaying
           ? PlayConfirm.timeoutPlaying
           : PlayConfirm.timeoutSilent;
     }
   }
+
   AudioPlayer get audioPlayer => _audioHandler.audioPlayer;
+
+  /// 确认已真实起播：清掉「上一次为何停下」的非阻塞归因与断连持久化标记。
+  void _confirmPlaybackStarted({bool systemMedia = false}) {
+    // 系统媒体入口直接起播（不经过应用内手动点歌入口）时，旧的用户暂停
+    // 不应继续阻止下次来电恢复和自然切歌。
+    if (systemMedia && _guard.lastPause == PauseCause.user) {
+      _guard.recordUserPlay();
+    }
+    _guard.markPlaybackStarted();
+    if (_guard.lastPause == PauseCause.disconnect) {
+      _guard.resolveDisconnectHold();
+    }
+    _persistDisconnectPause(false);
+  }
 
   /// 作废所有「自动恢复」意图，并推进企图代次。
   ///
-  /// 任何**用户显式操作**（播放/暂停/切歌）与打断开始都调用它：
   /// 定时器取消只是第一层，[Timer] 回调里已经越过 await 的部分只能靠
   /// 代次比对拦下（[_scheduleAutomaticResume] 与 [_requestPlayback] 各检一次）。
   ///
@@ -1635,41 +1703,53 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
     _autoResumeTimer = null;
     _autoResumeSerial++;
     _playbackIntentSerial++;
-    _wasPlayingAtInterruption = false;
+  }
+
+  /// 非用户来源的外部播控入口：作废自动恢复与断网恢复，但**不得**解除
+  /// 断连挂起或清焦点（只有 userTap 能越过安全闸门）。
+  void _cancelExternalResumeIntent() {
+    _cancelAutomaticResume();
+    _cancelNetworkRecovery();
   }
 
   /// 用户显式发起播放：作废自动恢复，并解除断连保护。
   ///
-  /// 断连保护「只能由用户显式播放解除」是这套机制的要点——否则断开瞬间
-  /// 排在队里的自动恢复会把声音放到扬声器上，防外放就白做了。
-  ///
-  /// 同时清掉 [_interruptionRequiresPause]：这是一个**闩锁**，正常由打断
-  /// 结束事件解除，但部分 ROM / 电话被打断的路径会漏发 end 事件，如果不给
-  /// 出口，用户在通话结束后点播放将永远没反应（只能重启 App）。
-  /// 用户主动点播放是比系统事件更强的意图信号，以此自愈；真正仍在通话中
-  /// 时，音频焦点由系统裁决，不会被这里放行。
+  /// 断连保护「只能由 App 内用户显式播放解除」是这套机制的要点——否则
+  /// 断开瞬间排在队里的自动恢复或系统媒体键 PLAY 会把声音放到扬声器上。
+  /// 同时清焦点自愈：部分 ROM / 通话被打断的路径会漏发 end 事件，用户
+  /// 显式播放是更强的意图信号，不能因此永久失效（保留 fork 闩锁自愈语义）。
   void _handleManualPlay() {
     _cancelAutomaticResume();
     // 用户显式播放/切歌即「我不需要你替我续播了」：收掉断网恢复 watchdog。
-    // 放在这里而不是逐个入口挂，是因为播放/队列/媒体键/语音各分片最终都会
-    // 汇到这一个方法（next/previous/togglePlay 的起播分支、通知栏 onPlay）。
     _cancelNetworkRecovery();
-    _resumeBlockedByDisconnect = false;
-    _interruptionRequiresPause = false;
+    _guard.recordUserPlay();
+    _guard.clearFocus();
+    _persistDisconnectPause(false);
+  }
+
+  /// 系统媒体会话/外部入口的暂停：等同用户暂停，阻断此后所有自动恢复；
+  /// 若 5 秒内发生真实断连，[PlaybackGuard.recordPause] 允许断连覆盖。
+  void _handleExternalPause() {
+    _cancelAutomaticResume();
+    _guard.recordPause(PauseCause.user, _currentRouteSnapshot());
   }
 
   /// 排一次自动恢复（打断结束 / 设备接入）。
+  ///
+  /// [enabled] 在定时器真正到点时复查：延迟窗口内用户关掉了对应开关就
+  /// 不再起播（上游 P0 后续修正）。
   void _scheduleAutomaticResume(
     Duration delay, {
+    required bool Function() enabled,
     bool allowDuringInterruption = false,
   }) {
     _autoResumeTimer?.cancel();
     final serial = ++_autoResumeSerial;
     final intentSerial = _playbackIntentSerial;
     _autoResumeTimer = Timer(delay, () async {
-      if (serial != _autoResumeSerial ||
-          _resumeBlockedByDisconnect ||
-          (_isAudioInterrupted && !allowDuringInterruption) ||
+      if (_disposed ||
+          serial != _autoResumeSerial ||
+          !enabled() ||
           audioPlayer.playing ||
           isPreparing ||
           _isChangingSource ||
@@ -1678,9 +1758,80 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
       }
       await _requestPlayback(
         expectedIntent: intentSerial,
+        origin: PlayOrigin.automatic,
         allowDuringInterruption: allowDuringInterruption,
       );
     });
+  }
+
+  /// 统一的引擎暂停出口：打上「本应用主动暂停」时间戳，
+  /// 供 [_detectUnexpectedEnginePause] 区分系统被动暂停。
+  Future<void> _enginePause({bool userInitiated = true}) async {
+    _lastSelfPauseAt = DateTime.now();
+    await _audioHandler.pause(userInitiated: userInitiated);
+  }
+
+  /// 当前媒体路由快照（桌面/AudioSession 不可用时为 unknown，闸门不拦截）。
+  AudioRouteSnapshot _currentRouteSnapshot() =>
+      testRouteSnapshot ?? _routeMonitor.current;
+
+  int _disconnectPauseWriteSerial = 0;
+
+  /// 持久化/清除「因断连暂停」标记（跨重启防外放）。
+  ///
+  /// 连续「断连置 true → 用户点播置 false」时，两次 getInstance() 的完成
+  /// 顺序不保证与调用顺序一致；按写代次只让最新意图落盘，防止旧 true 晚到
+  /// 把已解除的挂起重新写回磁盘。
+  void _persistDisconnectPause(bool paused) {
+    final serial = ++_disconnectPauseWriteSerial;
+    unawaited(
+      SharedPreferences.getInstance()
+          .then((prefs) {
+            if (serial == _disconnectPauseWriteSerial) {
+              return prefs.setBool(_disconnectPauseKey, paused);
+            }
+            return true;
+          })
+          .catchError((Object error) {
+            debugPrint('[时音][gate] persist disconnect failed: $error');
+            return false;
+          }),
+    );
+  }
+
+  /// 引擎在无本应用暂停请求的情况下突然停住（MIUI 拔蓝牙不发
+  /// becomingNoisy、设备事件也可能缺席，AudioTrack 被系统直接停掉）。
+  ///
+  /// 主动查权威路由；只有「外部输出 → 无外部输出」才归因断连并持久化。
+  Future<void> _detectUnexpectedEnginePause() async {
+    if (audioPlayer.processingState == ProcessingState.completed) return;
+    if (_guard.lastPause != null) return;
+    final selfPauseAt = _lastSelfPauseAt;
+    if (selfPauseAt != null &&
+        DateTime.now().difference(selfPauseAt) < const Duration(seconds: 3)) {
+      return;
+    }
+    final routeBefore = _currentRouteSnapshot();
+    final intentSerial = _playbackIntentSerial;
+    debugPrint('[时音][gate] unexpected engine pause; probing route');
+    final snapshot = await _routeMonitor.refresh();
+    if (_disposed ||
+        intentSerial != _playbackIntentSerial ||
+        audioPlayer.playing ||
+        audioPlayer.processingState == ProcessingState.completed ||
+        _guard.lastPause != null) {
+      debugPrint('[时音][gate] pause probe superseded; skip');
+      return;
+    }
+    final lostExternal = routeBefore.known &&
+        routeBefore.hasExternalOutput &&
+        snapshot.known &&
+        !snapshot.hasExternalOutput;
+    if (lostExternal) {
+      _cancelAutomaticResume();
+      _guard.recordPause(PauseCause.disconnect, snapshot);
+      _persistDisconnectPause(true);
+    }
   }
 
   /// 写一次播放进度（全局单点：只记最后在播的那一首）。
@@ -1929,6 +2080,26 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
     int? expectedIntent,
   });
 
+  /// 以明确来源播放一首歌（深链/外部唤起等入口必须显式传 [PlayOrigin]）。
+  ///
+  /// 独立新方法而非给 [playSong] 增加命名参数：仓库有数十个
+  /// `implements PlayerController` 的测试替身显式声明了 playSong 签名。
+  Future<void> playSongWithOrigin(
+    PlayOrigin origin,
+    Song song, {
+    List<Song>? queue,
+    bool userInitiated = true,
+  });
+
+  /// [playSong] 的带来源实现，供各职责分片内部互调。
+  Future<void> _playSongWithOrigin(
+    Song song, {
+    required PlayOrigin origin,
+    List<Song>? queue,
+    bool preservePersonalFmSession = false,
+    bool userInitiated = true,
+  });
+
   /// 启动私人 FM（酷狗官方「猜你喜欢」= 红心 Radio + 口味推荐）。
   ///
   /// [initialSongs] 传入首页已预取的预览批次，避免点按后再等一次网络；
@@ -1951,17 +2122,26 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
 
   Future<void> togglePlay();
 
+  /// 以明确来源切换播放/暂停（系统媒体入口、深链等外部来源走这里）。
+  Future<void> togglePlayWithOrigin(PlayOrigin origin);
+
   Future<void> seek(Duration position);
 
   Future<void> next();
+
+  /// 以明确来源切下一首（系统媒体 onNext/车机方控）。
+  Future<void> nextWithOrigin(PlayOrigin origin);
 
   /// 队列内前进一首的**真正实现**（不含「用户显式切歌」的意图登记）。
   ///
   /// [next] 先登记用户意图再调用它；自动跳过等流程动作必须直接调这个，
   /// 否则会把断连/打断保护当成用户点了「下一首」解除掉。
-  Future<void> _advanceToNext();
+  Future<void> _advanceToNext(PlayOrigin origin);
 
   Future<void> previous();
+
+  /// 以明确来源切上一首（系统媒体 onPrevious/车机方控）。
+  Future<void> previousWithOrigin(PlayOrigin origin);
 
   Song? _nextSong({bool peek = false}) {
     if (queue.isEmpty) {

@@ -12,6 +12,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shiyin_music/controllers/auth_controller.dart';
 import 'package:shiyin_music/controllers/download_controller.dart';
 import 'package:shiyin_music/controllers/local_music_controller.dart';
@@ -228,6 +229,8 @@ Song _song(int i) => Song(
 );
 
 void main() {
+  // 首页自启前会读 playback.paused_by_disconnect，需提供 SharedPreferences 桩。
+  SharedPreferences.setMockInitialValues(<String, Object>{});
   // 首页分区读取车机开关，默认 false。
   ThemeController();
 
