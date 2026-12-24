@@ -18,6 +18,7 @@ import 'controllers/local_music_controller.dart';
 import 'controllers/theme_controller.dart';
 import 'core/api_client_interface.dart';
 import 'core/rust_api_client.dart';
+import 'services/app_events.dart';
 import 'services/app_log_service.dart';
 import 'services/cache_service.dart';
 import 'services/deep_link_service.dart';
@@ -36,6 +37,7 @@ import 'services/notification_button_slots.dart';
 import 'services/search_ui_settings.dart';
 import 'services/system_ui_mode_controller.dart';
 import 'services/voice_search_service.dart';
+import 'services/widget_sync_service.dart';
 import 'models/music_models.dart';
 import 'ui/adaptive_layout.dart';
 import 'ui/car_display_viewport.dart';
@@ -354,6 +356,9 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
   /// AI/外部 DeepLink（shiyin://）：仅 Android 原生侧注册，其余平台为 null。
   DeepLinkService? _deepLink;
 
+  /// Android 桌面小部件状态同步：仅 Android 原生侧注册。
+  WidgetSyncService? _widgetSync;
+
   /// 主窗标题随播放（仅桌面形态创建并绑定）。
   DesktopWindowTitleBinder? _windowTitleBinder;
 
@@ -611,6 +616,11 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
       final deepLink = DeepLinkService(onCommand: _handleDeepLinkCommand);
       _deepLink = deepLink;
       unawaited(deepLink.start());
+      // 桌面小部件（4x1/4x2/4x4）：状态推送 + 收藏按钮经原生 MediaSession
+      // 回调（shiyin.toggle_like），仅 Android 有原生实现。
+      final widgetSync = WidgetSyncService(player: _player, auth: _auth);
+      _widgetSync = widgetSync;
+      widgetSync.start();
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _downloads.initialize();
@@ -705,6 +715,36 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
             if (!_player.isPlaying) return;
             return _player.togglePlayWithOrigin(PlayOrigin.externalLink);
         }
+      case DeepLinkOpenPlayerCommand():
+        // 小部件整块/封面/标题点击：请求 AppShell 打开播放页（冷启动竞态由
+        // AppEvents 挂起，AppShell 挂载后消费）。
+        AppEvents.requestOpenPlayer();
+        return;
+      case DeepLinkFavoriteCommand():
+        // 小部件收藏（兼容外部 shiyin://favorite）：冷启动时队列与会话恢复
+        // 是异步的，等两者就绪（最多 5 秒），避免 currentSong 为 null 静默
+        // 失败或 auth 未恢复而误报「未登录」。
+        var song = _player.currentSong;
+        var loggedIn = _auth.isLoggedIn;
+        for (var i = 0; i < 25 && (song == null || !loggedIn); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          song = _player.currentSong;
+          loggedIn = _auth.isLoggedIn;
+        }
+        if (song == null) {
+          Toast.info('没有正在播放的歌曲');
+          return;
+        }
+        if (!loggedIn) {
+          Toast.info('请先在 App 内登录后再收藏');
+          return;
+        }
+        try {
+          await _auth.toggleLike(song);
+        } catch (e) {
+          Toast.error(likeFailureMessage(e));
+        }
+        return;
     }
   }
 
@@ -749,6 +789,8 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
     VoiceSearchService.instance.dispose();
     // 摘除 DeepLink 原生回调：销毁后到达的链接直接丢弃。
     _deepLink?.dispose();
+    // 停止小部件状态同步，避免销毁中的控制器继续经通道推送。
+    _widgetSync?.dispose();
     _auth.removeListener(_refreshNotificationButtons);
     _auth.removeListener(_handleAuthIdentityChanged);
     _player.removeListener(_onPlayerChangedForNotificationButtons);

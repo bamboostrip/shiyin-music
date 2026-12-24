@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_music_small_desc">时音 紧凑播放条（4x1）</string>
+    <string name="widget_music_medium_desc">时音 正在播放（4x2）</string>
+    <string name="widget_music_large_desc">时音 大卡播放（4x4）</string>
+</resources>

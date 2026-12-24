@@ -91,6 +91,21 @@ void main() {
       );
     });
 
+    test('player / favorite 解析为打开播放页与收藏指令', () {
+      expect(
+        DeepLinkService.parse('shiyin://player'),
+        isA<DeepLinkOpenPlayerCommand>(),
+      );
+      expect(
+        DeepLinkService.parse('shiyin://favorite'),
+        isA<DeepLinkFavoriteCommand>(),
+      );
+      expect(
+        DeepLinkService.parse('SHIYIN://PLAYER'),
+        isA<DeepLinkOpenPlayerCommand>(),
+      );
+    });
+
     test('非法 scheme / 未知 host 静默返回 null', () {
       for (final link in [
         'kgka://play?keyword=晴天', // 上游旧 scheme

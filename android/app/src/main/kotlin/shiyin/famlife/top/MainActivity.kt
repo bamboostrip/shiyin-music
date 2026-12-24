@@ -38,6 +38,8 @@ import com.hchen.superlyricapi.SuperLyricHelper
 import com.hchen.superlyricapi.SuperLyricData
 import com.hchen.superlyricapi.SuperLyricLine
 import com.hchen.superlyricapi.SuperLyricWord
+import shiyin.famlife.top.widget.BaseMusicWidgetProvider
+import shiyin.famlife.top.widget.WidgetStateStore
 import java.io.File
 import kotlin.concurrent.thread
 
@@ -75,6 +77,9 @@ class MainActivity : AudioServiceActivity() {
     // 这里，等 Dart 主动 getInitialLink 时取走。
     private var deepLinkChannel: MethodChannel? = null
     private var initialDeepLink: String? = null
+    // 桌面小部件状态同步（shiyin_music/widget）：Flutter 推送当前歌曲/播放态/
+    // 封面/收藏，原生写入 SharedPreferences 后刷新三个尺寸的小部件。
+    private var widgetChannel: MethodChannel? = null
     // 语音点歌（系统助手/车机语音）通道：原生只做 intent → query 的提取，
     // 搜索与播控全在 Dart 侧。握手是拉取式的（Dart 调 takePending），
     // 原生不再等一次性 ready，见 handleVoiceSearchIntent 的注释。
@@ -246,6 +251,26 @@ class MainActivity : AudioServiceActivity() {
                     "getInitialLink" -> {
                         result.success(initialDeepLink)
                         initialDeepLink = null
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+
+        // 桌面小部件状态同步：Flutter 推送当前歌曲/播放态/封面/收藏。
+        widgetChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "shiyin_music/widget"
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "update" -> {
+                        val args = call.arguments as? Map<*, *>
+                        if (args != null) {
+                            WidgetStateStore.save(this@MainActivity, args)
+                            BaseMusicWidgetProvider.updateAll(this@MainActivity)
+                        }
+                        result.success(null)
                     }
                     else -> result.notImplemented()
                 }
@@ -1919,6 +1944,9 @@ class MainActivity : AudioServiceActivity() {
         // 且新 Activity 重建前到达的 takePending 会打到旧实例上。
         voiceSearchChannel?.setMethodCallHandler(null)
         voiceSearchChannel = null
+        // 小部件状态通道同理：handler 闭包持有 Activity，销毁后摘除。
+        widgetChannel?.setMethodCallHandler(null)
+        widgetChannel = null
         super.onDestroy()
     }
 }

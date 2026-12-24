@@ -9,6 +9,7 @@ import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../../controllers/local_music_controller.dart';
 import '../../models/startup_page.dart';
+import '../../services/app_events.dart';
 import '../../services/cache_service.dart';
 import '../../services/music_api.dart';
 import '../widgets/lazy_indexed_stack.dart';
@@ -76,6 +77,34 @@ class _AppShellState extends State<AppShell> {
     _index = widget.startupPage.shellIndex;
     // 启动页是「我的」时没有首页子 tab 可记：回到首页默认落在推荐。
     _lastHomeTab = _index >= 1 && _index <= 3 ? _index : 1;
+    AppEvents.openPlayerRequest.addListener(_onOpenPlayerRequest);
+    // 冷启动深链（如小部件点击）可能早于本组件挂载：消费挂起请求。
+    if (AppEvents.consumePendingOpenPlayer()) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openPlayerFromEvent();
+      });
+    }
+  }
+
+  void _onOpenPlayerRequest() {
+    if (!mounted) return;
+    AppEvents.consumePendingOpenPlayer();
+    _openPlayerFromEvent();
+  }
+
+  /// 外部入口（小部件点击 / shiyin://player）打开播放页。
+  void _openPlayerFromEvent() {
+    if (widget.player.currentSong == null) {
+      Toast.info('先去挑选一首喜欢的歌曲吧');
+      return;
+    }
+    PlayerPageRoute.open(context, player: widget.player, auth: widget.auth);
+  }
+
+  @override
+  void dispose() {
+    AppEvents.openPlayerRequest.removeListener(_onOpenPlayerRequest);
+    super.dispose();
   }
 
   /// 车机顶栏点中当前 tab：直接回到顶部并刷新（含均衡器动画，

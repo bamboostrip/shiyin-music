@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 /// 协议（与上游 3.3.0 #152 对等，仅 Android 原生侧）：
 /// - `shiyin://play?keyword=晴天` / `shiyin://play?song=晴天`：搜索并播放第一首
 /// - `shiyin://control?action=next|prev|previous|play|pause|toggle`：播控
+/// - `shiyin://player`：打开播放页（桌面小部件点击）
+/// - `shiyin://favorite`：收藏/取消收藏当前歌曲
 ///
 /// 设计：解析（[DeepLinkService.parse]）是纯函数，分发通过构造时注入的
 /// [DeepLinkService.onCommand] 回调完成，因此单测不依赖真实播放器/网络。
@@ -32,6 +34,16 @@ class DeepLinkControlCommand extends DeepLinkCommand {
   const DeepLinkControlCommand(this.action);
 
   final DeepLinkControlAction action;
+}
+
+/// 打开播放页（`shiyin://player`，桌面小部件封面/标题/整块点击使用）。
+class DeepLinkOpenPlayerCommand extends DeepLinkCommand {
+  const DeepLinkOpenPlayerCommand();
+}
+
+/// 收藏/取消收藏当前歌曲（`shiyin://favorite`）。
+class DeepLinkFavoriteCommand extends DeepLinkCommand {
+  const DeepLinkFavoriteCommand();
 }
 
 typedef DeepLinkCommandHandler = Future<void> Function(DeepLinkCommand command);
@@ -104,6 +116,10 @@ class DeepLinkService {
             default:
               return null;
           }
+        case 'player':
+          return const DeepLinkOpenPlayerCommand();
+        case 'favorite':
+          return const DeepLinkFavoriteCommand();
         default:
           return null;
       }

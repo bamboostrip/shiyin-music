@@ -165,6 +165,9 @@ dependencies {
     // 升级时：把新 aar 覆盖到 android/app/libs/ 并改这里的版本号；
     // SHA-256(3.4) = A7D1D4A05921DD931B04B256739C64CADA4EF1AF9E2FA0B4183BDDDABB02AE78
     implementation(files("libs/SuperLyricApi-3.4.aar"))
+    // 桌面小部件收藏按钮：WidgetFavoriteReceiver 经 MediaBrowserCompat/
+    // MediaControllerCompat 连接 AudioService 的 MediaSession 发送自定义动作。
+    implementation("androidx.media:media:1.7.0")
     // JVM 单测（纯逻辑，不依赖 Android 运行时）：
     // ./gradlew :app:testSkiaDebugUnitTest
     testImplementation("junit:junit:4.13.2")
