@@ -60,6 +60,25 @@ void main() {
       }
     });
 
+    test('joinPath 归一目录内部分隔符，盘符根不丢分隔符', () {
+      if (Platform.isWindows) {
+        // 用户自定义目录 D:/Music（设置弹窗不转换 '/'）拼接后不得混合分隔符。
+        expect(joinPath('D:/Music', 'xxx.mp3'), r'D:\Music\xxx.mp3');
+        expect(joinPath('D:/Music/', 'xxx.mp3'), r'D:\Music\xxx.mp3');
+        expect(
+          joinPath(r'D:\Music/Sub\A', 'xxx.mp3'),
+          r'D:\Music\Sub\A\xxx.mp3',
+        );
+        expect(joinPath('C:/', 'name.mp3'), r'C:\name.mp3');
+        expect(joinPath('C:/', 'name.mp3'), joinPath('C:\\', 'name.mp3'));
+      } else {
+        expect(joinPath(r'D:\Music', 'xxx.mp3'), 'D:/Music/xxx.mp3');
+        expect(joinPath(r'D:\Music\\', 'xxx.mp3'), 'D:/Music/xxx.mp3');
+        expect(joinPath(r'/tmp/a\b', 'xxx.mp3'), '/tmp/a/b/xxx.mp3');
+        expect(joinPath('\\', 'name.mp3'), '/name.mp3');
+      }
+    });
+
     test('isSamePath 统一分隔符与尾部分隔符，保持大小写语义', () {
       expect(isSamePath(r'D:\Music\a.mp3', 'D:/Music/a.mp3'), isTrue);
       expect(isSamePath(r'D:\Music\song', r'D:\Music\song\\'), isTrue);
@@ -97,6 +116,25 @@ void main() {
 
       expect(dir.path, custom);
       expect(dir.existsSync(), isTrue);
+    });
+
+    test('自定义目录带 / 时，新拼接路径使用平台分隔符且不改写存量目录', () async {
+      final custom = Platform.isWindows
+          ? '${tempRoot.path.replaceAll('\\', '/')}/我的下载'
+          : '${tempRoot.path}/我的下载';
+      await DownloadService.setCustomDownloadDir(custom);
+      final service = DownloadService()
+        ..testDownloadsDirectoryProvider = () async => tempRoot;
+
+      final dir = await service.downloadDir();
+      final target = joinPath(dir.path, 'xxx.mp3');
+
+      expect(dir.path, custom);
+      expect(isSamePath(target, '$custom/xxx.mp3'), isTrue);
+      if (Platform.isWindows) {
+        expect(target.contains('/'), isFalse);
+        expect(target, '${tempRoot.path}\\我的下载\\xxx.mp3');
+      }
     });
 
     test('播放缓存目录使用平台分隔符拼接', () async {

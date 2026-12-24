@@ -849,7 +849,9 @@ impl KugouEngine {
             ("GET", "/youth/day/vip") => youth::receive_one_day_vip(client, session).await,
             ("GET", "/youth/day/vip/upgrade") => youth::upgrade_vip(client, session).await,
 
-            ("POST", "/listen/timeadd") => report::listen_time_add(client, session).await,
+            ("POST", "/listen/timeadd") => {
+                report::listen_time_add(client, session, params).await
+            }
 
             _ => Err(AppError::Other(format!(
                 "Unknown route: {} {}",

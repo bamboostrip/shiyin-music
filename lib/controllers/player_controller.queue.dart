@@ -98,6 +98,51 @@ mixin _PlayerQueue on _PlayerControllerBase {
     queue = List<Song>.of(songs);
     // 整队替换（队列编辑/歌单切换/换歌单）后原待播段位置失效：归零。
     _pendingCount = 0;
+    await _syncQueueAfterEdit();
+  }
+
+  /// 按队列下标删除单项（不打断当前曲播放），保留「下一首播放」待播段优先级。
+  ///
+  /// 与 [replaceQueue] 不同：删除一首与当前播放无关的歌时，原待播段内的歌曲
+  /// 仍应按 FIFO 紧接当前曲播放，不能因队列面板删歌而一次性清零。按被删位置
+  /// 同步修正 [_pendingCount] 后，洗牌重建 / 媒体会话 / 状态持久化等收尾与
+  /// [replaceQueue] 共用 [_syncQueueAfterEdit]。
+  ///
+  /// 当前曲（[currentIndex]）不归本方法管：把在播曲从队列里摘掉会让
+  /// `currentSong` 脱离队列、系统 `queueIndex` 与媒体项错位；删当前曲须走
+  /// [playSong]/[removeFromQueue] 的切歌路径。
+  Future<void> removeAtQueueIndex(int index) async {
+    if (index < 0 || index >= queue.length) return;
+    final currentPos = currentIndex;
+    if (index == currentPos) return;
+
+    final pending = currentPos >= 0 ? _pendingCount : 0;
+    queue = List<Song>.of(queue)..removeAt(index);
+
+    if (currentPos < 0) {
+      _pendingCount = 0;
+    } else if (index < currentPos) {
+      // 当前曲之后待播段内的歌曲未受影响，仅随当前曲一起前移一格。
+      _pendingCount = pending;
+    } else if (index <= currentPos + pending) {
+      // 落在待播段内：段内少一首。
+      _pendingCount = pending - 1;
+    } else {
+      // 落在待播段之后，待播段长度不变。
+      _pendingCount = pending;
+    }
+    final maxPending = queue.length - 1 - currentIndex;
+    if (maxPending <= 0 || _pendingCount <= 0) {
+      _pendingCount = 0;
+    } else if (_pendingCount > maxPending) {
+      _pendingCount = maxPending;
+    }
+
+    await _syncQueueAfterEdit();
+  }
+
+  /// 队列布局编辑后的统一收尾：洗牌序列重建、系统媒体会话同步与状态持久化。
+  Future<void> _syncQueueAfterEdit() async {
     _shuffleSkippedIndices.clear();
     if (playbackMode == PlaybackMode.shuffle) {
       _shuffleQueue.reset(queue.length, currentIndex: currentIndex);

@@ -182,8 +182,11 @@ mixin _MusicApiAuth on _MusicApiBase {
   Future<int?> listeningGradeSeconds() async {
     final json = asMap(await _client.postEnvelope('/listen/timeadd'));
     if (!_gradeResponseAccepted(json)) return null;
+    // Rust 通道的 api_response::parse 会把成功的 `data` 提升为顶层并注入
+    // status/error_code，而 Dart ApiClient.postEnvelope 保留原始信封；两处
+    // 都要兼容，否则真机查询基线恒为 null、上报永远不会发出。
     final data = asMap(json['data']);
-    final raw = data['d_sec'];
+    final raw = data['d_sec'] ?? json['d_sec'];
     final seconds = raw is num ? raw.toInt() : asInt(raw);
     if (seconds == null || seconds < 0) return null;
     return seconds;

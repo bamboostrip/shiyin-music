@@ -219,8 +219,8 @@ class _QueueSheetBodyState extends State<_QueueSheetBody> {
 
 /// 从队列中移除指定项（保留当前播放歌曲）。
 ///
-/// 非当前行仅静默换队列（replaceQueue），不重载当前歌，避免删一首
-/// 歌就把正在播的歌回 0 重转；删当前行才切到同位置新歌。
+/// 非当前行仅静默删除该项（removeAtQueueIndex，保留待播段），不重载当前歌，
+/// 避免删一首歌就把正在播的歌回 0 重转；删当前行才切到同位置新歌。
 void removeFromQueue(
   BuildContext sheetContext,
   PlayerController player,
@@ -243,8 +243,8 @@ void removeFromQueue(
     Navigator.of(sheetContext).pop();
     unawaited(player.playSong(newQueue[nextIndex], queue: newQueue));
   } else {
-    // 非当前歌曲：仅更新队列，不打断播放
-    unawaited(player.replaceQueue(newQueue));
+    // 非当前歌曲：仅按 index 删除该项，不打断播放、不清空待播段
+    unawaited(player.removeAtQueueIndex(index));
   }
 }
 

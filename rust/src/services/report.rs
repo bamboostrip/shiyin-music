@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde_json::{json, Value};
 
 use crate::error::AppResult;
@@ -46,7 +48,21 @@ pub async fn latest_songs(
     transport::send(client, session, &req).await
 }
 
-pub async fn listen_time_add(client: &reqwest::Client, session: &KgSession) -> AppResult<Value> {
+/// 查询/上报听歌等级时长。
+///
+/// 不带 `d_sec`/`diff_sec` 为查询模式；两者同时传入才进入上报模式。
+/// 参数经 `params` 透传进 KgRequest 的 query（参与签名），与上游
+/// `POST /listen/timeadd?d_sec=...&diff_sec=...` 一致。
+pub async fn listen_time_add(
+    client: &reqwest::Client,
+    session: &KgSession,
+    params: &HashMap<String, String>,
+) -> AppResult<Value> {
+    let req = listen_time_request(session, params);
+    transport::send(client, session, &req).await
+}
+
+fn listen_time_request(session: &KgSession, params: &HashMap<String, String>) -> KgRequest {
     let client_time = chrono::Utc::now().timestamp();
     let p_data = json!({ "token": session.token, "clienttime_ms": client_time });
     let p = crypto::rsa_encrypt_no_padding(&p_data.to_string(), true).to_uppercase();
@@ -56,10 +72,41 @@ pub async fn listen_time_add(client: &reqwest::Client, session: &KgSession) -> A
         "type": "1", "uuid": "", "userid": session.userid,
         "key": signer::calc_login_key(client_time)
     });
-    let req = KgRequest::get("/v2/get_grade_info")
+    let mut req = KgRequest::get("/v2/get_grade_info")
         .method(reqwest::Method::POST)
         .base_url("http://userinfo.user.kugou.com")
         .json_body(body)
         .signature_type(SignatureType::Default);
-    transport::send(client, session, &req).await
+    for key in ["d_sec", "diff_sec"] {
+        if let Some(value) = params.get(key) {
+            req = req.param(key, value);
+        }
+    }
+    req
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listen_time_request_forwards_baseline_and_delta_as_query_params() {
+        let session = KgSession::default();
+        let params = HashMap::from([
+            ("d_sec".to_string(), "12345".to_string()),
+            ("diff_sec".to_string(), "300".to_string()),
+        ]);
+        let req = listen_time_request(&session, &params);
+        assert_eq!(req.method, reqwest::Method::POST);
+        assert_eq!(req.path, "/v2/get_grade_info");
+        assert_eq!(req.params.get("d_sec").map(String::as_str), Some("12345"));
+        assert_eq!(req.params.get("diff_sec").map(String::as_str), Some("300"));
+    }
+
+    #[test]
+    fn listen_time_request_query_mode_has_no_extra_params() {
+        let session = KgSession::default();
+        let req = listen_time_request(&session, &HashMap::new());
+        assert!(req.params.is_empty());
+    }
 }

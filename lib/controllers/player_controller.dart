@@ -1620,12 +1620,35 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
     PlayOrigin origin = PlayOrigin.automatic,
     bool allowDuringInterruption = false,
   }) async {
+    // 冷启动过闸竞态：playback.paused_by_disconnect 由 _restoreSettings 读回后
+    // 才写入 _guard.lastPause；系统媒体 PLAY / 深链若早于设置恢复到达，闸门
+    // 看到 lastPause==null 就会放行外放并清掉磁盘标记。仅当「设置未恢复且
+    // 内存尚无暂停归因」这一真正竞态窗口，外部来源才按首页开机自启同一口径
+    // 有界等待启动恢复；userTap 与内部自动流程不等（也不让设置恢复自身
+    // 的恢复播放自死锁），已有内存归因时亦无需额外异步跨越。
+    if ((origin == PlayOrigin.systemMedia ||
+            origin == PlayOrigin.externalLink) &&
+        _guard.lastPause == null &&
+        !_settingsRestored.isCompleted) {
+      try {
+        await startupRestored.timeout(
+          const Duration(seconds: 3),
+          onTimeout: () {},
+        );
+      } catch (error) {
+        debugPrint('[时音][gate] 等待启动恢复异常（继续裁决）: $error');
+      }
+    }
     // 企图代次与焦点闩锁是全局闸门：即使调用方没传 expectedIntent
     // （旧入口如切音质重载）也不得绕过。焦点/断连/路由一致性由 _guard 裁决。
     final staleIntent =
         expectedIntent != null && expectedIntent != _playbackIntentSerial;
-    final focusBlocked =
-        _guard.focus != InterruptionPhase.none && !allowDuringInterruption;
+    // I4：前置焦点闩锁只拦非 userTap 来源。userTap 在 permanent 下允许通过
+    // _handleManualPlay 重新申请焦点自愈；transient 下由 _guard.decide 单点
+    // 裁决为 defer，避免闩锁与 decide 冲突导致「点播无反应」。
+    final focusBlocked = origin != PlayOrigin.userTap &&
+        _guard.focus != InterruptionPhase.none &&
+        !allowDuringInterruption;
     if (staleIntent || focusBlocked) {
       _nextLog(
         '起播被拒绝: ${staleIntent ? '企图已过期' : ''}'
@@ -1640,6 +1663,12 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
         'route=${_currentRouteSnapshot().short} guard=$_guard',
       );
       return PlayConfirm.blocked;
+    }
+    // userTap 已获准起播（permanent 焦点下 I4 放行）：清掉可能在加载期间
+    // 才到达的陈旧焦点归因。否则焦点一直停在 permanent，本曲播完后自动
+    // 切歌（origin=automatic）会被前置 focusBlocked 拦下，音乐停在曲末。
+    if (origin == PlayOrigin.userTap) {
+      _guard.clearFocus();
     }
     try {
       await _audioHandler.play(userInitiated: false).timeout(_kPlayConfirmTimeout);

@@ -110,6 +110,20 @@ void main() {
       expect(await api.listeningGradeSeconds(), 6789);
     });
 
+    test('Rust 通道把 data 提升为顶层时仍能解析 d_sec 基线', () async {
+      // Rust api_response::parse 成功时把 data 提升为顶层并注入
+      // status/error_code，响应中不再有 data 键。
+      final client = _FakeEnvelopeClient({
+        'status': 1,
+        'error_code': 0,
+        'd_sec': 4321,
+        'p_grade': 2,
+      });
+      final api = MusicApi(client);
+
+      expect(await api.listeningGradeSeconds(), 4321);
+    });
+
     test('上报模式同时传 d_sec 与 diff_sec，并识别服务端接受', () async {
       final client = _FakeEnvelopeClient({
         'status': 1,

@@ -4,6 +4,9 @@ import 'package:audio_session/audio_session.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+// 门控 prefs 需要替换 platform interface 的 mock store（传递依赖，仅测试构造）。
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:shiyin_music/controllers/player_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/services/audio_route_monitor.dart';
@@ -162,16 +165,70 @@ class _RecordingAudioHandler extends Fake implements MusicAudioHandler {
 }
 
 class _MockMusicApi extends Fake implements MusicApi {
+  /// 非空时模拟地址解析挂起，便于在加载期间注入焦点事件。
+  Completer<PlayUrl>? urlGate;
+
   @override
   Future<PlayUrl> songUrl(
     Song song, {
     AudioQuality quality = AudioQuality.standard,
     bool hashOnly = false,
-  }) async =>
-      PlayUrl(url: 'https://example.com/${song.hash}.mp3', hash: song.hash);
+  }) async {
+    if (urlGate != null) return urlGate!.future;
+    return PlayUrl(url: 'https://example.com/${song.hash}.mp3', hash: song.hash);
+  }
 
   @override
   Future<List<LyricLine>> lyrics(Song song) async => const [];
+}
+
+/// 可控的 prefs 平台门：让 _restoreSettings 停在首次读取前，
+/// 复现冷启动「系统媒体/深链早于设置恢复」的竞态。
+class _GatedPrefsStore extends SharedPreferencesStorePlatform {
+  _GatedPrefsStore(this._gate, Map<String, Object> values)
+    : _values = Map<String, Object>.of(values);
+
+  final Completer<void> _gate;
+  final Map<String, Object> _values;
+  bool _released = false;
+
+  Future<void> _maybeWait() async {
+    if (_released) return;
+    _released = true;
+    await _gate.future;
+  }
+
+  @override
+  Future<bool> clear() async {
+    _values.clear();
+    return true;
+  }
+
+  @override
+  Future<Map<String, Object>> getAll() async {
+    await _maybeWait();
+    return Map<String, Object>.of(_values);
+  }
+
+  @override
+  Future<bool> remove(String key) async {
+    _values.remove(key);
+    return true;
+  }
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async {
+    _values[key] = value;
+    return true;
+  }
+
+  static void install(Completer<void> gate, Map<String, Object> values) {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefixed = <String, Object>{
+      for (final entry in values.entries) 'flutter.${entry.key}': entry.value,
+    };
+    SharedPreferencesStorePlatform.instance = _GatedPrefsStore(gate, prefixed);
+  }
 }
 
 Song _song(int index) => Song(
@@ -192,13 +249,15 @@ void main() {
 
   late _FakeAudioPlayer fakeAudioPlayer;
   late _RecordingAudioHandler handler;
+  late _MockMusicApi api;
   late PlayerController controller;
 
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     fakeAudioPlayer = _FakeAudioPlayer();
     handler = _RecordingAudioHandler(fakeAudioPlayer);
-    controller = PlayerController(_MockMusicApi(), handler);
+    api = _MockMusicApi();
+    controller = PlayerController(api, handler);
   });
 
   void finish() {
@@ -368,6 +427,94 @@ void main() {
 
     expect(handler.playCallCount, 0, reason: '到点复查开关为 false 不得恢复');
     expect(controller.isPlaying, isFalse);
+
+    finish();
+  });
+
+  // I4 集成回归：_requestPlayback 的前置焦点闩锁不得拦 userTap。
+  // 场景是 URL 加载中到达 AUDIOFOCUS_LOSS（permanent），用户点播在加载
+  // 完成后才抵达起播闸门；旧闩锁会把这一路判成 blocked（B1 死锁复现）。
+  test('URL 加载中到达 permanent 焦点：userTap 仍放行，systemMedia 仍被拒',
+      () async {
+    api.urlGate = Completer<PlayUrl>();
+    controller.queue = [_song(1), _song(2)];
+    final pending = controller.playSong(_song(1)); // userTap
+    await Future<void>.delayed(Duration.zero); // 让起播停在地址解析
+
+    controller.handleInterruptionEvent(
+      AudioInterruptionEvent(true, AudioInterruptionType.unknown),
+    );
+    api.urlGate!.complete(
+      PlayUrl(url: 'https://example.com/hash_1.mp3', hash: 'hash_1'),
+    );
+    await pending;
+
+    expect(handler.playCallCount, 1, reason: 'permanent 焦点不得拦住 userTap');
+    expect(controller.isPlaying, isTrue);
+
+    // 起播成功后必须清掉加载期间才到达的陈旧焦点归因：否则本曲播完的
+    // 自动切歌（origin=automatic）会被前置 focusBlocked 拦在曲末。
+    handler.playCallCount = 0;
+    await controller.nextWithOrigin(PlayOrigin.automatic);
+    expect(handler.playCallCount, 1, reason: 'userTap 起播后自动切歌不得被陈旧焦点拦下');
+    // transient 的 defer 仍由 _guard.decide 单点裁决（见 playback_guard_test.dart）。
+
+    // 重新注入 permanent 焦点后，非用户来源（systemMedia）仍应被拒。
+    controller.handleInterruptionEvent(
+      AudioInterruptionEvent(true, AudioInterruptionType.unknown),
+    );
+    handler.playCallCount = 0;
+    await controller.nextWithOrigin(PlayOrigin.systemMedia);
+    expect(handler.playCallCount, 0, reason: 'permanent 焦点下非用户来源仍被拒');
+
+    finish();
+  });
+
+  // 冷启动过闸竞态：磁盘 paused_by_disconnect=true 时，系统媒体 PLAY /
+  // 外部深链早于 _restoreSettings 到达，必须先等 startupRestored 让磁盘
+  // 标记进入 _guard.lastPause，否则会放行外放并清掉标记。
+  test('启动设置恢复前 systemMedia/externalLink 等待 startupRestored，'
+      'paused_by_disconnect 生效', () async {
+    final gate = Completer<void>();
+    _GatedPrefsStore.install(gate, {'playback.paused_by_disconnect': true});
+    controller = PlayerController(api, handler);
+
+    var mediaDone = false;
+    var linkDone = false;
+    final pendingMedia = controller
+        .togglePlayWithOrigin(PlayOrigin.systemMedia)
+        .whenComplete(() => mediaDone = true);
+    final pendingLink = controller
+        .playSongWithOrigin(
+          PlayOrigin.externalLink,
+          _song(1),
+          userInitiated: false,
+        )
+        .whenComplete(() => linkDone = true);
+
+    // 设置恢复被门控挡住期间，两条外部来源请求都必须停在闸门之前。
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(mediaDone, isFalse, reason: 'systemMedia 应等待 startupRestored');
+    expect(linkDone, isFalse, reason: 'externalLink 应等待 startupRestored');
+    expect(handler.playCallCount, 0);
+
+    gate.complete();
+    await controller.startupRestored.timeout(const Duration(seconds: 5));
+    await Future.wait([pendingMedia, pendingLink]);
+
+    expect(handler.playCallCount, 0, reason: '恢复的断连挂起必须拦住外部来源');
+    final prefs = await SharedPreferences.getInstance();
+    expect(
+      prefs.getBool('playback.paused_by_disconnect'),
+      isTrue,
+      reason: '磁盘挂起标记不得被外部来源清掉',
+    );
+
+    // App 内用户显式点播仍是唯一出口。
+    await controller.togglePlay();
+    expect(handler.playCallCount, 1, reason: 'userTap 应解除持久化挂起');
+    final cleared = await SharedPreferences.getInstance();
+    expect(cleared.getBool('playback.paused_by_disconnect'), isFalse);
 
     finish();
   });

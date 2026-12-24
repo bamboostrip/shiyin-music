@@ -5,14 +5,20 @@ import 'dart:io';
 /// `Directory.path`（path_provider 给的应用目录、Windows 盘符路径）本身带
 /// 平台分隔符，若再手拼 `/` 会得到 `C:\Users\…\Documents/shiyin_downloads/xxx`
 /// 这类混合路径：磁盘上能打开，但与用户自定义目录、历史目录、索引字符串
-/// 按字符串比较时可能失配。已有尾部分隔符（`/` 或 `\`）会被去掉，
-/// 根路径（`/`、`C:\`）保留分隔符语义。
+/// 按字符串比较时可能失配。目录内部的分隔符先统一为平台分隔符，
+/// 已有尾部分隔符（`/` 或 `\`）会被去掉，根路径（`/`、`C:\`）保留分隔符语义。
 String joinPath(String dir, String name) {
-  final trimmed = dir.replaceFirst(RegExp(r'[/\\]+$'), '');
+  final sep = Platform.pathSeparator;
+  // 先把 dir 内部的分隔符统一到平台形态（用户自定义目录可能带 '/'
+  // 或 '\'），再裁剪尾部分隔符；盘符根 C:\ / C:/ 裁剪后仍会补回 sep。
+  final normalized = Platform.isWindows
+      ? dir.replaceAll('/', sep)
+      : dir.replaceAll('\\', sep);
+  final trimmed = normalized.replaceFirst(RegExp(r'[/\\]+$'), '');
   if (trimmed.isEmpty) {
-    return '${Platform.pathSeparator}$name';
+    return '$sep$name';
   }
-  return '$trimmed${Platform.pathSeparator}$name';
+  return '$trimmed$sep$name';
 }
 
 /// 路径比较归一化：把 `\` 统一成 `/`，并去掉非根路径的尾部分隔符。
