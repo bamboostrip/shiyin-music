@@ -218,7 +218,7 @@ class DownloadController extends ChangeNotifier {
   int _playCacheLimit = 300 * 1024 * 1024; // 默认 300MB（有损缓存池）
   int get playCacheLimit => _playCacheLimit;
 
-  /// 无损播放缓存独立预算（上游音质策略 P2，默认 800MB）。
+  /// 无损播放缓存独立预算（默认 800MB）。
   int _playLosslessCacheLimit = AppConfig.playLosslessCacheMaxBytes;
   int get playLosslessCacheLimit => _playLosslessCacheLimit;
 
@@ -309,7 +309,7 @@ class DownloadController extends ChangeNotifier {
     await _prunePlayCache(excludePaths: const {});
   }
 
-  /// 设置无损缓存独立预算（上游音质策略 P2）。`-1` 表示无限制。
+  /// 设置无损缓存独立预算。`-1` 表示无限制。
   Future<void> setPlayLosslessCacheLimit(int limitInBytes) async {
     _playLosslessCacheLimit = limitInBytes;
     final prefs = await SharedPreferences.getInstance();
@@ -1660,7 +1660,7 @@ class DownloadController extends ChangeNotifier {
     final playing = playingPathProvider?.call();
     final effective =
         playing == null ? excludePaths : {...excludePaths, playing};
-    // 无损与有损分池淘汰（上游音质策略 P2）：避免无损把有损缓存挤空，反之亦然。
+    // 无损与有损分池淘汰：避免无损把有损缓存挤空，反之亦然。
     List<({String cacheKey, String filePath, DateTime cachedAt})> entriesOf(
       bool lossless,
     ) => _playCache.values

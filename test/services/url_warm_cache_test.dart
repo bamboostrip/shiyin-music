@@ -2,7 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/services/url_warm_cache.dart';
 
-/// 音质策略 P2（上游 `4b09b59e`）：下一首预取的地址预热缓存。
+/// 音质策略 P2：下一首预取的地址预热缓存。
 void main() {
   PlayUrl urlOf(String path) =>
       PlayUrl(url: 'https://cdn.example.com/$path', hash: 'H');

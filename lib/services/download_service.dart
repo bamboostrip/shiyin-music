@@ -777,7 +777,7 @@ class DownloadService {
         }
       }
 
-      // 落盘前内容校验（上游 2fed4b66 + d5834488 的校验部分）：HTTP 200
+      // 落盘前内容校验：HTTP 200
       // 不等于音频，空/超短文件、HTML/JSON 错误页一律拒绝。用户下载与播放
       // 缓存共用本路径，两者都会被拦下。失败删掉 .part 与 sidecar，不留垃圾。
       //
@@ -827,7 +827,7 @@ class DownloadService {
       return outputPath;
     } finally {
       try {
-        // 取消：删掉半成品（上游口径：取消不保留可续传状态）。
+        // 取消：删掉半成品（取消不保留可续传状态）。
         if (cancelToken.isCancelled && partFile.existsSync()) {
           await partFile.delete();
         }
@@ -1034,7 +1034,7 @@ class DownloadService {
 
   /// 强 ETag 语法（RFC 9110）：双引号包裹的 opaque-tag。弱 ETag
   /// （`W/"..."`）或缺失不接受——只有强校验值才能证明 206 追加的是同一
-  /// 版本字节（上游 `7ec968a2`）。
+  /// 版本字节。
   static final RegExp _strongEtag = RegExp(r'^"[!#-~]*"$');
 
   /// 续传资源指纹：来源 / hash / 请求音质 / 请求 URL 的 sha256。
@@ -1065,7 +1065,7 @@ class DownloadService {
 
   /// 流式下载到 .part，支持正确的断点续传（见 [resolveResumeOffset]）。
   ///
-  /// 防音源换版串拼（上游 `7ec968a2`）：`.part` 旁放 `$partPath.etag`
+  /// 防音源换版串拼：`.part` 旁放 `$partPath.etag`
   /// sidecar，两行内容 = 资源指纹 + 强 ETag。
   /// - 只有 part 与 sidecar 同时存在、指纹匹配、强 ETag 合法才续传，
   ///   请求头同时带 `Range` 与 `If-Range`；旧 `.part` 无 sidecar 时从头

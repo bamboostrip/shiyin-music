@@ -1,4 +1,4 @@
-// 断点续传防音源换版串拼（上游 7ec968a2）：
+// 断点续传防音源换版串拼：
 // - sidecar `$partPath.etag` 两行：资源指纹 + 强 ETag；
 // - 只有 part + sidecar 同时存在、指纹匹配、强 ETag 合法才续传，
 //   请求头带 Range + If-Range；

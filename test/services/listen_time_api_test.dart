@@ -1,4 +1,4 @@
-// 听歌等级时长接口（上游 3ced9ca6 回移）：
+// 听歌等级时长接口：
 // - `POST /listen/timeadd` 无参 = 查询模式，`data.d_sec` 为服务端累计秒数基线；
 // - `POST /listen/timeadd?d_sec=<基线>&diff_sec=<增量>` = 上报模式，两者同时传才累加；
 // - 外层信封 `status` 为 0 或 >=400、`error_code`/`errcode` 非 0 均视为拒绝；

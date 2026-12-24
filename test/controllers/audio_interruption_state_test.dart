@@ -10,7 +10,7 @@ import 'package:shiyin_music/services/audio_route_monitor.dart';
 import 'package:shiyin_music/services/music_api.dart';
 import 'package:shiyin_music/services/music_audio_handler.dart';
 
-/// 打断 / 断连状态机的回归用例（上游 5.0.0 P0 闸门 + fork 收口）。
+/// 打断 / 断连状态机的回归用例。
 ///
 /// 这里经 `@visibleForTesting` 入口直接驱动 `handleInterruptionEvent` 与
 /// `handleRouteChange`（AudioRouteChange 的 abandoned/ready/snapshot）：
@@ -358,7 +358,7 @@ void main() {
       expect(handler.pauseCallCount, 1);
       expect(controller.isPlaying, isFalse);
 
-      // 上游 B7：该分支按打断语义归因，而非建立断连挂起把自动恢复
+      // 该分支按打断语义归因，而非建立断连挂起把自动恢复
       // 永远 defer 在扬声器上。
       await tester.pump(const Duration(milliseconds: 600));
       expect(handler.playCallCount, 1);

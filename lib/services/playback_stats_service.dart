@@ -35,7 +35,7 @@ class PlaybackStats {
   /// 首次播放时间（本地统计）。
   final DateTime? firstPlayDate;
 
-  /// 下一首预取尝试次数（本地埋点，不外传，上游音质策略 P2）。
+  /// 下一首预取尝试次数（本地埋点，不外传）。
   final int prefetchAttempts;
 
   /// 预取命中次数（切歌时直接复用预热地址）。

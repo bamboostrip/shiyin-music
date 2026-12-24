@@ -1639,7 +1639,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     );
   }
 
-  /// 分享与导出歌单：导出完整 TXT（对齐上游 464f7b49）或复制到剪贴板。
+  /// 分享与导出歌单：导出完整 TXT 或复制到剪贴板。
   Future<void> _sharePlaylist() async {
     if (_isExportingPlaylist) return;
     final action = await showModalBottomSheet<_PlaylistShareAction>(

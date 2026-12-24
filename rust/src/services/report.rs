@@ -51,7 +51,7 @@ pub async fn latest_songs(
 /// 查询/上报听歌等级时长。
 ///
 /// 不带 `d_sec`/`diff_sec` 为查询模式；两者同时传入才进入上报模式。
-/// 参数经 `params` 透传进 KgRequest 的 query（参与签名），与上游
+/// 参数经 `params` 透传进 KgRequest 的 query（参与签名），与服务端接口
 /// `POST /listen/timeadd?d_sec=...&diff_sec=...` 一致。
 pub async fn listen_time_add(
     client: &reqwest::Client,

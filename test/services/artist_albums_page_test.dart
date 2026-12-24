@@ -1,4 +1,4 @@
-// 歌手专辑分页接口（上游 #188 / ddaed139）：分页结束由 total / extra.page_total
+// 歌手专辑分页接口：分页结束由 total / extra.page_total
 // 判定，不能用过滤后的条目数猜，避免缺 album_id 的脏数据把下一页截断。
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shiyin_music/core/api_client_interface.dart';

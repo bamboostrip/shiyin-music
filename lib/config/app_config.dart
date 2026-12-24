@@ -67,7 +67,7 @@ class AppConfig {
 
   /// 播放缓存大小上限（超过则按 LRU 清理），下载不设上限（用户主动管理）。
   ///
-  /// 有损（128K/320K）与无损（FLAC）分池独立淘汰（上游音质策略 P2）：
+  /// 有损（128K/320K）与无损（FLAC）分池独立淘汰：
   /// 无损单曲动辄 30~50MB，若与有损共用 300MB 预算会把常听的有损缓存挤空。
   static const playCacheMaxBytes = 300 * 1024 * 1024; // 300MB（有损缓存池）
   static const playLosslessCacheMaxBytes = 800 * 1024 * 1024; // 800MB（无损缓存池）

@@ -1,4 +1,4 @@
-// 音质策略 P0（上游 83ee73a8 / 283d9141 / b434da98）：
+// 音质策略 P0（PlayUrl 实际码率解析）：
 // PlayUrl 解析服务端实际码率/格式、直链后缀推断、只在低于请求档位时提示降级。
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shiyin_music/models/music_models.dart';

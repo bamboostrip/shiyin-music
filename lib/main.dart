@@ -693,7 +693,7 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
           debugPrint('[DeepLink] 搜索无结果，忽略：$query');
           return;
         }
-        // 与上游一致：播放第一首并把整页结果作为队列；深链属于外部唤起，
+        // 播放第一首并把整页结果作为队列；深链属于外部唤起，
         // 断连挂起态下不得绕过闸门从扬声器外放。
         return _player.playSongWithOrigin(
           PlayOrigin.externalLink,

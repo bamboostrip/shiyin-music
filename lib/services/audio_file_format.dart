@@ -74,7 +74,7 @@ Future<({AudioFileFormat format, int offset})> inspectAudioFile(
   }
 }
 
-/// 下载落盘前的音频内容校验（移植自上游 `2fed4b66` + `d5834488` 的校验部分）。
+/// 下载落盘前的音频内容校验。
 ///
 /// 扩展名或 HTTP 200 本身都不能证明拿到的是音频：音源限额/风控时常见
 /// 「200 + HTML/JSON 错误页」或空/超短响应。返回识别出的音频扩展名

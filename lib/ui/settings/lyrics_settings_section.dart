@@ -160,7 +160,7 @@ class LyricsSettingsSection extends StatelessWidget {
       );
       // 手环/AVRCP 标题同步是车载蓝牙歌词的下级能力：只有车机
       // 广播开启时才可见（关闭后隐藏，避免「看得到但无效」），
-      // 默认开启（上游 3.3.0 后续改 true：普通车机多只读 AVRCP 标题）。
+      // 默认开启（普通车机多只读 AVRCP 标题）。
       if (player.bluetoothLyricsEnabled) {
         addDevice(
           SettingsSwitchTile(

@@ -1,4 +1,4 @@
-// 音质策略 P1（上游 7da43256）：decideQuality 纯函数。
+// 音质策略 P1：decideQuality 纯函数。
 // 只降不升：移动网络/蓝牙输出时把无损封顶到 320K；关闭自适应、非无损、
 // 蓝牙已放行时完全按用户设置请求。
 import 'package:flutter_test/flutter_test.dart';

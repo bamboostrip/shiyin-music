@@ -202,7 +202,7 @@ const _autoPlayOnStartupSettingKey = 'settings.auto_play_on_startup';
 const _voiceSearchModeSettingKey = 'settings.voice_search_mode';
 const _autoPlayOnDeviceConnectedSettingKey =
     'settings.auto_play_on_device_connected';
-// 跨重启「因断连暂停」挂起标记（上游 B6）：断连暂停后杀进程/开机自启
+// 跨重启「因断连暂停」挂起标记：断连暂停后杀进程/开机自启
 // 不得在扬声器上自动恢复，只有 App 内用户显式播放才能解除。
 const _disconnectPauseKey = 'playback.paused_by_disconnect';
 const _bluetoothLyricsEnabledSettingKey = 'settings.bluetooth_lyrics_enabled';
@@ -415,7 +415,7 @@ class PlayerController extends _PlayerControllerBase
     );
     // 系统媒体会话（通知栏/锁屏/耳机线控/车机 AVRCP）：全部按
     // PlayOrigin.systemMedia 过闸门，绝不走 _handleManualPlay——
-    // 断连挂起态下媒体键 PLAY 不得解除保护、从扬声器外放（上游 B3）。
+    // 断连挂起态下媒体键 PLAY 不得解除保护、从扬声器外放。
     _audioHandler.attachTransportControls(
       onNext: () => nextWithOrigin(PlayOrigin.systemMedia),
       onPrevious: () => previousWithOrigin(PlayOrigin.systemMedia),
@@ -1279,7 +1279,7 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   /// true = 按原始顺序置灰显示、不可播放，方便用户找其他版本。
   bool showUnavailableSongs = false;
 
-  /// 默认 320K（高品音质）——上游音质策略 P0：
+  /// 默认 320K（高品音质）：
   /// 128K 起播体验差，320K 在正常网络下起播速度差异可忽略。
   /// 已设置过的用户从持久化读取，不受此默认值影响。
   AudioQuality audioQuality = AudioQuality.high;
@@ -1306,7 +1306,7 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   }
 
   /// 是否开启音质智能切换（播放失败时自动降级重试）。
-  /// 默认开启（上游音质策略 P0）：首次失败的降级自动生效。
+  /// 默认开启：首次失败的降级自动生效。
   /// 已设置过的用户从持久化读取，不受此默认值影响。
   bool smartQualityEnabled = true;
 
@@ -1361,9 +1361,9 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   ///
   /// 仅在 [bluetoothLyricsEnabled] 为真时在设置页可见、也才真正生效：
   /// 下发 handler 的是两者的合成开关（关闭车载蓝牙歌词后 title 立即回落
-  /// 歌名，不会因为开关被隐藏而无法关闭）。默认开启（上游 3.3.0 后续改
-  /// true：普通蓝牙车机/手环多只读 AVRCP 标题，不开主开关时合成开关为假、
-  /// 不会下发，只有打开车载蓝牙歌词后标题同步才自动生效）。
+  /// 歌名，不会因为开关被隐藏而无法关闭）。默认开启：普通蓝牙车机/手环
+  /// 多只读 AVRCP 标题，不开主开关时合成开关为假、不会下发，只有打开
+  /// 车载蓝牙歌词后标题同步才自动生效。
   bool bluetoothLyricsTitleSyncEnabled = true;
   bool desktopLyricsEnabled = false;
 
@@ -1444,7 +1444,7 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
 
   Timer? _autoResumeTimer;
 
-  // ---- 音频打断 / 断连保护状态（上游 5.0.0 P0 闸门 + fork 收口）------------
+  // ---- 音频打断 / 断连保护状态 --------------------------------------------
   //
   // 焦点阶段、暂停原因、断连挂起与路由一致性统一由 [_guard] 裁决；
   // 控制器只保留企图代次、自动恢复代次与被动暂停探测时间戳。
@@ -1826,7 +1826,7 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   /// 排一次自动恢复（打断结束 / 设备接入）。
   ///
   /// [enabled] 在定时器真正到点时复查：延迟窗口内用户关掉了对应开关就
-  /// 不再起播（上游 P0 后续修正）。
+  /// 不再起播。
   void _scheduleAutomaticResume(
     Duration delay, {
     required bool Function() enabled,

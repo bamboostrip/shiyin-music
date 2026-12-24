@@ -148,7 +148,7 @@ mixin _PlayerDesktop on _PlayerControllerBase {
       }
       return;
     }
-    // 上游 B7：用户显式关闭「断开停止播放」后，仍暂停但按打断语义
+    // 用户显式关闭「断开停止播放」后，仍暂停但按打断语义
     // 归因，允许按 autoResumeAfterInterruption 自行恢复（而非建立断连挂起
     // 把自动恢复永远 defer 在扬声器上）。
     if (wasPlaying) {
