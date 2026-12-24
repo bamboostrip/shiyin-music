@@ -14,6 +14,7 @@ import '../widgets/expandable_intro.dart';
 import '../adaptive_layout.dart';
 import '../form_factor.dart';
 import '../player/song_tap_handler.dart';
+import 'artist_albums_page.dart';
 import 'playlist_detail_page.dart';
 
 class ArtistDetailPage extends StatefulWidget {
@@ -48,6 +49,10 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
   final _scrollController = ScrollController();
   final _songs = <Song>[];
   final _albums = <ArtistAlbum>[];
+
+  /// 专辑数量分页（issue #188）：首屏只取 20 张，超出部分在「查看全部」
+  /// 分页页按页加载，避免歌手页首屏被大量专辑拖慢。
+  var _hasMoreAlbums = false;
 
   _ArtistTab _selectedTab = _ArtistTab.songs;
   bool _isProgressiveLoading = false;
@@ -91,6 +96,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
       _detail = null;
       _songs.clear();
       _albums.clear();
+      _hasMoreAlbums = false;
       _nextPage = 1;
       _hasMore = true;
       _isInitialLoading = true;
@@ -149,11 +155,12 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
 
       final detail = results[0] as ArtistDetail;
       final songs = results[1] as List<Song>;
-      final albums = results[2] as List<ArtistAlbum>;
+      final albumPage = results[2] as ArtistAlbumPage;
       setState(() {
         _detail = detail;
         _songs.addAll(songs);
-        _albums.addAll(albums);
+        _albums.addAll(albumPage.albums);
+        _hasMoreAlbums = albumPage.hasMore;
         _nextPage = 2;
         _hasMore = songs.length == _pageSize;
         _isInitialLoading = false;
@@ -282,12 +289,30 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
   }
 
   /// 专辑列表失败时降级为空，不阻塞歌手详情与歌曲加载。
-  Future<List<ArtistAlbum>> _loadAlbumsSafe(String artistId) async {
+  Future<ArtistAlbumPage> _loadAlbumsSafe(String artistId) async {
     try {
-      return await widget.api.artistAlbums(artistId, pageSize: 20);
+      return await widget.api.artistAlbumsPage(artistId, page: 1, pageSize: 20);
     } catch (_) {
-      return const [];
+      return const ArtistAlbumPage();
     }
+  }
+
+  /// 进入全部专辑分页页（首屏复用已加载的 20 张，滚动加载其余）。
+  void _openAllAlbums() {
+    final artistId = _resolvedArtistId;
+    if (artistId == null || artistId.isEmpty) return;
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ArtistAlbumsPage(
+          api: widget.api,
+          auth: widget.auth,
+          player: widget.player,
+          artistId: artistId,
+          artistName: _detail?.name ?? widget.artist.name,
+          initialAlbums: List<ArtistAlbum>.of(_albums),
+        ),
+      ),
+    );
   }
 
   void _openAlbum(ArtistAlbum album) {
@@ -717,6 +742,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                           albums: _albums,
                           onTap: _openAlbum,
                           sectionSidePadding: isDesktopFormFactor ? 18 : 16,
+                          onViewAll: _hasMoreAlbums ? _openAllAlbums : null,
                         ),
                     ],
                     // 底部留白：移动端播放中时为 MiniPlayer 预留空间，

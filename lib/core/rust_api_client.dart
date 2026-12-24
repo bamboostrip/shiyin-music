@@ -69,6 +69,14 @@ class RustApiClient implements ApiClientInterface {
   }
 
   @override
+  Future<dynamic> getEnvelope(
+    String path, [
+    Map<String, Object?> query = const {},
+  ]) {
+    return _request('GET', path, query, null, unwrap: false);
+  }
+
+  @override
   Future<dynamic> post(
     String path, {
     Map<String, Object?> query = const {},

@@ -7,6 +7,7 @@ import 'package:shiyin_music/controllers/theme_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/services/music_api.dart';
 import 'package:shiyin_music/ui/form_factor.dart';
+import 'package:shiyin_music/ui/pages/artist_albums_page.dart';
 import 'package:shiyin_music/ui/pages/artist_detail_page.dart';
 import 'package:shiyin_music/ui/widgets/album_grid.dart';
 import 'package:shiyin_music/ui/widgets/desktop_song_table_row.dart';
@@ -44,12 +45,15 @@ class _FakeMusicApi implements MusicApi {
   }
 
   @override
-  Future<List<ArtistAlbum>> artistAlbums(
+  Future<ArtistAlbumPage> artistAlbumsPage(
     String artistId, {
     int page = 1,
-    int pageSize = 20,
+    int pageSize = 30,
   }) async {
-    return albumsToReturn;
+    return ArtistAlbumPage(
+      albums: albumsToReturn,
+      hasMore: albumsToReturn.length >= pageSize,
+    );
   }
 
   @override
@@ -260,6 +264,37 @@ void main() {
         expect(find.text('共 40 首热门单曲 · 2 张专辑'), findsOneWidget);
         expect(find.text('40'), findsOneWidget); // Tab 上的歌曲计数 badge 更新为 40
         expect(api.audiosCallCount, greaterThanOrEqualTo(2));
+      },
+    );
+
+    testWidgets(
+      'Test 4: 专辑超过预览数量时展示「查看全部」并进入分页页',
+      (tester) async {
+        useDesktopSurface(tester);
+        api.albumsToReturn = List.generate(
+          20,
+          (i) => ArtistAlbum(
+            id: 'album_$i',
+            name: '专辑 $i',
+            coverUrl: 'https://example.com/$i.jpg',
+          ),
+        );
+
+        await tester.pumpWidget(buildSubject());
+        await tester.pumpAndSettle();
+
+        // 首屏只加载 20 张，不直接渲染「查看全部」在单曲 Tab。
+        expect(find.text('查看全部'), findsNothing);
+
+        await tester.tap(find.text('所有专辑'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('查看全部'), findsOneWidget);
+        await tester.tap(find.text('查看全部'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(ArtistAlbumsPage), findsOneWidget);
+        expect(find.text('周杰伦 的专辑'), findsOneWidget);
       },
     );
   });

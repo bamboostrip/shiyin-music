@@ -8,12 +8,31 @@ mixin _MusicApiArtist on _MusicApiBase {
   }
 
   /// 获取歌手专辑列表。
+  ///
+  /// 只需要首批数据的调用方用这个便捷版本；需要判断「是否还有下一页」
+  /// 请用 [artistAlbumsPage]——它保留接口的分页元数据。
   Future<List<ArtistAlbum>> artistAlbums(
     String id, {
     int page = 1,
     int pageSize = 20,
   }) async {
-    final raw = await _client.get('/artist/albums', {
+    final result = await artistAlbumsPage(id, page: page, pageSize: pageSize);
+    return result.albums;
+  }
+
+  /// 获取歌手专辑分页（含权威的分页结束判定，issue #188）。
+  ///
+  /// 接口同时给出 `total`（专辑总数）与 `extra.page_total`（总页数）。不能
+  /// 以「过滤后的条目数 == pageSize」判断分页结束：一页里混入缺少 album_id
+  /// 的脏数据会让过滤后的数量变小，真实存在的下一页被提前截断。
+  Future<ArtistAlbumPage> artistAlbumsPage(
+    String id, {
+    int page = 1,
+    int pageSize = 30,
+  }) async {
+    // 分页元数据（total / extra.page_total）与列表同级，必须用保留外层
+    // 结构的请求，否则 ApiClient 会把 data 剥离掉。
+    final raw = await _client.getEnvelope('/artist/albums', {
       'id': id,
       'page': page,
       'pagesize': pageSize,
@@ -28,11 +47,33 @@ mixin _MusicApiArtist on _MusicApiBase {
                 json['list'] ??
                 _firstListValue(json),
           );
-    return items
+    final albums = items
         .whereType<Map<String, dynamic>>()
         .map(ArtistAlbum.fromJson)
         .where((album) => album.id.isNotEmpty)
         .toList();
+
+    final extra = asMap(json['extra']);
+    final pageTotal = _positiveInt(
+      extra['page_total'] ?? extra['pageTotal'] ?? json['page_total'],
+    );
+    final total = _positiveInt(json['total'] ?? extra['total']);
+    final bool hasMore;
+    if (pageTotal != null) {
+      hasMore = page < pageTotal;
+    } else if (total != null && pageSize > 0) {
+      hasMore = page * pageSize < total;
+    } else {
+      // 元数据缺失：用过滤前的原始条目数判断「满页」，避免脏数据截断。
+      hasMore = pageSize > 0 && items.length >= pageSize;
+    }
+    return ArtistAlbumPage(albums: albums, hasMore: hasMore, total: total);
+  }
+
+  /// 分页字段可能是数字或数字字符串；0/负数视为「未提供」。
+  int? _positiveInt(Object? value) {
+    final parsed = asInt(value);
+    return parsed == null || parsed <= 0 ? null : parsed;
   }
 
   /// 专辑详情（歌曲信息页：发行时间 / 简介 / 语种）。

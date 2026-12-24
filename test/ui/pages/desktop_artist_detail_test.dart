@@ -41,12 +41,15 @@ class _FakeMusicApi implements MusicApi {
   }
 
   @override
-  Future<List<ArtistAlbum>> artistAlbums(
+  Future<ArtistAlbumPage> artistAlbumsPage(
     String artistId, {
     int page = 1,
-    int pageSize = 20,
+    int pageSize = 30,
   }) async {
-    return albumsToReturn;
+    return ArtistAlbumPage(
+      albums: albumsToReturn,
+      hasMore: albumsToReturn.length >= pageSize,
+    );
   }
 
   @override

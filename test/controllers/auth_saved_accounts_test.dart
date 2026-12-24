@@ -172,6 +172,12 @@ class _FakeAccountsClient implements ApiClientInterface {
   }
 
   @override
+  Future<dynamic> getEnvelope(
+    String path, [
+    Map<String, Object?> query = const {},
+  ]) => get(path, query);
+
+  @override
   Future<dynamic> postEnvelope(
     String path, {
     Map<String, Object?> query = const {},

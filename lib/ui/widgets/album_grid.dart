@@ -68,6 +68,7 @@ class AlbumSliverGridSection extends StatelessWidget {
     required this.albums,
     required this.onTap,
     this.sectionSidePadding = 18,
+    this.onViewAll,
   });
 
   final List<ArtistAlbum> albums;
@@ -75,6 +76,9 @@ class AlbumSliverGridSection extends StatelessWidget {
 
   /// 区块两侧外边距，桌面端默认 18px，移动端可设为 16px。
   final double sectionSidePadding;
+
+  /// 非空时标题右侧展示「查看全部」入口（歌手页还有更多专辑时进入分页页）。
+  final VoidCallback? onViewAll;
 
   @override
   Widget build(BuildContext context) {
@@ -93,16 +97,36 @@ class AlbumSliverGridSection extends StatelessWidget {
             MediaQuery.textScalerOf(context).scale(13.0) / 13.0;
         return SliverMainAxisGroup(
           slivers: [
-            // section 标题（“专辑 20”），样式与改造前完全一致。
+            // section 标题（“专辑 20”），样式与改造前完全一致；
+            // 有更多专辑时右侧附「查看全部」入口。
             SliverToBoxAdapter(
               child: Padding(
-                padding: EdgeInsets.fromLTRB(side, 8, side, 8),
-                child: Text(
-                  '专辑 ${albums.length}',
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w900),
+                padding: EdgeInsets.fromLTRB(
+                  side,
+                  onViewAll == null ? 8 : 2,
+                  onViewAll == null ? side : side - 8,
+                  onViewAll == null ? 8 : 2,
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '专辑 ${albums.length}',
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w900),
+                      ),
+                    ),
+                    if (onViewAll != null)
+                      TextButton(
+                        onPressed: onViewAll,
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        child: const Text('查看全部'),
+                      ),
+                  ],
                 ),
               ),
             ),

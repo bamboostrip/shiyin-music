@@ -4,6 +4,20 @@ abstract class ApiClientInterface {
   String? sessionId;
 
   Future<dynamic> get(String path, [Map<String, Object?> query = const {}]);
+
+  /// GET 并保留响应外层结构（不剥离 `data`）。
+  ///
+  /// 分页接口（如 `/artist/albums`）的总数/总页数与列表同级，被 [get] 的
+  /// `unwrapData` 剥离后就读取不到分页元数据。真实通道 [RustApiClient]
+  /// 覆写为返回原始响应；默认实现直接转发 [get]，让不关心信封结构的
+  /// 简单替身也能走通上层调用（`implements` 仍需覆写）。
+  Future<dynamic> getEnvelope(
+    String path, [
+    Map<String, Object?> query = const {},
+  ]) async {
+    return get(path, query);
+  }
+
   Future<dynamic> post(
     String path, {
     Map<String, Object?> query = const {},
