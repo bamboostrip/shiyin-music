@@ -17,6 +17,7 @@ class _FakeMusicApi implements MusicApi {
   List<Song> Function(int page)? songsForPage;
   List<Song> songsToReturn = const [];
   List<ArtistAlbum> albumsToReturn = const [];
+  bool? albumsHasMoreOverride;
 
   int audiosCallCount = 0;
 
@@ -52,7 +53,7 @@ class _FakeMusicApi implements MusicApi {
   }) async {
     return ArtistAlbumPage(
       albums: albumsToReturn,
-      hasMore: albumsToReturn.length >= pageSize,
+      hasMore: albumsHasMoreOverride ?? albumsToReturn.length >= pageSize,
     );
   }
 
@@ -295,6 +296,28 @@ void main() {
 
         expect(find.byType(ArtistAlbumsPage), findsOneWidget);
         expect(find.text('周杰伦 的专辑'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Test 5: 首屏专辑全被过滤但分页仍有更多时，空态保留「查看全部」入口',
+      (tester) async {
+        useDesktopSurface(tester);
+        api.albumsToReturn = const [];
+        api.albumsHasMoreOverride = true;
+
+        await tester.pumpWidget(buildSubject());
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('所有专辑'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('暂无专辑'), findsOneWidget);
+        expect(find.text('查看全部'), findsOneWidget);
+
+        await tester.tap(find.text('查看全部'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ArtistAlbumsPage), findsOneWidget);
       },
     );
   });

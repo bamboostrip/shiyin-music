@@ -109,6 +109,45 @@ void main() {
       expect(page.hasMore, isTrue, reason: '原始 30 条满页，脏数据不应导致提前结束');
     });
 
+    test('真实信封（data 包裹列表与分页元数据）也能正确解析', () async {
+      final client = _FakeEnvelopeClient({
+        'status': 1,
+        'error_code': 0,
+        'data': {
+          'info': [_album(1), _album(2)],
+          'total': 25,
+          'extra': {'page_total': 3},
+        },
+      });
+      final api = MusicApi(client);
+
+      final page1 = await api.artistAlbumsPage('123', page: 1, pageSize: 10);
+      expect(page1.albums.map((a) => a.id), ['1', '2']);
+      expect(page1.total, 25);
+      expect(page1.hasMore, isTrue, reason: 'page 1 < extra.page_total=3');
+
+      final page3 = await api.artistAlbumsPage('123', page: 3, pageSize: 10);
+      expect(page3.hasMore, isFalse);
+    });
+
+    test('data 直接是列表、total 在信封同级时仍按 total 判定', () async {
+      final client = _FakeEnvelopeClient({
+        'status': 1,
+        'error_code': 0,
+        'data': [_album(1)],
+        'total': 25,
+      });
+      final api = MusicApi(client);
+
+      final page1 = await api.artistAlbumsPage('123', page: 1, pageSize: 10);
+      expect(page1.albums.map((a) => a.id), ['1']);
+      expect(page1.total, 25);
+      expect(page1.hasMore, isTrue, reason: '1 * 10 < total=25');
+
+      final page3 = await api.artistAlbumsPage('123', page: 3, pageSize: 10);
+      expect(page3.hasMore, isFalse);
+    });
+
     test('artistAlbums 便捷方法委托 artistAlbumsPage 并返回专辑列表', () async {
       final client = _FakeEnvelopeClient({
         'list': [_album(7), _album(8)],

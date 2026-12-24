@@ -16,6 +16,7 @@ import 'package:shiyin_music/services/music_api.dart';
 import 'package:shiyin_music/services/music_audio_handler.dart';
 import 'package:shiyin_music/services/network_monitor.dart';
 import 'package:shiyin_music/services/playback_quality_status.dart';
+import 'package:shiyin_music/services/vip_background_task.dart';
 
 class _FakeAudioPlayer extends Fake implements AudioPlayer {
   final _positionController = StreamController<Duration>.broadcast();
@@ -135,11 +136,26 @@ class _RecordingAudioHandler extends Fake implements MusicAudioHandler {
   Future<void> close() async {}
 }
 
+class _FakeVipClaim extends Fake implements VipBackgroundTask {
+  _FakeVipClaim(this.onClaim);
+
+  final void Function() onClaim;
+  int claimCalls = 0;
+
+  @override
+  Future<VipClaimResult> claimNow(LoginSession? session) async {
+    claimCalls++;
+    onClaim();
+    return const VipClaimResult(VipClaimStatus.success, '领取成功');
+  }
+}
+
 class _QualityMusicApi extends Fake implements MusicApi {
   final List<AudioQuality> requested = [];
   final Map<AudioQuality, String> urlFor = {};
   final Map<AudioQuality, int> brFor = {};
   final Set<AudioQuality> throwFor = {};
+  bool vipRequired = false;
 
   @override
   Future<PlayUrl> songUrl(
@@ -148,6 +164,9 @@ class _QualityMusicApi extends Fake implements MusicApi {
     bool hashOnly = false,
   }) async {
     requested.add(quality);
+    if (vipRequired) {
+      throw const VipRequiredException();
+    }
     if (throwFor.contains(quality)) {
       throw Exception('network down');
     }
@@ -349,6 +368,27 @@ void main() {
       await controller.playSong(a, queue: [a]);
       await settle();
       expect(api.requested, [AudioQuality.lossless]);
+      await disposeController(controller);
+    });
+
+    test('VIP 领取重试校验同样遵守自适应降档，不绕过策略请求无损', () async {
+      api.urlFor[AudioQuality.high] = 'https://example.com/high.mp3';
+      api.urlFor[AudioQuality.lossless] = 'https://example.com/lossless.flac';
+      api.vipRequired = true;
+      NetworkMonitor.instance.debugSetResults([ConnectivityResult.mobile]);
+      final controller = PlayerController(api, handler);
+      await controller.startupRestored;
+      await controller.setAudioQuality(AudioQuality.lossless);
+      final claim = _FakeVipClaim(() => api.vipRequired = false);
+      controller.vipClaim = claim;
+
+      final a = _song('A');
+      await controller.playSong(a, queue: [a]);
+      await settle();
+
+      expect(claim.claimCalls, 1);
+      expect(api.requested, isNot(contains(AudioQuality.lossless)));
+      expect(api.requested, contains(AudioQuality.high));
       await disposeController(controller);
     });
   });

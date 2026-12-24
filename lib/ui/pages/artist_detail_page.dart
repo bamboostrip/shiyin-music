@@ -728,11 +728,26 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                           child: Center(
                             child: Padding(
                               padding: const EdgeInsets.all(32),
-                              child: Text(
-                                '暂无专辑',
-                                style: theme.textTheme.bodyMedium?.copyWith(
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '暂无专辑',
+                                    style: theme.textTheme.bodyMedium?.copyWith(
+                                      color:
+                                          theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                  // 首屏条目全被过滤（缺 album_id 的脏数据）但
+                                  // 分页元数据表明还有更多时，仍保留入口。
+                                  if (_hasMoreAlbums) ...[
+                                    const SizedBox(height: 8),
+                                    TextButton(
+                                      onPressed: _openAllAlbums,
+                                      child: const Text('查看全部'),
+                                    ),
+                                  ],
+                                ],
                               ),
                             ),
                           ),

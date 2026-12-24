@@ -1163,11 +1163,9 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       debugPrint('[时音][player] VIP 已领取，重试播放: ${song.title}');
       final PlayUrl playUrl;
       try {
-        playUrl = await _api.songUrl(
-          song,
-          quality: audioQuality,
-          hashOnly: _isPersonalFmQueue,
-        );
+        // 与主播放路径共用解析：自适应降档、按曲记忆与智能音质降级都要
+        // 生效，否则移动网络/蓝牙下选了无损时领取校验仍按无损请求。
+        playUrl = await _resolvePlayUrl(song);
       } on VipRequiredException {
         // 刚领到（今天第一次）可能还没生效：交给连续失败阈值与重试兜住；
         // 今天早已领过、接口仍说需要 VIP，说明这个账号今天就是播不了这首

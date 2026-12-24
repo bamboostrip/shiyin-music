@@ -945,12 +945,15 @@ class PlayUrl {
     String? format,
     AudioQuality? requested,
   }) {
-    if (br != null) {
-      // 部分来源给的是 bps（如 320000），统一归一到 kbps 再分档。
-      final kbps = br >= 10000 ? br ~/ 1000 : br;
-      final label = kbps >= 900
+    // 0/负数视为「接口未提供码率」，退化为容器格式判断，避免显示成「0K」。
+    // 部分来源给的是 bps（如 320000），统一归一到 kbps 再分档。
+    final normalizedBr = br == null || br <= 0
+        ? null
+        : (br >= 10000 ? br ~/ 1000 : br);
+    if (normalizedBr != null) {
+      final label = normalizedBr >= 900
           ? 'FLAC'
-          : (kbps >= 300 ? '320K' : '${kbps}K');
+          : (normalizedBr >= 300 ? '320K' : '${normalizedBr}K');
       if (requested != null &&
           _qualityRank(label) >= _qualityRank(requested.badge)) {
         return '';
@@ -994,11 +997,12 @@ class PlayUrl {
   factory PlayUrl.fromJson(Map<String, dynamic> json) {
     final urls = asList(json['url']).whereType<String>().toList();
     final url = urls.isNotEmpty ? urls.first : '';
+    final rawBr = asInt(json['br'] ?? json['bitrate']);
     return PlayUrl(
       url: url,
       hash: asString(json['hash']) ?? '',
       privStatus: asInt(json['priv_status']) ?? 0,
-      actualBr: asInt(json['br'] ?? json['bitrate'] ?? json[' Bitrate']),
+      actualBr: rawBr != null && rawBr > 0 ? rawBr : null,
       actualFormat:
           asString(json['ext'] ?? json['format'] ?? json['type']) ??
           formatFromUrl(url),

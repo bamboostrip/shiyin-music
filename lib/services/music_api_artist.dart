@@ -38,9 +38,13 @@ mixin _MusicApiArtist on _MusicApiBase {
       'pagesize': pageSize,
       'sort': 'new',
     });
-    final json = asMap(raw);
-    final items = raw is List
-        ? raw
+    // 兼容三种返回形态：真实信封（data 包裹业务字段）、Rust 通道把成功
+    // data 提升后的扁平结构、以及直接返回列表。
+    final envelope = asMap(raw);
+    final payload = envelope['data'] ?? raw;
+    final json = asMap(payload);
+    final items = payload is List
+        ? payload
         : asList(
             json['data'] ??
                 json['albums'] ??
@@ -53,11 +57,16 @@ mixin _MusicApiArtist on _MusicApiBase {
         .where((album) => album.id.isNotEmpty)
         .toList();
 
-    final extra = asMap(json['extra']);
+    final extra = asMap(json['extra'] ?? envelope['extra']);
     final pageTotal = _positiveInt(
-      extra['page_total'] ?? extra['pageTotal'] ?? json['page_total'],
+      extra['page_total'] ??
+          extra['pageTotal'] ??
+          json['page_total'] ??
+          envelope['page_total'],
     );
-    final total = _positiveInt(json['total'] ?? extra['total']);
+    final total = _positiveInt(
+      json['total'] ?? envelope['total'] ?? extra['total'],
+    );
     final bool hasMore;
     if (pageTotal != null) {
       hasMore = page < pageTotal;

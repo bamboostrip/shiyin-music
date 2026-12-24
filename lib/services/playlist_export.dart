@@ -99,7 +99,9 @@ Future<String?> savePlaylistExport({
       return await writePlaylistExportToDirectory(dir, fileName, bytes);
     } catch (fallbackError) {
       debugPrint('[playlist-export] 回退目录写入失败: $fallbackError');
-      return null;
+      // 选择目录与回退目录都失败：向上抛出让调用方提示导出失败，
+      // 不能返回 null 与「用户取消」混淆成静默无反应。
+      rethrow;
     }
   }
 }

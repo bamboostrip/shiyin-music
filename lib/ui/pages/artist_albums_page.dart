@@ -54,6 +54,9 @@ class _ArtistAlbumsPageState extends State<ArtistAlbumsPage> {
   VoidCallback? _retryLoad;
   var _generation = 0;
 
+  /// 专辑卡片路由防重入时间戳（桌面双击会连触两次 onTap，与歌手页同口径）。
+  DateTime? _lastAlbumNavAt;
+
   @override
   void initState() {
     super.initState();
@@ -123,6 +126,14 @@ class _ArtistAlbumsPageState extends State<ArtistAlbumsPage> {
   Future<void> _refresh() => _loadPage(1, replace: true);
 
   void _openAlbum(ArtistAlbum album) {
+    // 路由防重入：桌面端双击会连续触发两次 onTap，600ms 内只 push 一次。
+    final now = DateTime.now();
+    final last = _lastAlbumNavAt;
+    if (last != null &&
+        now.difference(last) < const Duration(milliseconds: 600)) {
+      return;
+    }
+    _lastAlbumNavAt = now;
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => PlaylistDetailPage(

@@ -60,6 +60,25 @@ void main() {
       expect(url.actualFormat, isNull);
       expect(url.actualQualityLabel, '');
     });
+
+    test('br 为 0 或负数视为未提供，退化到容器格式判断而不是显示 0K', () {
+      final zero = PlayUrl.fromJson({
+        'url': ['https://example.com/song.mp3'],
+        'hash': 'H',
+        'br': 0,
+      });
+      expect(zero.actualBr, isNull);
+      expect(zero.actualQualityLabel, '');
+      expect(zero.labelFor(AudioQuality.lossless), 'MP3');
+      expect(
+        PlayUrl.qualityLabelFor(
+          br: -1,
+          format: 'flac',
+          requested: AudioQuality.lossless,
+        ),
+        '',
+      );
+    });
   });
 
   group('酷狗直链后缀推断格式（服务端不回码率）', () {
