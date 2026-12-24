@@ -33,6 +33,7 @@ import 'services/music_audio_handler.dart';
 import 'services/music_api.dart';
 import 'services/network_monitor.dart';
 import 'services/notification_button_slots.dart';
+import 'services/search_ui_settings.dart';
 import 'services/system_ui_mode_controller.dart';
 import 'services/voice_search_service.dart';
 import 'models/music_models.dart';
@@ -147,6 +148,8 @@ Future<void> main(List<String> args) async {
     final sectionWatch = Stopwatch()..start();
     await LibrarySectionController.prime();
     logStartup('我的页折叠读盘 +${sectionWatch.elapsedMilliseconds}ms');
+    // 搜索页界面偏好（热搜开关）：在首帧前读到本地值，避免先闪热搜再收起。
+    await SearchUiSettings.instance.init();
     // 桌面端可改键（设置 → 键盘快捷键，issue #31）：启动即读一次
     // 持久化配置，坏数据在内部回退默认表，不阻断启动。全局表同理，
     // 读完后 GlobalHotkeyService 会因控制器通知自动重新同步注册。
@@ -661,6 +664,18 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
   /// 播放/暂停（与 UI 播控按钮同一条路径，idle/completed 由 togglePlay 内部
   /// 走完整播放流程）。
   Future<void> _handleDeepLinkCommand(DeepLinkCommand command) async {
+    // 冷启动竞态：磁盘 playback.paused_by_disconnect 由 _restoreSettings
+    // 读回后才进入 _guard.lastPause。深链/系统媒体指令可能早于恢复到达，
+    // 若直接执行就会放行外放并清标记；先等两路启动恢复（与首页开机自启
+    // 同一 3s 超时口径）。异常兜底，不让等待失败吞掉深链指令本身。
+    try {
+      await _player.startupRestored.timeout(
+        const Duration(seconds: 3),
+        onTimeout: () {},
+      );
+    } catch (error) {
+      debugPrint('[DeepLink] 等待启动恢复异常，继续执行指令: $error');
+    }
     switch (command) {
       case DeepLinkPlayCommand(:final query):
         final songs = await _api.searchSongs(query, pageSize: 10);

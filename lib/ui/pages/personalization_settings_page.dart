@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../../models/music_models.dart';
+import '../../services/search_ui_settings.dart';
 import '../adaptive_layout.dart';
 import '../background_crop.dart';
 import '../form_factor.dart';
@@ -49,9 +50,13 @@ class _PersonalizationSettingsPageState
     return Scaffold(
       appBar: AppBar(title: const Text('外观与个性化')),
       body: AnimatedBuilder(
-        animation: widget.themeController,
+        animation: Listenable.merge([
+          widget.themeController,
+          SearchUiSettings.instance.showHotSearch,
+        ]),
         builder: (context, _) {
           final tc = widget.themeController;
+          final showHotSearch = SearchUiSettings.instance.showHotSearch.value;
           // 底部留白之外再给系统导航栏让位（窗口在系统栏下面时，issue #48）。
           return ListView(
             padding: EdgeInsets.fromLTRB(
@@ -265,6 +270,24 @@ class _PersonalizationSettingsPageState
                 const SizedBox(height: 24),
                 CarDisplaySettingsSection(theme: tc, player: widget.player),
               ],
+              // ===== 搜索偏好 =====
+              // 搜索页热搜开关（issue #187）：状态来自全局单例，与搜索页实时同步。
+              const SizedBox(height: 24),
+              SectionHeader(title: '搜索偏好'),
+              const SizedBox(height: 8),
+              SettingsCard(
+                children: [
+                  SettingsSwitchTile(
+                    icon: Icons.local_fire_department_rounded,
+                    iconColor: colorScheme.primary,
+                    title: '显示热搜',
+                    subtitle: '关闭后搜索页不请求热搜，仅显示搜索历史',
+                    value: showHotSearch,
+                    onChanged: (value) => SearchUiSettings.instance
+                        .setShowHotSearch(value),
+                  ),
+                ],
+              ),
               // ===== 背景预览区域 =====
               if (tc.backgroundImagePath != null) ...[
                 const SizedBox(height: 24),

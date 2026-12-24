@@ -10,6 +10,7 @@ import '../../services/identify_service.dart';
 import '../../services/music_api.dart';
 import '../../services/network_monitor.dart';
 import '../../services/search_history_service.dart';
+import '../../services/search_ui_settings.dart';
 import '../widgets/artwork.dart';
 import '../widgets/app_search_field.dart';
 import '../widgets/horizontal_wheel_scroll.dart';
@@ -61,8 +62,13 @@ class _SearchPageState extends State<SearchPage> {
   StreamSubscription<void>? _hotReloadSub;
 
   List<SearchHotCategory> _hotCategories = const [];
-  var _hotLoading = true;
+  // 初始不进骨架态：由 _loadHotKeywords 按开关与在途状态统一置位，
+  // 开关关闭时不请求热搜，也就不会出现热搜骨架屏。
+  var _hotLoading = false;
   var _hotFailed = false;
+  // 与「是否显示骨架」解耦的在途标记：关掉开关时复位 _hotLoading/_hotFailed
+  // 以收起骨架与失败重试，但在途请求仍须继续跟踪，避免关→开→关→开重复请求。
+  bool _hotInFlight = false;
   List<String> _suggestions = const [];
   List<Song> _results = const [];
   List<SearchArtistResult> _artistResults = const [];
@@ -88,6 +94,10 @@ class _SearchPageState extends State<SearchPage> {
 
   // 搜索历史
   final _historyService = SearchHistoryService();
+  final _searchUi = SearchUiSettings.instance;
+
+  /// 是否展示热搜（设置项，默认开启）。关闭时搜索页不请求也不渲染热搜。
+  bool get _showHotSearch => _searchUi.showHotSearch.value;
   List<String> _searchHistory = const [];
   bool _historyExpanded = false;
 
@@ -104,12 +114,13 @@ class _SearchPageState extends State<SearchPage> {
     if (!widget.embedded) {
       _focusNode.requestFocus();
     }
+    _searchUi.showHotSearch.addListener(_onShowHotSearchChanged);
     _loadHotKeywords();
     _loadSearchHistory();
     _controller.addListener(_onTextChanged);
-    // 热搜加载失败停留空白时，网络恢复后自动重载。
+    // 热搜加载失败停留空白时，网络恢复后自动重载（开关关闭时不得偷偷请求）。
     _hotReloadSub = NetworkMonitor.instance.onConnectivityRestored.listen((_) {
-      if (mounted && _hotFailed) _loadHotKeywords();
+      if (mounted && _showHotSearch && _hotFailed) _loadHotKeywords();
     });
     if (initial.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -126,10 +137,30 @@ class _SearchPageState extends State<SearchPage> {
     }
   }
 
+  void _onShowHotSearchChanged() {
+    if (!mounted) return;
+    if (_showHotSearch) {
+      // 重新打开：复位 UI 态并真正拉取热搜（在途或已有缓存由 _loadHotKeywords
+      // 去重，不会重复发请求，也不会永久停在骨架屏）。
+      setState(() {
+        _hotFailed = false;
+        if (_hotInFlight) _hotLoading = true;
+      });
+      _loadHotKeywords();
+    } else {
+      // 关闭开关：复位骨架与失败态，重新打开时可重新拉取。
+      setState(() {
+        _hotLoading = false;
+        _hotFailed = false;
+      });
+    }
+  }
+
   @override
   void dispose() {
     _debounce?.cancel();
     _hotReloadSub?.cancel();
+    _searchUi.showHotSearch.removeListener(_onShowHotSearchChanged);
     _focusNode.removeListener(_handleFocusChanged);
     _controller.dispose();
     _focusNode.dispose();
@@ -144,6 +175,8 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Future<void> _loadHotKeywords() async {
+    if (!_showHotSearch || _hotInFlight || _hotCategories.isNotEmpty) return;
+    _hotInFlight = true;
     setState(() {
       _hotLoading = true;
       _hotFailed = false;
@@ -163,6 +196,8 @@ class _SearchPageState extends State<SearchPage> {
           _hotFailed = true;
         });
       }
+    } finally {
+      _hotInFlight = false;
     }
   }
 
@@ -773,12 +808,12 @@ class _SearchPageState extends State<SearchPage> {
     }
 
     if (text.isEmpty) {
-      if (_hotLoading) {
+      if (_showHotSearch && _hotLoading) {
         return const _HotSearchSkeleton();
       }
 
       // 热搜加载失败：给出重试入口，避免面板永久空白。
-      if (_hotFailed && _hotCategories.isEmpty) {
+      if (_showHotSearch && _hotFailed && _hotCategories.isEmpty) {
         return Center(
           child: TextButton.icon(
             onPressed: _loadHotKeywords,
@@ -868,7 +903,7 @@ class _SearchPageState extends State<SearchPage> {
               ),
               const SizedBox(height: 24),
             ],
-            if (_hotCategories.isNotEmpty) ...[
+            if (_showHotSearch && _hotCategories.isNotEmpty) ...[
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1016,7 +1051,7 @@ class _SearchPageState extends State<SearchPage> {
             ),
             const SizedBox(height: 14),
           ],
-          if (_hotCategories.isEmpty)
+          if (!_showHotSearch || _hotCategories.isEmpty)
             const SizedBox.shrink()
           else
             Container(

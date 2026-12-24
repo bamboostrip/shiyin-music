@@ -10,6 +10,7 @@ import '../../core/pinyin_utils.dart';
 import '../../models/music_models.dart';
 import '../../services/cache_service.dart';
 import '../../services/music_api.dart';
+import '../../services/playlist_export.dart';
 import '../widgets/app_dialog.dart';
 import '../widgets/app_search_field.dart';
 import '../widgets/app_song_row.dart';
@@ -30,6 +31,8 @@ import 'artist_detail_page.dart';
 
 /// 缓存中完整歌单歌曲列表的 key 后缀。
 const _fullSongsCacheSuffix = '_full';
+
+enum _PlaylistShareAction { exportTxt, copy }
 
 /// 播放失败文案规范化：剥掉异常类前缀，避免 Toast 出现
 /// 「播放失败：Exception: …」「播放失败：ApiException(500): …」这类噪音。
@@ -133,7 +136,11 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   // 「播放全部」起播中（防连点）：从点击到 playSong 返回前忽略重复触发，
   // 同时让播放按钮呈禁用态给出即时反馈（对齐上游 10ac04d 的 _isStartingPlayback）。
   bool _isStartingPlayback = false;
+  bool _isExportingPlaylist = false;
   bool _allSongsLoaded = false;
+  // 在途的全量歌曲加载 Future：多个调用方（首屏静默补全/导出/播放补队列）
+  // 共用同一轮，避免后来者被 guard 直接挡回只拿到半截列表。
+  Future<void>? _fullSongsLoadFuture;
   // 全量加载代际：页面退出/重新加载时 +1，使在途的 _loadAllSongs
   // 在下一个 await 后自行放弃（逻辑 CancelToken，MusicApi 的 Rust
   // 通道不支持 dio CancelToken，只能靠代际丢弃结果，避免退出后
@@ -546,14 +553,25 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   /// 页面退出/重新加载导致代际变化时直接放弃，不 setState、不写缓存、
   /// 不碰 guard flag（flag 已由新代际接管，见 [_releaseAllSongsFlags]）。
   /// 不改变触发时机与队列扩展逻辑（上滑仍分页，计数口径不变）。
-  Future<void> _loadAllSongs({bool silent = false}) async {
-    if (_isStaticCollection ||
-        _isLoadingAllSongs ||
-        _isExpandingQueue ||
-        _allSongsLoaded) {
-      return;
+  /// 全量歌曲加载入口。
+  ///
+  /// 已有加载在途（首屏静默补全/播放补队列/导出）时返回同一轮的 Future，
+  /// 让第二个调用方等待收尾后按 [_allSongsLoaded] 判断结果，而不是因
+  /// guard 直接返回、拿到半截列表（导出会因此漏歌）。
+  Future<void> _loadAllSongs({bool silent = false}) {
+    if (_isStaticCollection || _allSongsLoaded) return Future<void>.value();
+    if (_isLoadingAllSongs || _isExpandingQueue) {
+      return _fullSongsLoadFuture ?? Future<void>.value();
     }
-    if (_disposed) return;
+    if (_disposed) return Future<void>.value();
+    final future = _loadAllSongsBody(silent: silent);
+    _fullSongsLoadFuture = future;
+    return future.whenComplete(() {
+      if (identical(_fullSongsLoadFuture, future)) _fullSongsLoadFuture = null;
+    });
+  }
+
+  Future<void> _loadAllSongsBody({bool silent = false}) async {
     final gen = _loadGeneration;
     if (silent) {
       _isExpandingQueue = true;
@@ -1621,8 +1639,83 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     );
   }
 
-  /// 分享歌单：将歌单信息与歌曲列表复制到剪贴板。
-  void _sharePlaylist() {
+  /// 分享与导出歌单：导出完整 TXT（对齐上游 464f7b49）或复制到剪贴板。
+  Future<void> _sharePlaylist() async {
+    if (_isExportingPlaylist) return;
+    final action = await showModalBottomSheet<_PlaylistShareAction>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.save_alt_rounded),
+              title: const Text('导出完整歌单为 TXT'),
+              subtitle: const Text('按原顺序保存歌名、歌手和时长'),
+              onTap: () =>
+                  Navigator.of(sheetContext).pop(_PlaylistShareAction.exportTxt),
+            ),
+            ListTile(
+              leading: const Icon(Icons.copy_rounded),
+              title: const Text('复制歌单到剪贴板'),
+              onTap: () =>
+                  Navigator.of(sheetContext).pop(_PlaylistShareAction.copy),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case _PlaylistShareAction.exportTxt:
+        await _exportPlaylist();
+      case _PlaylistShareAction.copy:
+        await _copyPlaylist();
+    }
+  }
+
+  Future<void> _exportPlaylist() async {
+    if (_isExportingPlaylist) return;
+    setState(() => _isExportingPlaylist = true);
+    final info = _currentPlaylist;
+    try {
+      Toast.info('正在准备完整歌单…');
+      // 大歌单首屏只加载一页：导出前补齐全量（走缓存/后台任务去重），
+      // 再按原始顺序输出 _orderedSongs（含下架曲目），与展示顺序一致。
+      if (!_isStaticCollection && !_allSongsLoaded) {
+        await _loadAllSongs();
+      }
+      if (!mounted) return;
+      if (!_isStaticCollection && !_allSongsLoaded) {
+        // 全量拉取失败/被新一轮加载取消：不能用半截列表冒充「完整歌单」。
+        Toast.error('完整歌单加载失败，请稍后重试');
+        return;
+      }
+      final songs = _orderedSongs.isNotEmpty
+          ? List<Song>.of(_orderedSongs)
+          : List<Song>.of(_songs);
+      if (songs.isEmpty) {
+        Toast.info('歌单暂无可导出的歌曲');
+        return;
+      }
+      final savedPath = await savePlaylistExport(
+        fileName: playlistExportFileName(info.title),
+        bytes: encodePlaylistExport(songs),
+      );
+      if (!mounted) return;
+      if (savedPath != null) {
+        Toast.success('已导出 ${songs.length} 首歌曲');
+      }
+    } catch (error) {
+      debugPrint('[playlist-export] 歌单导出失败: $error');
+      if (mounted) Toast.error('歌单导出失败，请重试');
+    } finally {
+      if (mounted) setState(() => _isExportingPlaylist = false);
+    }
+  }
+
+  Future<void> _copyPlaylist() async {
     final info = _currentPlaylist;
     final songs = _songs;
     final buffer = StringBuffer();
@@ -1636,8 +1729,12 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
       final song = songs[i];
       buffer.writeln('${i + 1}. ${song.title} - ${song.artist}');
     }
-    Clipboard.setData(ClipboardData(text: buffer.toString()));
-    Toast.success('歌单信息已复制到剪贴板');
+    try {
+      await Clipboard.setData(ClipboardData(text: buffer.toString()));
+      if (mounted) Toast.success('歌单信息已复制到剪贴板');
+    } catch (_) {
+      if (mounted) Toast.error('复制歌单失败，可尝试导出 TXT');
+    }
   }
 
   /// 播放全部/播放结果：与粘性歌曲条共用，避免两处逻辑分叉。
