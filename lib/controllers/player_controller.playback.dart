@@ -370,6 +370,9 @@ mixin _PlayerPlayback on _PlayerControllerBase {
     try {
       String url;
       String? networkUrl;
+      // 音质策略 P0：记录服务端实际返回的码率/格式供 UI 显示「假无损」；
+      // 本地音源没有服务端码率，先清空避免沿用上一首的降级提示。
+      _setActualQuality();
       if (local != null) {
         url = local;
       } else if (song.source == SongSource.local) {
@@ -397,6 +400,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         }
         url = playUrl.url;
         networkUrl = playUrl.url;
+        _setActualQuality(br: playUrl.actualBr, format: playUrl.actualFormat);
       }
       // 本地音源（自带库文件 / 已下载 / 播放缓存）在交给引擎前先做两项
       // 确定性检查：格式认不认、文件还在不在；裸路径读不到时回退媒体库的
@@ -1035,12 +1039,36 @@ mixin _PlayerPlayback on _PlayerControllerBase {
     stream.addListener(listener);
   }
 
+  /// 结合网络与输出路由算出本次实际请求的档位（音质策略 P1）。
+  ///
+  /// 自适应关闭、或用户本来就没选无损时直接返回原档位，不读网络/路由；
+  /// 移动网络或蓝牙输出（且未允许蓝牙无损）时把无损封顶到 320K，只降不升。
+  QualityDecision _decideQuality(AudioQuality requested) {
+    if (!adaptiveQualityEnabled || requested != AudioQuality.lossless) {
+      return QualityDecision(requested: requested, effective: requested);
+    }
+    final monitor = NetworkMonitor.instance;
+    final network = monitor.isCellular
+        ? QualityNetworkKind.mobile
+        : (monitor.isUnmetered
+              ? QualityNetworkKind.wifi
+              : QualityNetworkKind.unknown);
+    return decideQuality(
+      requested: requested,
+      network: network,
+      bluetoothOutput: _currentRouteSnapshot().hasBluetoothOutput,
+      adaptiveEnabled: adaptiveQualityEnabled,
+      allowLosslessOnBluetooth: allowLosslessOnBluetooth,
+    );
+  }
+
   /// 解析播放地址。
   ///
   /// - 云盘歌曲走 [MusicApi.cloudSongUrl]
   /// - 历史缓存里已下线的外部歌曲直接判无音源（一次即跳，不打无效 API）
   /// - 其它歌曲走 [MusicApi.songUrl]，开启智能音质时在网络请求失败
-  ///   或返回空地址时自动降级重试（lossless -> high -> standard）。
+  ///   或返回空地址时自动降级重试（lossless -> high -> standard）；
+  ///   并按曲记忆本会话内上次降级成功的档位，同曲重播不再重复试探降级链。
   @override
   Future<PlayUrl> _resolvePlayUrl(Song song) async {
     if (song.source == SongSource.removed) {
@@ -1053,27 +1081,45 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       return _api.cloudSongUrl(song);
     }
 
+    // 自适应降档（P1）：移动网络/蓝牙输出下把无损降到 320K，只降不升。
+    final planned = _decideQuality(audioQuality).effective;
+    // 按曲记忆：上次试探降级成功的档位低于当前计划档位时直接使用。
+    final songKey = song.hash.isNotEmpty ? song.hash : song.id;
+    final remembered = _effectiveQuality[songKey];
+    final requestQuality =
+        smartQualityEnabled && remembered != null && remembered.index < planned.index
+        ? remembered
+        : planned;
+
     try {
       final playUrl = await _api.songUrl(
         song,
-        quality: audioQuality,
+        quality: requestQuality,
         hashOnly: _isPersonalFmQueue,
       );
       if (playUrl.url.isNotEmpty || !smartQualityEnabled) {
         return playUrl;
       }
       // 返回空地址：按智能音质策略降级重试
-      final fallback = PlayerQualityLogic.nextLowerQuality(audioQuality);
+      final fallback = PlayerQualityLogic.nextLowerQuality(requestQuality);
       if (fallback == null) return playUrl;
-      return _api.songUrl(
+      final retryUrl = await _api.songUrl(
         song,
         quality: fallback,
         hashOnly: _isPersonalFmQueue,
       );
+      if (retryUrl.url.isNotEmpty) {
+        _effectiveQuality[songKey] = fallback;
+        debugPrint(
+          '[时音][smart-quality] ${requestQuality.badge} 空地址，'
+          '已降级为 ${fallback.badge}（记入本曲有效档位）',
+        );
+      }
+      return retryUrl;
     } catch (error) {
       if (!smartQualityEnabled) rethrow;
       // 网络请求失败：尝试降级重试
-      final fallback = PlayerQualityLogic.nextLowerQuality(audioQuality);
+      final fallback = PlayerQualityLogic.nextLowerQuality(requestQuality);
       if (fallback == null) rethrow;
       try {
         final retryUrl = await _api.songUrl(
@@ -1082,9 +1128,10 @@ mixin _PlayerPlayback on _PlayerControllerBase {
           hashOnly: _isPersonalFmQueue,
         );
         if (retryUrl.url.isNotEmpty) {
+          _effectiveQuality[songKey] = fallback;
           debugPrint(
-            '[时音][smart-quality] ${audioQuality.badge} 失败，'
-            '已降级为 ${fallback.badge}',
+            '[时音][smart-quality] ${requestQuality.badge} 失败，'
+            '已降级为 ${fallback.badge}（记入本曲有效档位）',
           );
           return retryUrl;
         }

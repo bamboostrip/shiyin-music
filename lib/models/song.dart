@@ -901,7 +901,13 @@ List<ArtistRef> parseArtists(
 }
 
 class PlayUrl {
-  const PlayUrl({required this.url, required this.hash, this.privStatus = 0});
+  const PlayUrl({
+    required this.url,
+    required this.hash,
+    this.privStatus = 0,
+    this.actualBr,
+    this.actualFormat,
+  });
 
   final String url;
   final String hash;
@@ -910,14 +916,92 @@ class PlayUrl {
   /// 上游可能返回 integer 或 string，统一用 asInt 解析。
   final int privStatus;
 
+  /// 服务端实际返回的码率（如 128 / 320 / 999+）。
+  /// 为 null 表示接口未提供或未解析；服务端可能把请求的无损降级为 320K/128K，
+  /// UI 需以实际值展示，避免「假无损」。
+  final int? actualBr;
+
+  /// 服务端实际返回的格式（如 "mp3" / "flac"），接口未提供时由直链后缀推断。
+  final String? actualFormat;
+
   bool get requiresVip => privStatus == 1;
+
+  /// 根据实际码率推断人类可读的音质档位（不比较请求档位）。
+  String get actualQualityLabel =>
+      qualityLabelFor(br: actualBr, format: null, requested: null);
+
+  /// 实际音质标签：仅当实际低于 [requested] 时返回非空（假无损/降级提示）。
+  String labelFor(AudioQuality requested) =>
+      qualityLabelFor(br: actualBr, format: actualFormat, requested: requested);
+
+  /// 统一的实际档位推导（供控制器直接调用，免去临时构造对象）。
+  ///
+  /// - 有码率：按码率分档（`>=900` FLAC、`>=300` 320K），且只在
+  ///   「实际低于请求档位」时返回，避免请求 320K 拿到 FLAC 这类升级噪声；
+  /// - 无码率、有格式：仅在**请求无损却拿到非无损容器**时提示，
+  ///   否则返回空串——避免把「320K → MP3」这类无差别情况显示成降级。
+  static String qualityLabelFor({
+    int? br,
+    String? format,
+    AudioQuality? requested,
+  }) {
+    if (br != null) {
+      // 部分来源给的是 bps（如 320000），统一归一到 kbps 再分档。
+      final kbps = br >= 10000 ? br ~/ 1000 : br;
+      final label = kbps >= 900
+          ? 'FLAC'
+          : (kbps >= 300 ? '320K' : '${kbps}K');
+      if (requested != null &&
+          _qualityRank(label) >= _qualityRank(requested.badge)) {
+        return '';
+      }
+      return label;
+    }
+    final fmt = format?.toLowerCase();
+    if (fmt == null || fmt.isEmpty) return '';
+    if (requested != AudioQuality.lossless) return '';
+    return fmt == 'flac' ? '' : fmt.toUpperCase();
+  }
+
+  /// 档位排序：无损 > 320K > 其它。
+  static int _qualityRank(String label) {
+    final upper = label.toUpperCase();
+    if (upper == 'FLAC') return 3;
+    if (upper == '320K') return 2;
+    return 1;
+  }
+
+  /// 从播放直链后缀推断容器格式。
+  ///
+  /// 酷狗 `/song/url` 的响应可能只有 url/hash/priv_status、没有格式字段，
+  /// 只能靠直链后缀判断，用于识别「请求无损却被降级成 mp3」的情况。
+  static String? formatFromUrl(String url) {
+    if (url.isEmpty) return null;
+    final path = Uri.tryParse(url)?.path ?? url;
+    final dot = path.lastIndexOf('.');
+    if (dot < 0 || dot == path.length - 1) return null;
+    final ext = path.substring(dot + 1).toLowerCase();
+    return switch (ext) {
+      'flac' => 'flac',
+      'mp3' => 'mp3',
+      'm4a' || 'mp4' => 'm4a',
+      'wav' => 'wav',
+      'ape' => 'ape',
+      _ => null,
+    };
+  }
 
   factory PlayUrl.fromJson(Map<String, dynamic> json) {
     final urls = asList(json['url']).whereType<String>().toList();
+    final url = urls.isNotEmpty ? urls.first : '';
     return PlayUrl(
-      url: urls.isNotEmpty ? urls.first : '',
+      url: url,
       hash: asString(json['hash']) ?? '',
       privStatus: asInt(json['priv_status']) ?? 0,
+      actualBr: asInt(json['br'] ?? json['bitrate'] ?? json[' Bitrate']),
+      actualFormat:
+          asString(json['ext'] ?? json['format'] ?? json['type']) ??
+          formatFromUrl(url),
     );
   }
 }

@@ -124,6 +124,24 @@ class PlaybackSettingsSection extends StatelessWidget {
         value: player.smartQualityEnabled,
         onChanged: player.setSmartQualityEnabled,
       ),
+      const SettingsDivider(),
+      SettingsSwitchTile(
+        icon: Icons.network_check_rounded,
+        iconColor: const Color(0xFF3F51B5),
+        title: '按网络自动降档',
+        subtitle: '移动网络或蓝牙输出时，无损自动降到 320K',
+        value: player.adaptiveQualityEnabled,
+        onChanged: player.setAdaptiveQualityEnabled,
+      ),
+      const SettingsDivider(),
+      SettingsSwitchTile(
+        icon: Icons.bluetooth_rounded,
+        iconColor: const Color(0xFF3F51B5),
+        title: '蓝牙也播放无损',
+        subtitle: '关闭时蓝牙耳机最高 320K（A2DP 链路本身有损，收益有限）',
+        value: player.allowLosslessOnBluetooth,
+        onChanged: player.setAllowLosslessOnBluetooth,
+      ),
     ];
     if (player.isAudioEffectsSupported) {
       qualityTiles.add(const SettingsDivider());

@@ -510,6 +510,9 @@ void main() {
       await pumpToastHost(tester);
 
       final songs = [_song(1), _song(2), _song(3)];
+      // 本用例锁定 issue #25「确定性无音源一次即跳」的请求次数：
+      // 关掉智能音质降级链，否则默认 320K 空地址后会先降级 128K 再判无音源。
+      controller.smartQualityEnabled = false;
       controller.queue = songs;
 
       // 第一首正常起播（把 streak 归零，模拟「夹在正常歌之间」）

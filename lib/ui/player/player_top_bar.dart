@@ -247,7 +247,7 @@ void showPlayerMoreSheet({
       SongSheetAction(
         icon: Icons.high_quality_rounded,
         title: '音质',
-        subtitle: player.audioQuality.badge,
+        subtitle: audioQualityGridSubtitle(player),
         isGrid: true,
         onTap: () => showAudioQualityPicker(context, player),
       ),

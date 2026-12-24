@@ -4,6 +4,7 @@ import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../../models/music_models.dart';
+import '../../services/playback_quality_status.dart';
 import '../form_factor.dart';
 import '../widgets/audio_quality_sheet.dart';
 import '../widgets/climax_slider_track.dart';
@@ -11,16 +12,36 @@ import '../widgets/desktop_anchored_menu.dart';
 import '../widgets/song_action_sheets.dart' show toggleLikeWithFeedback;
 import '../widgets/toast.dart';
 
+/// 网格音质入口的一行副标题：服务端降级时显示 `FLAC → 320K`，
+/// 一致或接口未返回实际档位时只显示设置档位，避免无信息量的提示挤占空间。
+String audioQualityGridSubtitle(PlayerController player) {
+  final badge = player.audioQuality.badge;
+  final actual = PlaybackQualityStatus.instance.labelFor(player.audioQuality);
+  if (actual.isEmpty || actual == badge) return badge;
+  return '$badge → $actual';
+}
+
+/// 列表/弹层音质入口的副标题：服务端降级时显示「请求 X，实际 Y」。
+String audioQualityDetailSubtitle(PlayerController player) {
+  final actual = PlaybackQualityStatus.instance.labelFor(player.audioQuality);
+  if (actual.isEmpty) return '切换当前播放音质';
+  return '请求 ${player.audioQuality.badge}，实际 $actual';
+}
+
 Future<void> showAudioQualityPicker(
   BuildContext context,
   PlayerController player, {
   Offset? anchor,
 }) async {
+  final actual = PlaybackQualityStatus.instance.labelFor(player.audioQuality);
   final quality = await showAudioQualitySheet(
     context: context,
     selected: player.audioQuality,
     title: '切换音质',
-    subtitle: '会重新加载当前歌曲并尽量保持播放进度',
+    subtitle: actual.isEmpty
+        ? '会重新加载当前歌曲并尽量保持播放进度'
+        : '当前请求 ${player.audioQuality.badge}，服务端实际返回 $actual；'
+              '切换会重新加载当前歌曲并尽量保持播放进度',
     anchor: anchor,
   );
   if (quality == null) {

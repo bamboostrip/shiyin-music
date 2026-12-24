@@ -35,6 +35,17 @@ class _FakePlayerController extends Fake implements PlayerController {
   bool get smartQualityEnabled => false;
 
   @override
+  bool get adaptiveQualityEnabled => true;
+
+  @override
+  bool get allowLosslessOnBluetooth => false;
+
+  @override
+  Future<void> setAdaptiveQualityEnabled(bool enabled) async {}
+
+  @override
+  Future<void> setAllowLosslessOnBluetooth(bool enabled) async {}
+  @override
   bool get isAudioEffectsSupported => false;
 
   @override

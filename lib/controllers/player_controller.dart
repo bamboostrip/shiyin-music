@@ -42,6 +42,8 @@ import '../services/music_audio_handler.dart';
 import '../services/network_monitor.dart';
 import '../services/audio_route_monitor.dart';
 import '../services/playback_guard.dart';
+import '../services/playback_quality_status.dart';
+import '../services/quality_policy.dart';
 import '../services/playback_history_service.dart';
 import '../services/playback_stats_service.dart';
 import '../services/status_bar_lyrics_service.dart';
@@ -188,6 +190,9 @@ const _desktopLyricsSettingsVersion = 2;
 const _desktopLyricsAlignmentMigratedKey =
     'settings.desktop_lyrics_alignment_migrated';
 const _smartQualitySettingKey = 'settings.smart_quality_enabled';
+const _adaptiveQualitySettingKey = 'settings.adaptive_quality_enabled';
+const _allowLosslessOnBluetoothSettingKey =
+    'settings.allow_lossless_on_bluetooth';
 const _allowCellularPrecacheSettingKey = 'settings.allow_cellular_precache';
 const _autoPlayOnStartupSettingKey = 'settings.auto_play_on_startup';
 // 语音点歌的播放策略（系统助手/车机语音说「播放稻香」）：
@@ -1255,10 +1260,45 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   /// 默认 false = 隐藏（当前行为，仅在列表上方提示数量）；
   /// true = 按原始顺序置灰显示、不可播放，方便用户找其他版本。
   bool showUnavailableSongs = false;
-  AudioQuality audioQuality = AudioQuality.standard;
+
+  /// 默认 320K（高品音质）——上游音质策略 P0：
+  /// 128K 起播体验差，320K 在正常网络下起播速度差异可忽略。
+  /// 已设置过的用户从持久化读取，不受此默认值影响。
+  AudioQuality audioQuality = AudioQuality.high;
+
+  /// 按曲记忆本会话内「上次成功起播的档位」（音质策略 P0）。
+  /// key = song.hash（空则 id）。同曲重播直接用有效档，不再重复试探降级链。
+  /// 仅内存不落盘：跨会话网络/版权状况可能变化，旧记忆可能已失效。
+  final _effectiveQuality = <String, AudioQuality>{};
+
+  /// 当前歌曲服务端实际返回的码率（null = 接口未提供/本地音源）。
+  int? get currentActualBr => PlaybackQualityStatus.instance.actualBr;
+
+  /// 当前歌曲服务端实际返回的格式（"mp3"/"flac"，null = 未知）。
+  String? get currentActualFormat => PlaybackQualityStatus.instance.actualFormat;
+
+  /// 当前歌曲实际音质标签：仅在服务端实际档位低于设置档位时非空
+  /// （如请求 FLAC 实际 320K），用于音质菜单展示「假无损」。
+  String get currentActualQualityLabel =>
+      PlaybackQualityStatus.instance.labelFor(audioQuality);
+
+  /// 刷新当前歌曲的实际码率/格式（本地音源传 null 清空）。
+  void _setActualQuality({int? br, String? format}) {
+    PlaybackQualityStatus.instance.update(br: br, format: format);
+  }
 
   /// 是否开启音质智能切换（播放失败时自动降级重试）。
-  bool smartQualityEnabled = false;
+  /// 默认开启（上游音质策略 P0）：首次失败的降级自动生效。
+  /// 已设置过的用户从持久化读取，不受此默认值影响。
+  bool smartQualityEnabled = true;
+
+  /// 自适应降档（音质策略 P1）：移动网络或蓝牙输出时把无损自动降到 320K。
+  /// 只降不升，Wi-Fi + 有线/扬声器下始终按用户设置原样生效。
+  bool adaptiveQualityEnabled = true;
+
+  /// 蓝牙输出时仍然请求无损。默认关闭：A2DP 链路本身有损，
+  /// 无损经蓝牙传输没有实际收益，还会增加缓冲与弱网卡顿。
+  bool allowLosslessOnBluetooth = false;
 
   /// 移动数据下是否允许后台缓存（下一首预缓存 + 播后缓存）。
   ///

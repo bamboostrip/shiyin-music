@@ -129,6 +129,9 @@ mixin _PlayerSettings on _PlayerControllerBase {
     }
 
     audioQuality = quality;
+    // 用户明确切换档位：清掉会话内全部降级记忆，否则「本会话内曾降级」的
+    // 曲目会把记忆档位（index 更低）套在新设置上，手动切无损不生效。
+    _effectiveQuality.clear();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_audioQualitySettingKey, quality.apiValue);
     notifyListeners();
@@ -144,6 +147,24 @@ mixin _PlayerSettings on _PlayerControllerBase {
     smartQualityEnabled = enabled;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_smartQualitySettingKey, enabled);
+    notifyListeners();
+  }
+
+  /// 开关自适应降档（移动网络/蓝牙下把无损降到 320K，音质策略 P1）。
+  Future<void> setAdaptiveQualityEnabled(bool enabled) async {
+    if (adaptiveQualityEnabled == enabled) return;
+    adaptiveQualityEnabled = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_adaptiveQualitySettingKey, enabled);
+    notifyListeners();
+  }
+
+  /// 蓝牙输出时是否仍按用户设置请求无损。
+  Future<void> setAllowLosslessOnBluetooth(bool enabled) async {
+    if (allowLosslessOnBluetooth == enabled) return;
+    allowLosslessOnBluetooth = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_allowLosslessOnBluetoothSettingKey, enabled);
     notifyListeners();
   }
 
@@ -222,6 +243,8 @@ mixin _PlayerSettings on _PlayerControllerBase {
     try {
       String url;
       String? networkUrl;
+      // 切音质/本地文件路径同步刷新实际档位，避免副标题沿用切换前的旧值。
+      _setActualQuality();
       final local = downloadController?.localPathFor(song, audioQuality);
       if (local != null) {
         url = local;
@@ -241,6 +264,7 @@ mixin _PlayerSettings on _PlayerControllerBase {
         }
         url = playUrl.url;
         networkUrl = playUrl.url;
+        _setActualQuality(br: playUrl.actualBr, format: playUrl.actualFormat);
       }
       // 与 playSong 同一条确定性预检：本地音源缺文件/格式不支持时不交给
       // 引擎白等超时（Android 10 的 content:// 兜底同样适用）。
@@ -552,11 +576,19 @@ mixin _PlayerSettings on _PlayerControllerBase {
         prefs.getString(_voiceSearchModeSettingKey) == 'first' ? 'first' : 'all';
     showUnavailableSongs =
         prefs.getBool(_showUnavailableSongsSettingKey) ?? showUnavailableSongs;
-    audioQuality = AudioQuality.fromApiValue(
-      prefs.getString(_audioQualitySettingKey),
-    );
+    // 仅当用户明确保存过才覆盖默认值（未设置用户保留默认 320K；
+    // fromApiValue(null) 会回退 standard，不能无条件调用）。
+    final savedQuality = prefs.getString(_audioQualitySettingKey);
+    if (savedQuality != null) {
+      audioQuality = AudioQuality.fromApiValue(savedQuality);
+    }
     smartQualityEnabled =
         prefs.getBool(_smartQualitySettingKey) ?? smartQualityEnabled;
+    adaptiveQualityEnabled =
+        prefs.getBool(_adaptiveQualitySettingKey) ?? adaptiveQualityEnabled;
+    allowLosslessOnBluetooth =
+        prefs.getBool(_allowLosslessOnBluetoothSettingKey) ??
+        allowLosslessOnBluetooth;
     allowCellularPrecache =
         prefs.getBool(_allowCellularPrecacheSettingKey) ??
         allowCellularPrecache;

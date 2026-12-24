@@ -69,6 +69,17 @@ class _FakePlayerController extends ChangeNotifier
   bool get smartQualityEnabled => false;
 
   @override
+  bool get adaptiveQualityEnabled => true;
+
+  @override
+  bool get allowLosslessOnBluetooth => false;
+
+  @override
+  Future<void> setAdaptiveQualityEnabled(bool enabled) async {}
+
+  @override
+  Future<void> setAllowLosslessOnBluetooth(bool enabled) async {}
+  @override
   bool get searchPlayReplaceQueue => false;
 
   // 语音点歌策略：Android 手机形态下分节会读它渲染副标题。

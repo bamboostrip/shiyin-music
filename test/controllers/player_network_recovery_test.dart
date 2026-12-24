@@ -493,6 +493,9 @@ void main() {
     test('坏源：探测必然成功也不能无限重播，次数用尽即收手', () async {
       final song = _song(1);
       NetworkMonitor.instance.probeOverride = (_) async => true;
+      // 只校验 watchdog 重播次数上限：关掉智能音质降级链，避免每次解析
+      // 多打一档（默认 320K 失败→降级 128K）干扰 songUrlCalls 计数。
+      controller.smartQualityEnabled = false;
       api.alwaysFail = true;
       controller.queue = [song];
       controller.currentSong = song;

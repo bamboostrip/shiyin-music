@@ -458,6 +458,8 @@ void main() {
       final song = _song(1);
       final controller = buildController();
       await settle();
+      // 默认音质已是 high：先落到 standard，后续切到 high 才是一次真实重载。
+      await controller.setAudioQuality(AudioQuality.standard);
 
       controller.queue = [song];
       await controller.playSong(song);

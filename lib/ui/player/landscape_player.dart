@@ -348,7 +348,7 @@ class LandscapeHeader extends StatelessWidget {
         SongSheetAction(
           icon: Icons.high_quality_rounded,
           title: '音质：${player.audioQuality.label}',
-          subtitle: '切换当前播放音质',
+          subtitle: audioQualityDetailSubtitle(player),
           onTap: () => showAudioQualityPicker(context, player),
         ),
         SongSheetAction(
