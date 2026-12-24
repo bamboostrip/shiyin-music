@@ -1361,8 +1361,10 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   ///
   /// 仅在 [bluetoothLyricsEnabled] 为真时在设置页可见、也才真正生效：
   /// 下发 handler 的是两者的合成开关（关闭车载蓝牙歌词后 title 立即回落
-  /// 歌名，不会因为开关被隐藏而无法关闭），默认关闭。
-  bool bluetoothLyricsTitleSyncEnabled = false;
+  /// 歌名，不会因为开关被隐藏而无法关闭）。默认开启（上游 3.3.0 后续改
+  /// true：普通蓝牙车机/手环多只读 AVRCP 标题，不开主开关时合成开关为假、
+  /// 不会下发，只有打开车载蓝牙歌词后标题同步才自动生效）。
+  bool bluetoothLyricsTitleSyncEnabled = true;
   bool desktopLyricsEnabled = false;
 
   /// 状态栏悬浮歌词设置（issue #45，Android）：贴状态栏的独立悬浮层，

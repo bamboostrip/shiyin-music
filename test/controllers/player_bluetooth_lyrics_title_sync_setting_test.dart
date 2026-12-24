@@ -1,5 +1,6 @@
 // 手环/AVRCP 歌词标题同步设置（上游 3.3.0 #134）的持久化链路：
-//   1. 默认关闭：无持久化值时字段为 false，且不打扰 handler；
+//   1. 默认开启：无持久化值时字段为 true，但主开关（车载蓝牙歌词）默认关闭，
+//      合成开关为假，不打扰 handler；
 //   2. 启动恢复：两项都开启时把「车载蓝牙歌词 && 标题同步」合成开关下发；
 //      只开了标题同步（车载蓝牙歌词关着）时保留偏好但不生效；
 //   3. 落盘 + 通知 + 同值幂等；
@@ -189,12 +190,23 @@ void main() {
       debugDesktopFormFactorOverride = null;
     });
 
-    test('默认关闭：无持久化值时字段 false 且不向 handler 下发', () async {
+    test('默认开启：无持久化值时字段 true，但车载蓝牙歌词关闭故不下发', () async {
       final controller = buildController();
       await settle();
 
-      expect(controller.bluetoothLyricsTitleSyncEnabled, isFalse);
+      expect(controller.bluetoothLyricsTitleSyncEnabled, isTrue);
       expect(handler.titleSyncStates, isEmpty);
+    });
+
+    test('新默认生效：仅打开车载蓝牙歌词即下发合成开关 true（无需再拨二级开关）', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        _bluetoothLyricsPrefsKey: true,
+      });
+      final controller = buildController();
+      await settle();
+
+      expect(controller.bluetoothLyricsTitleSyncEnabled, isTrue);
+      expect(handler.titleSyncStates, [true]);
     });
 
     test('启动恢复：车载蓝牙歌词+标题同步都开启时下发合成开关 true', () async {
@@ -225,6 +237,8 @@ void main() {
     test('开关落盘并 notifyListeners，同值设置幂等', () async {
       SharedPreferences.setMockInitialValues(<String, Object>{
         _bluetoothLyricsPrefsKey: true,
+        // 固定初始为关闭，以覆盖「关→开」的落盘/下发/通知路径。
+        _titleSyncPrefsKey: false,
       });
       final controller = buildController();
       await settle();

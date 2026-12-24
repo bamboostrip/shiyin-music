@@ -17,7 +17,7 @@ class _FakePlayer extends Fake implements PlayerController {
   Duration globalLyricOffset = Duration.zero;
 
   bool bluetoothLyricsEnabledValue = false;
-  bool bluetoothLyricsTitleSyncEnabledValue = false;
+  bool bluetoothLyricsTitleSyncEnabledValue = true;
   bool desktopLyricsEnabledValue = false;
   bool lyricPageSkipButtonsEnabledValue = false;
   final List<bool> titleSyncToggles = <bool>[];
@@ -108,7 +108,7 @@ void main() {
     );
   });
 
-  testWidgets('车载蓝牙歌词开启时显示开关，默认关闭', (tester) async {
+  testWidgets('车载蓝牙歌词开启时显示开关，默认开启', (tester) async {
     final player = _FakePlayer()..bluetoothLyricsEnabledValue = true;
 
     await _pumpSection(tester, player);
@@ -124,11 +124,13 @@ void main() {
         matching: find.byType(Switch),
       ),
     );
-    expect(switchTile.value, isFalse, reason: '默认关闭：不覆盖锁屏/车机标题');
+    expect(switchTile.value, isTrue, reason: '默认开启：普通车机多只读 AVRCP 标题');
   });
 
   testWidgets('点击开关调用控制器 setter（落盘与下发由 controller 负责）', (tester) async {
-    final player = _FakePlayer()..bluetoothLyricsEnabledValue = true;
+    final player = _FakePlayer()
+      ..bluetoothLyricsEnabledValue = true
+      ..bluetoothLyricsTitleSyncEnabledValue = false;
 
     await _pumpSection(tester, player);
     // 分节内容超出一屏，先滚到开关再点。

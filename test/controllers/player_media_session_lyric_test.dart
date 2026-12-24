@@ -393,6 +393,8 @@ void main() {
       await emitPosition(Duration.zero);
       expect(handler.lyricCalls, hasLength(1));
 
+      // 固定二级开关初始为关闭，以覆盖「关→开」下发路径（默认已开启）。
+      await controller.setBluetoothLyricsTitleSyncEnabled(false);
       await controller.setBluetoothLyricsEnabled(true);
       expect(handler.titleSyncStates, isEmpty, reason: '标题同步未开，合成开关不应下发');
 

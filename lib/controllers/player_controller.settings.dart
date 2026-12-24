@@ -650,8 +650,9 @@ mixin _PlayerSettings on _PlayerControllerBase {
     }
 
     // 手环/AVRCP 歌词标题同步（上游 3.3.0 #134）：恢复用户偏好，并把
-    // 「车载蓝牙歌词 && 标题同步」的合成开关下发给 handler。默认关闭时
-    // 保持 handler 默认值、不跨对象调用（既有 fake handler 单测零改动）。
+    // 「车载蓝牙歌词 && 标题同步」的合成开关下发给 handler。标题同步默认开启，
+    // 但主开关 bluetoothLyricsEnabled 默认关闭 → 合成开关为假，不下发、
+    // 不跨对象调用（既有 fake handler 单测零改动）；只有两项都真时才下发。
     bluetoothLyricsTitleSyncEnabled =
         prefs.getBool(_bluetoothLyricsTitleSyncSettingKey) ??
         bluetoothLyricsTitleSyncEnabled;
