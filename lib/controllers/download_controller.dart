@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../config/app_config.dart';
 import '../models/music_models.dart';
 import '../services/audio_file_format.dart';
 import '../services/desktop_system_integration.dart';
@@ -150,6 +151,8 @@ class DownloadController extends ChangeNotifier {
   static const _downloadsIndexKey = 'shiyin_downloads_index';
   static const _playCacheIndexKey = 'shiyin_play_cache_index';
   static const _playCacheLimitKey = 'settings.play_cache_limit';
+  static const _playLosslessCacheLimitKey =
+      'settings.play_lossless_cache_limit';
 
   /// 下载时是否额外留一份同名 `.lrc`（默认关）。
   ///
@@ -212,8 +215,12 @@ class DownloadController extends ChangeNotifier {
   /// 清理/裁剪时保护该文件，避免播一半被删导致后续 Range 404。
   String? Function()? playingPathProvider;
 
-  int _playCacheLimit = 300 * 1024 * 1024; // 默认 300MB
+  int _playCacheLimit = 300 * 1024 * 1024; // 默认 300MB（有损缓存池）
   int get playCacheLimit => _playCacheLimit;
+
+  /// 无损播放缓存独立预算（上游音质策略 P2，默认 800MB）。
+  int _playLosslessCacheLimit = AppConfig.playLosslessCacheMaxBytes;
+  int get playLosslessCacheLimit => _playLosslessCacheLimit;
 
   bool _saveLyricsFile = false;
   bool get saveLyricsFile => _saveLyricsFile;
@@ -302,12 +309,24 @@ class DownloadController extends ChangeNotifier {
     await _prunePlayCache(excludePaths: const {});
   }
 
+  /// 设置无损缓存独立预算（上游音质策略 P2）。`-1` 表示无限制。
+  Future<void> setPlayLosslessCacheLimit(int limitInBytes) async {
+    _playLosslessCacheLimit = limitInBytes;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_playLosslessCacheLimitKey, limitInBytes);
+    notifyListeners();
+    await _prunePlayCache(excludePaths: const {});
+  }
+
   /// 启动时加载索引并校验文件存在性。
   Future<void> initialize() async {
     if (_initialized) return;
     _initialized = true;
     final prefs = await SharedPreferences.getInstance();
     _playCacheLimit = prefs.getInt(_playCacheLimitKey) ?? (300 * 1024 * 1024);
+    _playLosslessCacheLimit =
+        prefs.getInt(_playLosslessCacheLimitKey) ??
+        AppConfig.playLosslessCacheMaxBytes;
     _downloadQualityOverride = _parseDownloadQuality(
       prefs.getString(downloadQualityKey),
     );
@@ -1540,7 +1559,12 @@ class DownloadController extends ChangeNotifier {
     AudioQuality quality,
     String url,
   ) async {
-    if (_playCacheLimit <= 0) return;
+    // 按音质分池检查限额：有损走 _playCacheLimit，无损走 _playLosslessCacheLimit。
+    // -1 表示无限制，> 0 表示有上限，0 表示禁用。
+    final limit = quality == AudioQuality.lossless
+        ? _playLosslessCacheLimit
+        : _playCacheLimit;
+    if (limit != -1 && limit <= 0) return;
     final key = _service.cacheKeyFor(song, quality);
     // 已有缓存、已下载/正在下载或在途缓存任务则跳过
     if (_playCache[key] != null) return;
@@ -1636,20 +1660,28 @@ class DownloadController extends ChangeNotifier {
     final playing = playingPathProvider?.call();
     final effective =
         playing == null ? excludePaths : {...excludePaths, playing};
-    final entries =
-        _playCache.values
-            .map(
-              (e) => (
-                cacheKey: e.cacheKey,
-                filePath: e.filePath,
-                cachedAt: e.cachedAt,
-              ),
-            )
-            .toList()
-          ..sort((a, b) => a.cachedAt.compareTo(b.cachedAt));
+    // 无损与有损分池淘汰（上游音质策略 P2）：避免无损把有损缓存挤空，反之亦然。
+    List<({String cacheKey, String filePath, DateTime cachedAt})> entriesOf(
+      bool lossless,
+    ) => _playCache.values
+        .where((e) => (e.quality == AudioQuality.lossless) == lossless)
+        .map(
+          (e) => (
+            cacheKey: e.cacheKey,
+            filePath: e.filePath,
+            cachedAt: e.cachedAt,
+          ),
+        )
+        .toList()
+      ..sort((a, b) => a.cachedAt.compareTo(b.cachedAt));
 
     await _service.prunePlayCache(
-      entries,
+      entriesOf(true),
+      maxBytes: _playLosslessCacheLimit,
+      excludePaths: effective,
+    );
+    await _service.prunePlayCache(
+      entriesOf(false),
       maxBytes: _playCacheLimit,
       excludePaths: effective,
     );

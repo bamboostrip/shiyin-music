@@ -654,7 +654,8 @@ void main() {
         await pumpEventQueue();
 
         expect(spyDownloadController.cachedSongs.length, 1);
-        expect(testApi.songUrlCallCount, 1);
+        // 起播时已预取下一首地址，预缓存直接命中预热缓存，不再重复请求。
+        expect(testApi.songUrlCallCount, 0);
       });
 
       test('切歌后重置预缓存守卫，新歌播放达到阈值可再次触发预缓存', () async {
@@ -736,7 +737,23 @@ void main() {
         expect(spyDownloadController.cachedSongs, isEmpty);
       });
 
-      test('下一首为网络歌曲且无本地缓存时，拉取歌词并解析网络 URL 提交下载', () async {
+      test('下一首为网络歌曲且无本地缓存时，拉取歌词并复用预热地址提交下载', () async {
+        await startPlayback(song1, queue: [song1, song2]);
+
+        player.maybePrecacheNext(const Duration(seconds: 75));
+        await pumpEventQueue();
+
+        expect(testApi.lyricsCallCount, 1);
+        expect(testApi.lyricsRequestedSongs, contains(song2));
+        // 下一首地址在起播时已由预取预热，这里命中缓存不再重复解析。
+        expect(testApi.songUrlCallCount, 0);
+        expect(spyDownloadController.cachedSongs, [song2]);
+      });
+
+      test('未预热地址时（单曲循环）预缓存仍解析网络 URL 并提交下载', () async {
+        // 单曲循环下起播不预取下一首地址，验证预缓存兜底解析路径仍可用。
+        player.cyclePlaybackMode();
+        player.cyclePlaybackMode();
         await startPlayback(song1, queue: [song1, song2]);
 
         player.maybePrecacheNext(const Duration(seconds: 75));

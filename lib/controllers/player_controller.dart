@@ -44,6 +44,7 @@ import '../services/audio_route_monitor.dart';
 import '../services/playback_guard.dart';
 import '../services/playback_quality_status.dart';
 import '../services/quality_policy.dart';
+import '../services/url_warm_cache.dart';
 import '../services/playback_history_service.dart';
 import '../services/playback_stats_service.dart';
 import '../services/status_bar_lyrics_service.dart';
@@ -693,6 +694,9 @@ class PlayerController extends _PlayerControllerBase
   /// 只是把它降级成普通队列（与 `playSong` 换队列时退出会话的语义一致，
   /// 见 player_controller.playback.dart 的 preservePersonalFmSession 分支）。
   void resetPersonalFmForAccountSwitch() {
+    // 预热地址带账号签名，切号后旧账号的地址不能继续复用（90s TTL 内
+    // 命中会直接跳过解析，拿旧账号 URL 去请求新会话）。
+    _warmCache.clear();
     // 作废在途批次：响应回来时 serial 对不上，不会把新账号的推荐追加进旧队列。
     _personalFmRequestSerial++;
     final wasActive = _isPersonalFmActive;
@@ -865,6 +869,12 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   final DesktopLyricsService _desktopLyrics = DesktopLyricsService();
   final PlaybackHistoryService _historyService = PlaybackHistoryService();
   final PlaybackStatsService _statsService = PlaybackStatsService();
+
+  /// 下一首播放地址预热（音质策略 P2）：切歌时直接命中，省一次解析往返。
+  final UrlWarmCache _warmCache = UrlWarmCache();
+
+  /// 正在预取的歌曲 key，避免同一首重复发起。
+  final Set<String> _prefetching = <String>{};
   final LoudnessService _loudness = LoudnessService();
   final SuperLyricService _superLyric = SuperLyricService();
   final BluetoothLyricsService _bluetoothLyrics = BluetoothLyricsService();
@@ -2357,7 +2367,9 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
 
   void _scheduleSavePlaybackState();
 
-  Future<PlayUrl> _resolvePlayUrl(Song song);
+  /// 解析播放地址并返回实际取到的档位（音质策略 P2：预取/缓存按实际档位）。
+  Future<({PlayUrl playUrl, AudioQuality quality})>
+  _resolvePlayUrlWithQuality(Song song);
 
   /// 武装「出隧道自动续播」watchdog（network_recovery 分片实现）。
   ///

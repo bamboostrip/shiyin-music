@@ -325,7 +325,8 @@ void main() {
       final b = _song('B');
       await controller.playSong(b, queue: [a, b]);
       await settle();
-      expect(api.requested, [AudioQuality.lossless]);
+      // 当前曲先解析；随后下一首预取会再请求一次（同档位）。
+      expect(api.requested.first, AudioQuality.lossless);
       await disposeController(controller);
     });
 
@@ -352,7 +353,7 @@ void main() {
       final b = _song('B');
       await controller.playSong(b, queue: [a, b]);
       await settle();
-      expect(api.requested, [AudioQuality.lossless]);
+      expect(api.requested.first, AudioQuality.lossless);
       await disposeController(controller);
     });
 

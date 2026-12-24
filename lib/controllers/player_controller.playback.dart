@@ -370,6 +370,9 @@ mixin _PlayerPlayback on _PlayerControllerBase {
     try {
       String url;
       String? networkUrl;
+      // 音质策略 P2：实际取到的档位（自适应降档/智能降级后可能低于设置档位），
+      // 供预取下一首与写播放缓存复用，避免缓存键与实际音频档位错位。
+      var networkQuality = audioQuality;
       // 音质策略 P0：记录服务端实际返回的码率/格式供 UI 显示「假无损」；
       // 本地音源没有服务端码率，先清空避免沿用上一首的降级提示。
       _setActualQuality();
@@ -378,7 +381,9 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       } else if (song.source == SongSource.local) {
         url = song.id;
       } else {
-        final playUrl = await _resolvePlayUrl(song);
+        final resolved = await _resolvePlayUrlWithQuality(song);
+        final playUrl = resolved.playUrl;
+        networkQuality = resolved.quality;
         // URL 解析可挂起数秒（弱网/智能音质降级重试链），期间用户可能
         // 已切到另一首（currentSong 已被后者覆盖）：旧歌不得再把引擎与
         // mediaItem 抢回去，歌词/高潮等已有 hash 序号守卫，唯独主播放
@@ -533,11 +538,14 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       // 记录播放历史与本地播放统计（后台执行，不阻塞播放）
       unawaited(_historyService.record(song));
       unawaited(_statsService.recordPlay(song));
+      // 起播确认后再预取下一首：此刻队列与 currentIndex 才是最终状态，
+      // 在解析阶段预取会因队列尚未定稿而预热错曲目（音质策略 P2）。
+      _scheduleNextPrefetch(networkQuality);
       // 稳定播放 15s 后再后台缓存（仅当本次用的是网络 URL，且当前网络允许）。
       // 蜂窝网络默认跳过音频下载（只播不存），避免移动流量翻倍；
       // 用户在设置中放行后才缓存；快速切歌时旧调度会被下一次 playSong 取消。
       if (networkUrl != null && isAudioPrecacheAllowed) {
-        _schedulePlayCache(song, audioQuality, networkUrl);
+        _schedulePlayCache(song, networkQuality, networkUrl);
       } else if (networkUrl != null) {
         debugPrint('[时音][player] 蜂窝网络跳过播后缓存: ${song.title}');
       }
@@ -1053,43 +1061,79 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         : (monitor.isUnmetered
               ? QualityNetworkKind.wifi
               : QualityNetworkKind.unknown);
-    return decideQuality(
+    final decision = decideQuality(
       requested: requested,
       network: network,
       bluetoothOutput: _currentRouteSnapshot().hasBluetoothOutput,
       adaptiveEnabled: adaptiveQualityEnabled,
       allowLosslessOnBluetooth: allowLosslessOnBluetooth,
     );
+    if (decision.downgraded) {
+      // 本地埋点：只累加计数，不上传（音质策略 P2）。
+      unawaited(_statsService.recordQualityOutcome(adaptiveDowngrades: 1));
+    }
+    return decision;
   }
 
-  /// 解析播放地址。
+  /// 歌曲身份 key（hash 优先，空 hash 退回 id）：按曲记忆与预取共用。
+  String _songCacheKey(Song song) => song.hash.isNotEmpty ? song.hash : song.id;
+
+  /// 取用并移除一条预热地址；命中即记一次本地埋点。
+  PlayUrl? _takeWarmUrl(Song song, String songKey, AudioQuality quality) {
+    final warm = _warmCache.take(songKey, quality);
+    if (warm == null) return null;
+    debugPrint('[时音][prefetch] hit ${song.title} (${quality.badge})');
+    unawaited(_statsService.recordQualityOutcome(prefetchHits: 1));
+    return warm;
+  }
+
+  /// 解析播放地址并返回实际取到的档位（音质策略 P2）。
   ///
   /// - 云盘歌曲走 [MusicApi.cloudSongUrl]
   /// - 历史缓存里已下线的外部歌曲直接判无音源（一次即跳，不打无效 API）
+  /// - 下一首预取命中时直接复用预热地址（一次性，省一次解析往返）
   /// - 其它歌曲走 [MusicApi.songUrl]，开启智能音质时在网络请求失败
   ///   或返回空地址时自动降级重试（lossless -> high -> standard）；
   ///   并按曲记忆本会话内上次降级成功的档位，同曲重播不再重复试探降级链。
   @override
-  Future<PlayUrl> _resolvePlayUrl(Song song) async {
+  Future<({PlayUrl playUrl, AudioQuality quality})> _resolvePlayUrlWithQuality(
+    Song song,
+  ) async {
     if (song.source == SongSource.removed) {
       throw const NoPlayableSourceException('这首歌的来源已下线');
     }
     if (song.source == SongSource.local) {
-      return PlayUrl(url: song.id, hash: song.hash);
-    }
-    if (song.isCloudDrive) {
-      return _api.cloudSongUrl(song);
+      return (
+        playUrl: PlayUrl(url: song.id, hash: song.hash),
+        quality: audioQuality,
+      );
     }
 
     // 自适应降档（P1）：移动网络/蓝牙输出下把无损降到 320K，只降不升。
     final planned = _decideQuality(audioQuality).effective;
+    if (song.isCloudDrive) {
+      return (playUrl: await _api.cloudSongUrl(song), quality: planned);
+    }
+
     // 按曲记忆：上次试探降级成功的档位低于当前计划档位时直接使用。
-    final songKey = song.hash.isNotEmpty ? song.hash : song.id;
+    final songKey = _songCacheKey(song);
     final remembered = _effectiveQuality[songKey];
     final requestQuality =
         smartQualityEnabled && remembered != null && remembered.index < planned.index
         ? remembered
         : planned;
+
+    // 预取命中：直接复用预热地址，省掉一次解析往返。
+    final warmPlanned = _takeWarmUrl(song, songKey, planned);
+    if (warmPlanned != null) {
+      return (playUrl: warmPlanned, quality: planned);
+    }
+    if (requestQuality != planned) {
+      final warmRemembered = _takeWarmUrl(song, songKey, requestQuality);
+      if (warmRemembered != null) {
+        return (playUrl: warmRemembered, quality: requestQuality);
+      }
+    }
 
     try {
       final playUrl = await _api.songUrl(
@@ -1098,11 +1142,11 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         hashOnly: _isPersonalFmQueue,
       );
       if (playUrl.url.isNotEmpty || !smartQualityEnabled) {
-        return playUrl;
+        return (playUrl: playUrl, quality: requestQuality);
       }
       // 返回空地址：按智能音质策略降级重试
       final fallback = PlayerQualityLogic.nextLowerQuality(requestQuality);
-      if (fallback == null) return playUrl;
+      if (fallback == null) return (playUrl: playUrl, quality: requestQuality);
       final retryUrl = await _api.songUrl(
         song,
         quality: fallback,
@@ -1115,7 +1159,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
           '已降级为 ${fallback.badge}（记入本曲有效档位）',
         );
       }
-      return retryUrl;
+      return (playUrl: retryUrl, quality: fallback);
     } catch (error) {
       if (!smartQualityEnabled) rethrow;
       // 网络请求失败：尝试降级重试
@@ -1133,13 +1177,67 @@ mixin _PlayerPlayback on _PlayerControllerBase {
             '[时音][smart-quality] ${requestQuality.badge} 失败，'
             '已降级为 ${fallback.badge}（记入本曲有效档位）',
           );
-          return retryUrl;
+          return (playUrl: retryUrl, quality: fallback);
         }
       } catch (_) {
         // 降级也失败，抛出原始错误
       }
       rethrow;
     }
+  }
+
+  /// 预取下一首的播放地址（音质策略 P2）。
+  ///
+  /// 只做地址解析，不下载音频、不改任何播放状态：解析结果放进
+  /// [_warmCache]，下一次切到该曲时直接命中，省一次网络往返。
+  /// 失败静默忽略——预取永远不能影响主播放流程。
+  void _scheduleNextPrefetch(AudioQuality quality) {
+    final next = _nextSongForPrefetch();
+    if (next == null) return;
+    if (next.source == SongSource.removed ||
+        next.source == SongSource.local ||
+        next.isCloudDrive) {
+      return;
+    }
+    final key = _songCacheKey(next);
+    if (key.isEmpty || !_prefetching.add(key)) return;
+    unawaited(_statsService.recordQualityOutcome(prefetchAttempts: 1));
+    unawaited(() async {
+      try {
+        // 下一首本地已有下载/缓存时不需要预热地址。
+        final local = downloadController?.localPathFor(next, quality);
+        if (local != null) return;
+        final url = await _api.songUrl(
+          next,
+          quality: quality,
+          hashOnly: _isPersonalFmQueue,
+        );
+        if (url.url.isEmpty) return;
+        _warmCache.store(key, quality, url);
+        debugPrint('[时音][prefetch] warm ${next.title} (${quality.badge})');
+      } catch (error) {
+        debugPrint('[时音][prefetch] skip ${next.title}: $error');
+      } finally {
+        _prefetching.remove(key);
+      }
+    }());
+  }
+
+  /// 取队列里的下一首（仅用于预取）。
+  ///
+  /// 只有列表循环能确定「下一首就是队列里的下一项」：随机播放由
+  /// [ShuffleCycle] 抽取（抽取会推进状态，不能预取），单曲循环的下一首
+  /// 是原地重播、私人 FM 要等当前批次播完再拉，都不适合预取。
+  Song? _nextSongForPrefetch() {
+    if (playbackMode != PlaybackMode.playlistLoop) return null;
+    if (_isPersonalFmActive) return null;
+    final list = queue;
+    if (list.length < 2) return null;
+    final index = currentIndex;
+    if (index < 0) return null;
+    final next = index < list.length - 1 ? list[index + 1] : list.first;
+    if (_isSameSongIdentity(currentSong, next)) return null;
+    return next;
   }
 
   /// VIP 过期时自动领取并重试播放。
@@ -1165,7 +1263,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       try {
         // 与主播放路径共用解析：自适应降档、按曲记忆与智能音质降级都要
         // 生效，否则移动网络/蓝牙下选了无损时领取校验仍按无损请求。
-        playUrl = await _resolvePlayUrl(song);
+        playUrl = (await _resolvePlayUrlWithQuality(song)).playUrl;
       } on VipRequiredException {
         // 刚领到（今天第一次）可能还没生效：交给连续失败阈值与重试兜住；
         // 今天早已领过、接口仍说需要 VIP，说明这个账号今天就是播不了这首

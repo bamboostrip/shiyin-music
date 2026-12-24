@@ -327,7 +327,9 @@ void main() {
 
       final song1 = _song(1, duration: const Duration(seconds: 200));
       final song2 = _song(2, duration: const Duration(seconds: 240));
-      controller.queue = [song1, song2];
+      // 先只放当前曲，避免起播预取把 song2 的可用地址预热进缓存，
+      // 让后面的「解析失败」场景绕过 songUrl 直接命中预热地址。
+      controller.queue = [song1];
 
       // 模拟旧歌正在播放中，且进度非零
       await controller.playSong(song1);
@@ -339,6 +341,7 @@ void main() {
       handler.pauseCallCount = 0;
       // 设置解析失败
       api.songUrlError = Exception('网络异常无法获取音源');
+      controller.queue = [song1, song2];
 
       // 切换到不可播歌曲（isRetry: true 走最终失败路径）
       await controller.playSong(song2, isRetry: true);
@@ -513,12 +516,15 @@ void main() {
       // 本用例锁定 issue #25「确定性无音源一次即跳」的请求次数：
       // 关掉智能音质降级链，否则默认 320K 空地址后会先降级 128K 再判无音源。
       controller.smartQualityEnabled = false;
-      controller.queue = songs;
+      // 第一首先只放当前曲，避免起播预取把第二首地址预热进缓存，
+      // 让第二首的「服务端明确无地址」被预热命中绕过。
+      controller.queue = [songs[0]];
 
       // 第一首正常起播（把 streak 归零，模拟「夹在正常歌之间」）
       await controller.playSong(songs[0]);
       await tester.pump();
       expect(controller.isPlaying, isTrue);
+      controller.queue = songs;
 
       // 第二首解析成功但没有地址（版权下架/需购买专辑）
       api.emptyUrlHashes.add(songs[1].hash);

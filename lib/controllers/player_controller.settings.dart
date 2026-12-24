@@ -218,7 +218,7 @@ mixin _PlayerSettings on _PlayerControllerBase {
   ///
   /// 与 playSong 共用同一套守卫：换源深度计数（防 completed 插队）、
   /// 解析/加载期 hash 校验（旧音质不抢新歌引擎）、智能音质降级与
-  /// VIP 领取重试（经 [_resolvePlayUrl]），定位走公开 [seek]。
+  /// VIP 领取重试（经 [_resolvePlayUrlWithQuality]），定位走公开 [seek]。
   Future<void> _reloadCurrentSongForQuality() async {
     final song = currentSong;
     if (song == null) {
@@ -243,6 +243,9 @@ mixin _PlayerSettings on _PlayerControllerBase {
     try {
       String url;
       String? networkUrl;
+      // 实际取到的档位（自适应降档/智能降级后可能低于设置档位），
+      // 写播放缓存时按实际档位落键，避免缓存键与音频内容错位。
+      var cacheQuality = audioQuality;
       // 切音质/本地文件路径同步刷新实际档位，避免副标题沿用切换前的旧值。
       _setActualQuality();
       final local = downloadController?.localPathFor(song, audioQuality);
@@ -252,7 +255,9 @@ mixin _PlayerSettings on _PlayerControllerBase {
         url = song.id;
       } else {
         // 复用主路径解析：云盘/智能降级语义与 playSong 一致
-        final playUrl = await _resolvePlayUrl(song);
+        final resolved = await _resolvePlayUrlWithQuality(song);
+        final playUrl = resolved.playUrl;
+        cacheQuality = resolved.quality;
         // 解析耗时数秒，期间用户可能已切歌：旧音质不得抢引擎
       if (currentSong?.hash != song.hash ||
           (resumePlayback && intentSerial != _playbackIntentSerial)) {
@@ -327,7 +332,7 @@ mixin _PlayerSettings on _PlayerControllerBase {
       }
       // 切音质稳定播放后再后台缓存（同样受蜂窝门控约束；快速切歌会取消）
       if (networkUrl != null && isAudioPrecacheAllowed) {
-        _schedulePlayCache(song, audioQuality, networkUrl);
+        _schedulePlayCache(song, cacheQuality, networkUrl);
       }
     } catch (error) {
       if (_disposed) return;

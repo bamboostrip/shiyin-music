@@ -393,12 +393,12 @@ mixin _PlayerQueue on _PlayerControllerBase {
       }
 
       // 4. 异步解析音频 URL 并后台下载落盘到 PlayCache
-      final playUrl = await _resolvePlayUrl(song);
-      if (playUrl.url.isNotEmpty) {
+      final resolved = await _resolvePlayUrlWithQuality(song);
+      if (resolved.playUrl.url.isNotEmpty) {
         await downloadController?.cacheForPlayback(
           song,
-          audioQuality,
-          playUrl.url,
+          resolved.quality,
+          resolved.playUrl.url,
         );
       }
     } catch (e) {

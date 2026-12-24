@@ -15,6 +15,9 @@ class PlaybackStats {
     this.artistPlayCount = const {},
     this.songPlayCount = const {},
     this.firstPlayDate,
+    this.prefetchAttempts = 0,
+    this.prefetchHits = 0,
+    this.adaptiveDowngrades = 0,
   });
 
   /// 累计播放次数（每次调用 recordPlay +1）。
@@ -32,6 +35,41 @@ class PlaybackStats {
   /// 首次播放时间（本地统计）。
   final DateTime? firstPlayDate;
 
+  /// 下一首预取尝试次数（本地埋点，不外传，上游音质策略 P2）。
+  final int prefetchAttempts;
+
+  /// 预取命中次数（切歌时直接复用预热地址）。
+  final int prefetchHits;
+
+  /// 自适应降档次数（移动网络/蓝牙把无损降为 320K）。
+  final int adaptiveDowngrades;
+
+  /// 预取命中率（0~1）；未尝试过返回 null。
+  double? get prefetchHitRate =>
+      prefetchAttempts == 0 ? null : prefetchHits / prefetchAttempts;
+
+  PlaybackStats copyWith({
+    int? totalPlays,
+    Duration? totalListenTime,
+    Map<String, int>? artistPlayCount,
+    Map<String, int>? songPlayCount,
+    DateTime? firstPlayDate,
+    int? prefetchAttempts,
+    int? prefetchHits,
+    int? adaptiveDowngrades,
+  }) {
+    return PlaybackStats(
+      totalPlays: totalPlays ?? this.totalPlays,
+      totalListenTime: totalListenTime ?? this.totalListenTime,
+      artistPlayCount: artistPlayCount ?? this.artistPlayCount,
+      songPlayCount: songPlayCount ?? this.songPlayCount,
+      firstPlayDate: firstPlayDate ?? this.firstPlayDate,
+      prefetchAttempts: prefetchAttempts ?? this.prefetchAttempts,
+      prefetchHits: prefetchHits ?? this.prefetchHits,
+      adaptiveDowngrades: adaptiveDowngrades ?? this.adaptiveDowngrades,
+    );
+  }
+
   factory PlaybackStats.fromJson(Map<String, dynamic> json) {
     return PlaybackStats(
       totalPlays: json['totalPlays'] as int? ?? 0,
@@ -47,6 +85,9 @@ class PlaybackStats {
       firstPlayDate: json['firstPlayDate'] != null
           ? DateTime.fromMillisecondsSinceEpoch(json['firstPlayDate'] as int)
           : null,
+      prefetchAttempts: json['prefetchAttempts'] as int? ?? 0,
+      prefetchHits: json['prefetchHits'] as int? ?? 0,
+      adaptiveDowngrades: json['adaptiveDowngrades'] as int? ?? 0,
     );
   }
 
@@ -56,6 +97,9 @@ class PlaybackStats {
     'artistPlayCount': artistPlayCount,
     'songPlayCount': songPlayCount,
     'firstPlayDate': firstPlayDate?.millisecondsSinceEpoch,
+    'prefetchAttempts': prefetchAttempts,
+    'prefetchHits': prefetchHits,
+    'adaptiveDowngrades': adaptiveDowngrades,
   };
 
   /// 格式化听歌时长为 "x小时y分钟" / "y分钟" / "z秒"。
@@ -128,14 +172,14 @@ class PlaybackStatsService {
       artistCount[artistKey] = (artistCount[artistKey] ?? 0) + 1;
       songCount[songKey] = (songCount[songKey] ?? 0) + 1;
 
-      final updated = PlaybackStats(
-        totalPlays: stats.totalPlays + 1,
-        totalListenTime: stats.totalListenTime,
-        artistPlayCount: artistCount,
-        songPlayCount: songCount,
-        firstPlayDate: stats.firstPlayDate ?? DateTime.now(),
+      await _save(
+        stats.copyWith(
+          totalPlays: stats.totalPlays + 1,
+          artistPlayCount: artistCount,
+          songPlayCount: songCount,
+          firstPlayDate: stats.firstPlayDate ?? DateTime.now(),
+        ),
       );
-      await _save(updated);
     });
   }
 
@@ -144,14 +188,32 @@ class PlaybackStatsService {
     return _enqueueMutation(() async {
       if (duration <= Duration.zero) return;
       final stats = await getStats();
-      final updated = PlaybackStats(
-        totalPlays: stats.totalPlays,
-        totalListenTime: stats.totalListenTime + duration,
-        artistPlayCount: stats.artistPlayCount,
-        songPlayCount: stats.songPlayCount,
-        firstPlayDate: stats.firstPlayDate,
+      await _save(
+        stats.copyWith(totalListenTime: stats.totalListenTime + duration),
       );
-      await _save(updated);
+    });
+  }
+
+  /// 记录音质相关埋点（预取尝试/命中、自适应降档）。仅本地累加。
+  Future<void> recordQualityOutcome({
+    int prefetchAttempts = 0,
+    int prefetchHits = 0,
+    int adaptiveDowngrades = 0,
+  }) {
+    if (prefetchAttempts == 0 &&
+        prefetchHits == 0 &&
+        adaptiveDowngrades == 0) {
+      return Future<void>.value();
+    }
+    return _enqueueMutation(() async {
+      final stats = await getStats();
+      await _save(
+        stats.copyWith(
+          prefetchAttempts: stats.prefetchAttempts + prefetchAttempts,
+          prefetchHits: stats.prefetchHits + prefetchHits,
+          adaptiveDowngrades: stats.adaptiveDowngrades + adaptiveDowngrades,
+        ),
+      );
     });
   }
 

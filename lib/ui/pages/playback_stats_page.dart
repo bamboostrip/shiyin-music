@@ -69,7 +69,9 @@ class _PlaybackStatsPageState extends State<PlaybackStatsPage> {
               final stats = snapshot.data;
               final hasStats = hasData && stats != null &&
                   (stats.totalPlays > 0 ||
-                      stats.totalListenTime > Duration.zero);
+                      stats.totalListenTime > Duration.zero ||
+                      stats.prefetchAttempts > 0 ||
+                      stats.adaptiveDowngrades > 0);
               return IconButton(
                 tooltip: '清空统计',
                 onPressed: hasStats ? _confirmClear : null,
@@ -91,7 +93,9 @@ class _PlaybackStatsPageState extends State<PlaybackStatsPage> {
             }
             final stats = snapshot.data ?? const PlaybackStats();
             if (stats.totalPlays == 0 &&
-                stats.totalListenTime == Duration.zero) {
+                stats.totalListenTime == Duration.zero &&
+                stats.prefetchAttempts == 0 &&
+                stats.adaptiveDowngrades == 0) {
               return const _EmptyView();
             }
             return _StatsContent(stats: stats);
@@ -143,6 +147,29 @@ class _StatsContent extends StatelessWidget {
               value: stats.firstPlayDate == null
                   ? '—'
                   : _formatDate(stats.firstPlayDate!),
+            ),
+          ],
+        ),
+        const SizedBox(height: 24),
+        _SectionHeader(title: '音质与预取'),
+        const SizedBox(height: 8),
+        _StatsCard(
+          children: [
+            _StatRow(
+              icon: Icons.high_quality_outlined,
+              iconColor: Theme.of(context).colorScheme.primary,
+              title: '自动降档次数',
+              value: '${stats.adaptiveDowngrades} 次',
+            ),
+            const _StatsDivider(),
+            _StatRow(
+              icon: Icons.bolt_outlined,
+              iconColor: Theme.of(context).colorScheme.primary,
+              title: '下一首预取',
+              value: stats.prefetchAttempts == 0
+                  ? '尚未预取'
+                  : '命中 ${stats.prefetchHits} / ${stats.prefetchAttempts} 次'
+                        '（${((stats.prefetchHitRate ?? 0) * 100).round()}%）',
             ),
           ],
         ),
