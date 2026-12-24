@@ -5,6 +5,7 @@ import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/ui/player/karaoke_painter.dart';
 import 'package:shiyin_music/ui/player/lyric_line_motion.dart';
 import 'package:shiyin_music/ui/player/lyric_karaoke_text.dart';
+import 'package:shiyin_music/ui/player/lyric_seek_pointer_button.dart';
 import 'package:shiyin_music/ui/player/mobile_lyric_list.dart';
 
 class _FakePlayerController extends ChangeNotifier implements PlayerController {
@@ -269,6 +270,163 @@ void main() {
     await tester.pump();
 
     expect(player.seekCalls, 1);
+  });
+
+  testWidgets('选句跳转按歌词偏移补偿反推音频位置', (tester) async {
+    Future<void> pumpAndTap({
+      required Duration offset,
+      required String lineText,
+      required Duration expectedTarget,
+    }) async {
+      final player = _FakePlayerController();
+      player.lyrics = testLyrics;
+      player.lyricOffset = offset;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 360,
+              height: 640,
+              child: MobileLyricList(
+                key: UniqueKey(),
+                player: player,
+                songHash: 'hash1',
+                lyrics: testLyrics,
+                activeIndex: 0,
+                showTranslation: false,
+                showRomanization: false,
+                lyricScale: 1.0,
+                isPageVisible: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.text(lineText));
+      await tester.pump();
+      expect(player.seekCalls, 1);
+      expect(player.lastSeekPosition, expectedTarget);
+    }
+
+    // 正偏移 = 歌词提前：第 2 句(5s) 需在 4.5s 起播才刚好高亮
+    await pumpAndTap(
+      offset: const Duration(milliseconds: 500),
+      lineText: 'Second line of lyric',
+      expectedTarget: const Duration(seconds: 4, milliseconds: 500),
+    );
+
+    // 负偏移 = 歌词延后：第 2 句(5s) 需在 5.5s 起播
+    await pumpAndTap(
+      offset: const Duration(milliseconds: -500),
+      lineText: 'Second line of lyric',
+      expectedTarget: const Duration(seconds: 5, milliseconds: 500),
+    );
+
+    // 首句 0s 在正偏移下反推出负数 → 夹取到 0
+    await pumpAndTap(
+      offset: const Duration(seconds: 1),
+      lineText: 'First line of lyric',
+      expectedTarget: Duration.zero,
+    );
+  });
+
+  testWidgets('时间胶囊显示补偿后时间且点击按补偿后位置跳转', (tester) async {
+    final player = _FakePlayerController();
+    player.lyrics = testLyrics;
+    player.lyricOffset = const Duration(seconds: 1);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 360,
+            height: 640,
+            child: MobileLyricList(
+              player: player,
+              songHash: 'hash1',
+              lyrics: testLyrics,
+              activeIndex: 0,
+              showTranslation: false,
+              showRomanization: false,
+              lyricScale: 1.0,
+              isPageVisible: true,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.drag(find.text('First line of lyric'), const Offset(0, -60));
+    await tester.pump();
+
+    final pointer = tester.widget<LyricSeekPointerButton>(
+      find.byKey(const ValueKey('mobile_lyric_seek_pointer_button')),
+    );
+    // 焦点行可能是第 0 句(目标夹 0 → 00:00)或第 1 句(5s-1s → 00:04)，
+    // 但绝不能显示未补偿的原始行时间 00:05/00:10。
+    expect(pointer.timeText, isNot('00:05'));
+    expect(pointer.timeText, isNot('00:10'));
+
+    await tester.tap(
+      find.byKey(const ValueKey('mobile_lyric_seek_pointer_button')),
+    );
+    await tester.pump();
+
+    expect(player.seekCalls, 1);
+    expect(
+      pointer.timeText,
+      formatDuration(player.lastSeekPosition!),
+      reason: '胶囊显示的时间必须与实际跳转位置一致',
+    );
+  });
+
+  testWidgets('手动浏览时出现「回到当前」按钮，点击立即恢复跟随', (tester) async {
+    final lyrics = _generateLyrics(40);
+    final player = _FakePlayerController();
+    player.lyrics = lyrics;
+    player.activeLyricIndex = 0;
+
+    await tester.pumpWidget(
+      _wrap(
+        MobileLyricList(
+          key: _listKey,
+          player: player,
+          songHash: 'hash1',
+          lyrics: lyrics,
+          activeIndex: 0,
+          showTranslation: false,
+          showRomanization: false,
+          lyricScale: 1.0,
+          isPageVisible: true,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('回到当前'), findsNothing);
+
+    await tester.drag(find.text('Lyric line number 0'), const Offset(0, -200));
+    await tester.pumpAndSettle();
+
+    expect(find.text('回到当前'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('mobile_lyric_seek_pointer_button')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.text('回到当前'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('回到当前'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('mobile_lyric_seek_pointer_button')),
+      findsNothing,
+    );
+    expect(
+      _lineCenterDy(tester, _listKey, 'Lyric line number 0'),
+      closeTo(640 * 0.38, 30),
+    );
   });
 
   testWidgets(

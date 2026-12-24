@@ -428,6 +428,9 @@ class _FakeApplePlayer extends ChangeNotifier implements PlayerController {
   Duration get lyricPosition => Duration.zero;
 
   @override
+  Duration lyricOffset = Duration.zero;
+
+  @override
   bool get isPlaying => false;
 
   @override

@@ -212,5 +212,33 @@ void main() {
       // 点击后立即退出选区恢复跟随（与移动端胶囊一致）
       expect(controller.isSelectingNotifier.value, isFalse);
     });
+
+    testWidgets('车机时间胶囊与点击跳转同样应用歌词偏移补偿', (tester) async {
+      // 正偏移 = 歌词提前 0.5 秒
+      player.lyricOffset = const Duration(milliseconds: 500);
+      final controller = await pumpPanel(tester);
+
+      controller.selectedIndexNotifier.value = 2;
+      controller.isSelectingNotifier.value = true;
+      await tester.pump();
+
+      final capsule = find.byKey(
+        const ValueKey('landscape_lyric_seek_pointer_button'),
+      );
+      expect(
+        find.descendant(of: capsule, matching: find.text('00:09')),
+        findsOneWidget,
+        reason: '第 3 句 10s 在歌词提前 0.5s 后应显示补偿后的 9.5s（mm:ss → 00:09）',
+      );
+
+      await tester.tap(capsule);
+      await tester.pump();
+
+      expect(player.seekCalls, 1);
+      expect(
+        player.lastSeekPosition,
+        const Duration(seconds: 9, milliseconds: 500),
+      );
+    });
   });
 }

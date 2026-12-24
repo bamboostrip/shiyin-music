@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
 import '../../controllers/player_controller.dart';
+import '../../controllers/player_logic.dart';
 import '../../models/music_models.dart';
 import 'lyric_display_mode.dart';
 import 'lyric_karaoke_text.dart';
@@ -417,6 +418,12 @@ class _DesktopLyricListState extends State<DesktopLyricList>
     return false;
   }
 
+  /// 选句跳转目标：按歌词偏移补偿后的音频位置（与高亮定位同源）。
+  Duration _seekTargetFor(LyricLine line) => PlayerLyricOffsetLogic.seekTarget(
+    lineTime: line.time,
+    lyricOffset: widget.player.lyricOffset,
+  );
+
   void _resumeNow() {
     _resumeTimer?.cancel();
     if (!mounted) return;
@@ -504,7 +511,7 @@ class _DesktopLyricListState extends State<DesktopLyricList>
                       key: key,
                       behavior: HitTestBehavior.opaque,
                       onTap: () {
-                        widget.player.seekToAndPlay(line.time);
+                        widget.player.seekToAndPlay(_seekTargetFor(line));
                         _activeLyricIndex = index;
                         _resumeNow();
                       },
@@ -617,9 +624,11 @@ class _DesktopLyricListState extends State<DesktopLyricList>
                     ),
                     SeekPointerButton(
                       key: const ValueKey('lyric_seek_pointer_button'),
-                      timeText: formatDuration(focusedLine.time),
+                      timeText: formatDuration(_seekTargetFor(focusedLine)),
                       onTap: () {
-                        widget.player.seekToAndPlay(focusedLine.time);
+                        widget.player.seekToAndPlay(
+                          _seekTargetFor(focusedLine),
+                        );
                         _activeLyricIndex = currentFocusIdx;
                         _resumeNow();
                       },

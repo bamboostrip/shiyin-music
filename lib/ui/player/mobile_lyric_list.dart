@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
 import '../../controllers/player_controller.dart';
+import '../../controllers/player_logic.dart';
 import '../../models/music_models.dart';
 import 'lyric_line_motion.dart';
 import 'lyric_seek_pointer_button.dart';
@@ -426,6 +427,12 @@ class _MobileLyricListState extends State<MobileLyricList>
     });
   }
 
+  /// 选句跳转目标：按歌词偏移补偿后的音频位置（与高亮定位同源）。
+  Duration _seekTargetFor(LyricLine line) => PlayerLyricOffsetLogic.seekTarget(
+    lineTime: line.time,
+    lyricOffset: widget.player.lyricOffset,
+  );
+
   void _resumeNow() {
     _resumeTimer?.cancel();
     if (!mounted) return;
@@ -583,7 +590,7 @@ class _MobileLyricListState extends State<MobileLyricList>
                       key: key,
                       behavior: HitTestBehavior.opaque,
                       onTap: () {
-                        widget.player.seekToAndPlay(line.time);
+                        widget.player.seekToAndPlay(_seekTargetFor(line));
                         _activeLyricIndex = index;
                         _resumeNow();
                       },
@@ -671,14 +678,58 @@ class _MobileLyricListState extends State<MobileLyricList>
                     ),
                     LyricSeekPointerButton(
                       key: const ValueKey('mobile_lyric_seek_pointer_button'),
-                      timeText: formatDuration(focusedLine.time),
+                      timeText: formatDuration(_seekTargetFor(focusedLine)),
                       onTap: () {
-                        widget.player.seekToAndPlay(focusedLine.time);
+                        widget.player.seekToAndPlay(
+                          _seekTargetFor(focusedLine),
+                        );
                         _activeLyricIndex = currentFocusIdx;
                         _resumeNow();
                       },
                     ),
                   ],
+                ),
+              ),
+            // 手动浏览期间的「回到当前」快捷入口（与桌面端同款，自动恢复前
+            // 给用户立即回到播放行的出口）。
+            if (_userHolding)
+              Positioned(
+                right: 12,
+                bottom: 24,
+                child: Material(
+                  key: const ValueKey('mobile_lyric_back_to_current_button'),
+                  color: Colors.white.withValues(alpha: .14),
+                  borderRadius: BorderRadius.circular(20),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: _resumeNow,
+                    borderRadius: BorderRadius.circular(20),
+                    child: const Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.my_location_rounded,
+                            size: 16,
+                            color: Colors.white,
+                          ),
+                          SizedBox(width: 6),
+                          Text(
+                            '回到当前',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
               ),
           ],

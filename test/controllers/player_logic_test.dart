@@ -558,4 +558,46 @@ void main() {
       );
     });
   });
+
+  group('PlayerLyricOffsetLogic.seekTarget（选句偏移补偿反推音频位置）', () {
+    test('正偏移（歌词提前）→ 目标位置早于歌词行时间', () {
+      expect(
+        PlayerLyricOffsetLogic.seekTarget(
+          lineTime: const Duration(seconds: 10),
+          lyricOffset: const Duration(milliseconds: 500),
+        ),
+        const Duration(seconds: 9, milliseconds: 500),
+      );
+    });
+
+    test('负偏移（歌词延后）→ 目标位置晚于歌词行时间', () {
+      expect(
+        PlayerLyricOffsetLogic.seekTarget(
+          lineTime: const Duration(seconds: 10),
+          lyricOffset: const Duration(milliseconds: -500),
+        ),
+        const Duration(seconds: 10, milliseconds: 500),
+      );
+    });
+
+    test('零偏移 → 目标位置等于歌词行时间', () {
+      expect(
+        PlayerLyricOffsetLogic.seekTarget(
+          lineTime: const Duration(seconds: 10),
+          lyricOffset: Duration.zero,
+        ),
+        const Duration(seconds: 10),
+      );
+    });
+
+    test('开头几句正偏移反推出负数 → 夹取到 0', () {
+      expect(
+        PlayerLyricOffsetLogic.seekTarget(
+          lineTime: const Duration(milliseconds: 200),
+          lyricOffset: const Duration(milliseconds: 500),
+        ),
+        Duration.zero,
+      );
+    });
+  });
 }

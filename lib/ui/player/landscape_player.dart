@@ -939,9 +939,16 @@ class _LandscapeLyricPanelState extends State<LandscapeLyricPanel> {
         : LyricAppearance.defaults;
     _lyricController = LyricController();
     _lyricController.setOnTapLineCallback((position) {
+      // 进度显示停在所选歌词行（lyricPosition = 音频位置 + 偏移），
+      // 音频位置需按偏移补偿反推后再跳转。
       _lastSentProgress = position;
       _lyricController.setProgress(position);
-      widget.player.seekToAndPlay(position);
+      widget.player.seekToAndPlay(
+        PlayerLyricOffsetLogic.seekTarget(
+          lineTime: position,
+          lyricOffset: widget.player.lyricOffset,
+        ),
+      );
     });
     _lyricController.isSelectingNotifier.addListener(_onSelectingChanged);
     widget.player.addListener(_onPlayerChanged);
@@ -1186,6 +1193,10 @@ class _LandscapeLyricPanelState extends State<LandscapeLyricPanel> {
     return SelectListenableBuilder(
       controller: _lyricController,
       builder: (state, _) {
+        final seekTarget = PlayerLyricOffsetLogic.seekTarget(
+          lineTime: state.duration,
+          lyricOffset: widget.player.lyricOffset,
+        );
         return Positioned(
           left: 0,
           right: 12,
@@ -1215,14 +1226,14 @@ class _LandscapeLyricPanelState extends State<LandscapeLyricPanel> {
               ),
               LyricSeekPointerButton(
                 key: const ValueKey('landscape_lyric_seek_pointer_button'),
-                timeText: formatDuration(state.duration),
+                timeText: formatDuration(seekTarget),
                 onTap: () {
                   // 先校准进度（防跳转后回 0 闪动），再退出选区恢复跟随，
                   // 最后走与点击歌词行相同的跳播路径。
                   _lastSentProgress = state.duration;
                   _lyricController.setProgress(state.duration);
                   _lyricController.stopSelection();
-                  widget.player.seekToAndPlay(state.duration);
+                  widget.player.seekToAndPlay(seekTarget);
                 },
               ),
             ],

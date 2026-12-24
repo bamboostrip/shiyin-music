@@ -263,4 +263,27 @@ void main() {
       closeTo(640 * 0.38, 30),
     );
   });
+
+  testWidgets('选句跳转按歌词偏移补偿反推音频位置', (tester) async {
+    final lyrics = [_line(0), _line(1), _line(2)];
+    final player = _FakePlayerController();
+    player.lyrics = lyrics;
+    player.activeLyricIndex = 0;
+    // 正偏移 = 歌词提前 0.5 秒
+    player.lyricOffset = const Duration(milliseconds: 500);
+
+    await tester.pumpWidget(
+      _wrap(_buildList(player: player, lyrics: lyrics, activeIndex: 0)),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('Lyric line number 1'));
+    await tester.pump();
+
+    expect(
+      player.position,
+      const Duration(seconds: 4, milliseconds: 500),
+      reason: '第 2 句(5s) 在歌词提前 0.5s 时应跳到 4.5s',
+    );
+  });
 }

@@ -146,6 +146,20 @@ abstract final class PlayerLyricOffsetLogic {
     required Duration limit,
   }) => clamp(global + songDelta, limit);
 
+  /// 从歌词行时间反推应 seek 的音频位置（歌词选句/时间胶囊跳转共用）。
+  ///
+  /// 歌词定位用 `播放位置 + 偏移` 去比对歌词时间（正偏移 = 歌词提前），
+  /// 因此要让 [lineTime] 这一句刚好在高亮时开口，音频位置应停在
+  /// `lineTime - lyricOffset`；结果夹取下界 0（开头几句在正偏移下不能
+  /// 反推出负位置），上界交给 `seekToAndPlay` 按歌曲时长夹取。
+  static Duration seekTarget({
+    required Duration lineTime,
+    required Duration lyricOffset,
+  }) {
+    final target = lineTime - lyricOffset;
+    return target.isNegative ? Duration.zero : target;
+  }
+
   /// 秒数文案：整数不带小数（`1 秒`），非整数保留一位（`0.5 秒`）。
   static String formatSeconds(Duration value) {
     final milliseconds = value.inMilliseconds.abs();

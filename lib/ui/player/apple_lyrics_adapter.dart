@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../controllers/player_controller.dart';
+import '../../controllers/player_logic.dart';
 import '../../models/music_models.dart';
 import '../../widgets/apple_lyrics/apple_lyrics_view.dart';
 import '../../widgets/apple_lyrics/layout/lyric_preferences.dart';
@@ -257,6 +258,13 @@ class _ShiyinAppleLyricsState extends State<ShiyinAppleLyrics> {
     syncScope: this,
   );
 
+  /// 选句跳转目标：按歌词偏移补偿后的音频位置（与高亮定位同源）。
+  Duration _seekTargetFor(Duration lineTime) =>
+      PlayerLyricOffsetLogic.seekTarget(
+        lineTime: lineTime,
+        lyricOffset: widget.player.lyricOffset,
+      );
+
   /// 位置流（~200ms）与 player 通知（暂停时偏移调整等）都汇聚到这里。
   void _syncPosition() {
     if (!mounted) return;
@@ -311,7 +319,9 @@ class _ShiyinAppleLyricsState extends State<ShiyinAppleLyrics> {
                       forceDarkBackground: true,
                       enableInterludeDots: lines.any((l) => l.words.isNotEmpty),
                       onSeek: (ms) => unawaited(
-                        widget.player.seekToAndPlay(Duration(milliseconds: ms)),
+                        widget.player.seekToAndPlay(
+                          _seekTargetFor(Duration(milliseconds: ms)),
+                        ),
                       ),
                       onLongPress: widget.onLongPressLine,
                       onUserScrollingChanged: (holding) {
@@ -356,10 +366,14 @@ class _ShiyinAppleLyricsState extends State<ShiyinAppleLyrics> {
                               key: const ValueKey(
                                 'mobile_lyric_seek_pointer_button',
                               ),
-                              timeText: formatDuration(focusedLine.time),
+                              timeText: formatDuration(
+                                _seekTargetFor(focusedLine.time),
+                              ),
                               onTap: () {
                                 unawaited(
-                                  widget.player.seekToAndPlay(focusedLine.time),
+                                  widget.player.seekToAndPlay(
+                                    _seekTargetFor(focusedLine.time),
+                                  ),
                                 );
                                 setState(() {
                                   _holding = false;
@@ -368,6 +382,55 @@ class _ShiyinAppleLyricsState extends State<ShiyinAppleLyrics> {
                               },
                             ),
                           ],
+                        ),
+                      ),
+                    // 手动浏览期间的「回到当前」快捷入口（与标准歌词列表/
+                    // 桌面端同款）。
+                    if (_holding)
+                      Positioned(
+                        right: 12,
+                        bottom: 24,
+                        child: Material(
+                          key: const ValueKey(
+                            'mobile_lyric_back_to_current_button',
+                          ),
+                          color: Colors.white.withValues(alpha: .14),
+                          borderRadius: BorderRadius.circular(20),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            onTap: () {
+                              setState(() {
+                                _holding = false;
+                                _focusIndex = -1;
+                              });
+                            },
+                            borderRadius: BorderRadius.circular(20),
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 8,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.my_location_rounded,
+                                    size: 16,
+                                    color: Colors.white,
+                                  ),
+                                  SizedBox(width: 6),
+                                  Text(
+                                    '回到当前',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                   ],
