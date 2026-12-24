@@ -258,6 +258,10 @@ class MainActivity : AudioServiceActivity() {
         }
 
         // 桌面小部件状态同步：Flutter 推送当前歌曲/播放态/封面/收藏。
+        // handler 只用 applicationContext（save/updateAll 都只需应用级 Context），
+        // 不捕获 Activity 实例：因此既无 Activity 泄漏，也不必在 onDestroy 摘除
+        // handler——后台播放期间 Activity 被回收但引擎仍存活时，小部件仍能照常同步。
+        // 新 Activity 附着时 configureFlutterEngine 会用新 handler 覆盖旧的。
         widgetChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "shiyin_music/widget"
@@ -267,8 +271,9 @@ class MainActivity : AudioServiceActivity() {
                     "update" -> {
                         val args = call.arguments as? Map<*, *>
                         if (args != null) {
-                            WidgetStateStore.save(this@MainActivity, args)
-                            BaseMusicWidgetProvider.updateAll(this@MainActivity)
+                            val appContext = applicationContext
+                            WidgetStateStore.save(appContext, args)
+                            BaseMusicWidgetProvider.updateAll(appContext)
                         }
                         result.success(null)
                     }
@@ -1944,9 +1949,9 @@ class MainActivity : AudioServiceActivity() {
         // 且新 Activity 重建前到达的 takePending 会打到旧实例上。
         voiceSearchChannel?.setMethodCallHandler(null)
         voiceSearchChannel = null
-        // 小部件状态通道同理：handler 闭包持有 Activity，销毁后摘除。
-        widgetChannel?.setMethodCallHandler(null)
-        widgetChannel = null
+        // widgetChannel 的 handler 只捕获 applicationContext，不持有 Activity，
+        // 故不在 onDestroy 摘除：后台播放期间 Activity 被回收而引擎存活时，
+        // 小部件状态同步不能中断（新 Activity 附着时会以新 handler 覆盖）。
         super.onDestroy()
     }
 }

@@ -697,6 +697,10 @@ class PlayerController extends _PlayerControllerBase
     // 预热地址带账号签名，切号后旧账号的地址不能继续复用（90s TTL 内
     // 命中会直接跳过解析，拿旧账号 URL 去请求新会话）。
     _warmCache.clear();
+    // 作废在途预取：切号瞬间可能已有 _api.songUrl 请求在飞，其响应带着旧
+    // 账号签名；仅 clear 缓存挡不住它返回后再 store 写进新会话。递增代次，
+    // 让 _scheduleNextPrefetch 在 store 前比对并丢弃过期结果。
+    _prefetchSerial++;
     // 作废在途批次：响应回来时 serial 对不上，不会把新账号的推荐追加进旧队列。
     _personalFmRequestSerial++;
     final wasActive = _isPersonalFmActive;
@@ -875,6 +879,10 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
 
   /// 正在预取的歌曲 key，避免同一首重复发起。
   final Set<String> _prefetching = <String>{};
+
+  /// 预取代次：切号时递增，作废切号前发起、切号后才返回的在途预热地址
+  /// （带旧账号签名，不得写进新会话的 [_warmCache]）。
+  int _prefetchSerial = 0;
   final LoudnessService _loudness = LoudnessService();
   final SuperLyricService _superLyric = SuperLyricService();
   final BluetoothLyricsService _bluetoothLyrics = BluetoothLyricsService();

@@ -1201,6 +1201,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
     }
     final key = _songCacheKey(next);
     if (key.isEmpty || !_prefetching.add(key)) return;
+    final serial = _prefetchSerial;
     unawaited(_statsService.recordQualityOutcome(prefetchAttempts: 1));
     unawaited(() async {
       try {
@@ -1212,6 +1213,8 @@ mixin _PlayerPlayback on _PlayerControllerBase {
           quality: quality,
           hashOnly: _isPersonalFmQueue,
         );
+        // 切号后旧账号在途预取的响应带旧签名，不得写进新会话缓存。
+        if (serial != _prefetchSerial) return;
         if (url.url.isEmpty) return;
         _warmCache.store(key, quality, url);
         debugPrint('[时音][prefetch] warm ${next.title} (${quality.badge})');

@@ -140,6 +140,7 @@ class _RecordingAudioHandler extends Fake implements MusicAudioHandler {
 class _PrefetchMusicApi extends Fake implements MusicApi {
   final List<({Song song, AudioQuality quality})> requests = [];
   final Set<String> throwFor = {};
+  final Map<String, Completer<void>> gateFor = {};
 
   @override
   Future<PlayUrl> songUrl(
@@ -148,6 +149,8 @@ class _PrefetchMusicApi extends Fake implements MusicApi {
     bool hashOnly = false,
   }) async {
     requests.add((song: song, quality: quality));
+    final gate = gateFor.remove(song.hash);
+    if (gate != null) await gate.future;
     if (throwFor.contains(song.hash)) {
       throw Exception('network down');
     }
@@ -310,6 +313,41 @@ void main() {
       final stats = await PlaybackStatsService().getStats();
       expect(stats.prefetchAttempts, 1);
       expect(stats.prefetchHits, 0);
+      await disposeController(controller);
+    });
+
+    test('切号时在途预取的旧账号地址不会写回新会话预热缓存', () async {
+      final controller = PlayerController(api, handler);
+      await controller.startupRestored;
+
+      final a = _song('A');
+      final b = _song('B');
+      // 让 B 的预取请求挂起，模拟切号瞬间请求仍在途。
+      final gate = Completer<void>();
+      api.gateFor[b.hash] = gate;
+
+      await controller.playSong(a, queue: [a, b]);
+      // 起播 A 解析完成 + B 预取已发起但被 gate 挂起。
+      await settle();
+      expect(api.requests.map((r) => r.song.hash), ['hash_A', 'hash_B']);
+
+      // 切号：清空预热缓存并递增代次，随后旧账号在途预取才返回。
+      controller.resetPersonalFmForAccountSwitch();
+      gate.complete();
+      await settle();
+
+      api.requests.clear();
+      // 切到 B：若旧地址被写回缓存会直接命中（不解析 B、prefetchHits+1）。
+      await controller.next();
+      await settle();
+
+      expect(
+        api.requests.where((r) => r.song.hash == b.hash),
+        hasLength(1),
+        reason: '旧账号在途预取不得写进新会话缓存，切到 B 必须重新解析',
+      );
+      final stats = await PlaybackStatsService().getStats();
+      expect(stats.prefetchHits, 0, reason: '不得命中旧账号的预热地址');
       await disposeController(controller);
     });
 

@@ -103,5 +103,18 @@ void main() {
       );
       expect(negative['positionMs'], 0);
     });
+
+    test('负进度且时长未知（<=0）时不抛 ArgumentError 且夹到 0', () {
+      final payload = WidgetSyncService.buildPayload(
+        song: song,
+        isPlaying: true,
+        position: const Duration(seconds: -5),
+        duration: Duration.zero,
+        coverPath: null,
+        liked: false,
+        loggedIn: false,
+      );
+      expect(payload['positionMs'], 0);
+    });
   });
 }

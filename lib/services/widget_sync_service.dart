@@ -85,14 +85,18 @@ class WidgetSyncService {
     required bool loggedIn,
   }) {
     final durationMs = duration.inMilliseconds;
-    final positionMs = position.inMilliseconds;
+    // 先夹下界 0 再夹上界：直接 clamp(0, upper) 在 positionMs<0 且
+    // duration<=0（此时 upper=positionMs<0）会因下界>上界抛 ArgumentError。
+    var positionMs = position.inMilliseconds;
+    if (positionMs < 0) positionMs = 0;
+    if (durationMs > 0 && positionMs > durationMs) positionMs = durationMs;
     return {
       'hasSong': song != null,
       'title': song?.title ?? '',
       'artist': song?.artist ?? '',
       'album': song?.albumName ?? '',
       'playing': isPlaying,
-      'positionMs': positionMs.clamp(0, durationMs > 0 ? durationMs : positionMs),
+      'positionMs': positionMs,
       'durationMs': durationMs,
       'coverPath': coverPath ?? '',
       'liked': liked,
