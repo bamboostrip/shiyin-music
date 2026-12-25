@@ -233,8 +233,8 @@ void main() {
     // 必须原样返回，否则错误码/候选账号会被吞掉（issue #18 的根因）。
     expect(unwrapData(envelope), same(envelope));
 
-    // 反向确认根因：酷狗原始响应若带 data.info_list，unwrapData 会展开 data
-    // 并丢掉根节点的 error_code——所以引擎侧必须归一且不能保留 data。
+    // 失败信封即使带 data 也不能被展平：一旦 unwrap 会同时丢掉 error_code，
+    // 上层就无法识别失败（旧行为已由 unwrapData 的失败信封保护修正）。
     final raw = <String, dynamic>{
       'status': 0,
       'error_code': 34175,
@@ -245,7 +245,7 @@ void main() {
       },
     };
     final unwrapped = unwrapData(raw) as Map<String, dynamic>;
-    expect(unwrapped.containsKey('error_code'), isFalse);
-    expect(unwrapped.containsKey('info_list'), isTrue);
+    expect(unwrapped['error_code'], 34175);
+    expect(unwrapped.containsKey('data'), isTrue);
   });
 }
