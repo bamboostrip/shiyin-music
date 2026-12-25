@@ -1,10 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../core/api_client.dart';
+import '../../models/artist_extras.dart';
 import '../../models/music_models.dart';
+import '../../models/song_extras.dart';
 import '../../services/music_api.dart';
+import '../widgets/app_feedback.dart';
+import '../widgets/artist_extras_widgets.dart';
 import '../widgets/artwork.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/song_action_sheets.dart';
@@ -16,6 +22,8 @@ import '../adaptive_layout.dart';
 import '../form_factor.dart';
 import '../player/song_tap_handler.dart';
 import 'artist_albums_page.dart';
+import 'login_page.dart';
+import 'mv_preview_page.dart';
 import 'playlist_detail_page.dart';
 
 class ArtistDetailPage extends StatefulWidget {
@@ -25,6 +33,7 @@ class ArtistDetailPage extends StatefulWidget {
     required this.auth,
     required this.artist,
     required this.player,
+    this.loginPageBuilder,
   });
 
   final MusicApi api;
@@ -32,11 +41,14 @@ class ArtistDetailPage extends StatefulWidget {
   final ArtistRef artist;
   final PlayerController player;
 
+  /// 自定义登录页构建（默认打开 [LoginPage]；测试可注入替身）。
+  final WidgetBuilder? loginPageBuilder;
+
   @override
   State<ArtistDetailPage> createState() => _ArtistDetailPageState();
 }
 
-enum _ArtistTab { songs, albums }
+enum _ArtistTab { songs, albums, followNew, videos, honours }
 
 class _ArtistDetailPageState extends State<ArtistDetailPage> {
   static const _pageSize = 30;
@@ -92,6 +104,62 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
   /// 专辑卡片路由防重入时间戳（桌面双击会连触两次 onTap）。
   DateTime? _lastAlbumNavAt;
 
+  /// 关注新歌 / 视频 / 荣誉分页大小。
+  static const _extrasPageSize = 30;
+
+  static const _followSortOptions = <ArtistChipOption>[
+    ArtistChipOption(value: '1', label: '时间'),
+    ArtistChipOption(value: '2', label: '亲密度'),
+  ];
+
+  static const _videoTagOptions = <ArtistChipOption>[
+    ArtistChipOption(value: 'all', label: '全部'),
+    ArtistChipOption(value: 'official', label: '官方'),
+    ArtistChipOption(value: 'live', label: '现场'),
+    ArtistChipOption(value: 'fan', label: '饭制'),
+    ArtistChipOption(value: 'artist', label: '歌手发布'),
+  ];
+
+  // ----- 写真图集（GET /artist/extend） -----
+  List<ArtistExtendImage> _photos = const [];
+  int _photosEpoch = 0;
+
+  // ----- 关注新歌（POST /artist/follow/newsongs） -----
+  int _followSort = 1;
+  List<ArtistFollowNewSongGroup> _followGroups = const [];
+  int _followCursor = 0;
+  bool _followHasMore = false;
+  bool _followInitialLoading = false;
+  bool _followLoadingMore = false;
+  bool _followLoaded = false;
+  String? _followError;
+  String? _followLoadMoreError;
+  int _newsongsEpoch = 0;
+
+  // ----- 视频（GET /artist/videos） -----
+  String _videoTag = 'all';
+  List<ArtistVideo> _videos = const [];
+  int _videoPage = 1;
+  bool _videosHasMore = false;
+  bool _videosInitialLoading = false;
+  bool _videosLoadingMore = false;
+  bool _videosLoaded = false;
+  String? _videosError;
+  String? _videosLoadMoreError;
+  int _videosEpoch = 0;
+  Timer? _videoTagDebounce;
+
+  // ----- 荣誉（POST /artist/honour） -----
+  List<ArtistHonourItem> _honours = const [];
+  int _honourPage = 1;
+  bool _honoursHasMore = false;
+  bool _honoursInitialLoading = false;
+  bool _honoursLoadingMore = false;
+  bool _honoursLoaded = false;
+  String? _honoursError;
+  String? _honoursLoadMoreError;
+  int _honoursEpoch = 0;
+
   @override
   void initState() {
     super.initState();
@@ -107,6 +175,11 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
   @override
   void dispose() {
     _followEpoch++;
+    _photosEpoch++;
+    _videosEpoch++;
+    _videoTagDebounce?.cancel();
+    _videoTagDebounce = null;
+    _honoursEpoch++;
     widget.auth.removeListener(_onAuthChanged);
     _progressiveEpoch++;
     _scrollController
@@ -119,6 +192,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
 
   Future<void> _loadInitial() async {
     _progressiveEpoch++;
+    _clearExtras();
     setState(() {
       _detail = null;
       _songs.clear();
@@ -167,6 +241,8 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
       }
 
       _resolvedArtistId = artistId;
+      // 写真在解析出歌手 id 后异步加载，失败/为空时静默隐藏，不阻塞首屏。
+      _loadPhotos(artistId);
       // 从搜索进入时构造参数可能没有 id，解析出真实歌手 id 后再补查关注状态
       // （initState 已用构造参数 id 查过时，同键会被去重，不会重复请求）。
       _refreshFollowState();
@@ -198,6 +274,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
       if (_hasMore) {
         _startProgressiveLoading();
       }
+      _ensureSelectedExtrasLoaded();
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -263,6 +340,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
       setState(() => _isFollowing = false);
     }
     _refreshFollowState();
+    _onAuthIdentityChanged(loggedIn);
   }
 
   /// 查询关注状态：仅登录后请求；同一「登录态 + 用户 + 歌手 id」只查一次
@@ -407,6 +485,493 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
     );
   }
 
+  // ==========================================================================
+  // 歌手页增强：写真 / 关注新歌 / 视频 / 荣誉
+  // ==========================================================================
+
+  String get _envelopeFailureMessage =>
+      friendlyServiceErrorMessage(ApiException('请求失败'));
+
+  void _clearFollowState() {
+    _newsongsEpoch++;
+    _followGroups = const [];
+    _followCursor = 0;
+    _followHasMore = false;
+    _followInitialLoading = false;
+    _followLoadingMore = false;
+    _followLoaded = false;
+    _followError = null;
+    _followLoadMoreError = null;
+  }
+
+  void _clearExtras() {
+    _photosEpoch++;
+    _photos = const [];
+    _clearFollowState();
+    _videosEpoch++;
+    _videoTagDebounce?.cancel();
+    _videoTagDebounce = null;
+    _videoTag = 'all';
+    _videos = const [];
+    _videoPage = 1;
+    _videosHasMore = false;
+    _videosInitialLoading = false;
+    _videosLoadingMore = false;
+    _videosLoaded = false;
+    _videosError = null;
+    _videosLoadMoreError = null;
+    _honoursEpoch++;
+    _honours = const [];
+    _honourPage = 1;
+    _honoursHasMore = false;
+    _honoursInitialLoading = false;
+    _honoursLoadingMore = false;
+    _honoursLoaded = false;
+    _honoursError = null;
+    _honoursLoadMoreError = null;
+  }
+
+  /// 登录/切号/退出时：清空关注新歌（依赖账号），若当前正停留在该 tab 则按新
+  /// 身份重新加载或展示登录引导；旧请求的代次已递增，迟到响应会被丢弃。
+  void _onAuthIdentityChanged(bool loggedIn) {
+    final hadState = _followGroups.isNotEmpty ||
+        _followLoaded ||
+        _followInitialLoading ||
+        _followLoadingMore ||
+        _followHasMore ||
+        _followError != null ||
+        _followLoadMoreError != null;
+    _clearFollowState();
+    if (!mounted) return;
+    if (hadState && _selectedTab == _ArtistTab.followNew) {
+      setState(() {});
+    }
+    if (loggedIn && _selectedTab == _ArtistTab.followNew) {
+      _loadFollowNewsongs(reset: true);
+    }
+  }
+
+  Future<void> _goLogin() async {
+    final wasLoggedIn = _authIsLoggedIn();
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (context) =>
+            widget.loginPageBuilder?.call(context) ??
+            LoginPage(auth: widget.auth, api: widget.api),
+      ),
+    );
+    if (!mounted) return;
+    // 登录成功时登录页会自动 pop：正常路径由 auth 监听（_onAuthChanged →
+    // _onAuthIdentityChanged）触发关注新歌加载并同步身份基线；测试替身只改
+    // 状态不 notify 时，这里补一次加载，避免重复请求。
+    if (_authIsLoggedIn() && !wasLoggedIn && !_lastAuthLoggedIn) {
+      _lastAuthLoggedIn = true;
+      _lastAuthUserId = _authUserId();
+      _lastAuthIdentityRevision = _authIdentityRevision();
+      if (_selectedTab == _ArtistTab.followNew) {
+        _loadFollowNewsongs(reset: true);
+      }
+    }
+  }
+
+  void _ensureSelectedExtrasLoaded() {
+    switch (_selectedTab) {
+      case _ArtistTab.followNew:
+        _ensureFollowNewsongs();
+      case _ArtistTab.videos:
+        _ensureVideosLoaded();
+      case _ArtistTab.honours:
+        _ensureHonoursLoaded();
+      case _ArtistTab.songs:
+      case _ArtistTab.albums:
+        break;
+    }
+  }
+
+  void _onTabSelected(_ArtistTab tab) {
+    if (_selectedTab == tab) return;
+    setState(() => _selectedTab = tab);
+    _ensureSelectedExtrasLoaded();
+  }
+
+  // ----- 写真 -----
+
+  Future<void> _loadPhotos(String artistId) async {
+    if (artistId.trim().isEmpty) return;
+    final epoch = ++_photosEpoch;
+    try {
+      final raw = await widget.api.artistExtendImages(artistId);
+      if (!mounted || epoch != _photosEpoch) return;
+      final photos = parseArtistExtendImages(raw);
+      if (photos.isEmpty) return;
+      setState(() => _photos = photos);
+    } catch (_) {
+      // 写真加载失败或无数据：静默隐藏整块，不影响其他内容。
+    }
+  }
+
+  // ----- 关注新歌 -----
+
+  void _ensureFollowNewsongs() {
+    if (!_authIsLoggedIn()) return;
+    if (_followLoaded || _followInitialLoading || _followLoadingMore) return;
+    if (_followError != null || _followLoadMoreError != null) return;
+    _loadFollowNewsongs(reset: true);
+  }
+
+  void _onFollowSortSelected(String value) {
+    final parsed = int.tryParse(value);
+    final sort = parsed == 2 ? 2 : 1;
+    if (sort == _followSort) return;
+    setState(() => _followSort = sort);
+    _loadFollowNewsongs(reset: true);
+  }
+
+  void _playFollowSong(Song song) {
+    final queue = <Song>[];
+    for (final group in _followGroups) {
+      queue.addAll(group.songs);
+    }
+    widget.player.playSong(song, queue: queue.isEmpty ? [song] : queue);
+  }
+
+  Future<void> _loadFollowNewsongs({required bool reset}) async {
+    if (!_authIsLoggedIn()) return;
+    if (!reset &&
+        (_followLoadingMore || _followInitialLoading || !_followHasMore)) {
+      return;
+    }
+    final previousCursor = reset ? 0 : _followCursor;
+    final sort = _followSort;
+    final epoch = reset ? ++_newsongsEpoch : _newsongsEpoch;
+    if (!mounted) return;
+    if (reset) {
+      setState(() {
+        _followInitialLoading = true;
+        _followLoadingMore = false;
+        _followError = null;
+        _followLoadMoreError = null;
+        _followGroups = const [];
+        _followCursor = 0;
+        _followHasMore = false;
+        _followLoaded = false;
+      });
+    } else {
+      setState(() {
+        _followLoadingMore = true;
+        _followLoadMoreError = null;
+      });
+    }
+    try {
+      final raw = await widget.api.artistFollowNewsongs(
+        lastAlbumId: previousCursor,
+        pageSize: _extrasPageSize,
+        optSort: sort,
+      );
+      if (!mounted || epoch != _newsongsEpoch) return;
+      if (!_authIsLoggedIn() || _followSort != sort) return;
+      final page = parseArtistFollowNewsongs(
+        raw,
+        requestedLastAlbumId: previousCursor,
+        pageSize: _extrasPageSize,
+      );
+      if (page == null) {
+        _setFollowFailure(reset, _envelopeFailureMessage);
+        return;
+      }
+      setState(() {
+        final merged = reset
+            ? <ArtistFollowNewSongGroup>[]
+            : List<ArtistFollowNewSongGroup>.of(_followGroups);
+        final keys = merged.map((group) => group.dedupKey).toSet();
+        for (final group in page.groups) {
+          if (keys.add(group.dedupKey)) merged.add(group);
+        }
+        _followGroups = merged;
+        _followCursor = page.lastAlbumId;
+        _followHasMore = page.hasMore &&
+            page.lastAlbumId > 0 &&
+            page.lastAlbumId != previousCursor;
+        _followInitialLoading = false;
+        _followLoadingMore = false;
+        _followError = null;
+        _followLoadMoreError = null;
+        _followLoaded = true;
+      });
+    } catch (error) {
+      if (!mounted || epoch != _newsongsEpoch) return;
+      _setFollowFailure(reset, friendlyServiceErrorMessage(error));
+    }
+  }
+
+  void _setFollowFailure(bool reset, String message) {
+    if (!mounted) return;
+    setState(() {
+      if (reset) {
+        _followInitialLoading = false;
+        _followError = message;
+        _followLoaded = false;
+      } else {
+        _followLoadingMore = false;
+        _followLoadMoreError = message;
+      }
+    });
+  }
+
+  // ----- 视频 -----
+
+  void _ensureVideosLoaded() {
+    if (_videosLoaded || _videosInitialLoading || _videosLoadingMore) return;
+    if (_videosError != null || _videosLoadMoreError != null) return;
+    if (_videoTagDebounce?.isActive ?? false) return;
+    _loadVideos(reset: true);
+  }
+
+  void _onVideoTagSelected(String value) {
+    if (value == _videoTag) return;
+    _videoTagDebounce?.cancel();
+    _videosEpoch++;
+    setState(() {
+      _videoTag = value;
+      _videos = const [];
+      _videosHasMore = false;
+      _videosInitialLoading = false;
+      _videosLoadingMore = false;
+      _videosError = null;
+      _videosLoadMoreError = null;
+      _videosLoaded = false;
+      _videoPage = 1;
+    });
+    _videoTagDebounce = Timer(const Duration(milliseconds: 220), () {
+      _videoTagDebounce = null;
+      if (!mounted || _videoTag != value) return;
+      _loadVideos(reset: true);
+    });
+  }
+
+  Future<void> _loadVideos({required bool reset}) async {
+    final artistId = _resolvedArtistId ?? widget.artist.id;
+    if (artistId.trim().isEmpty) return;
+    if (!reset &&
+        (_videosLoadingMore || _videosInitialLoading || !_videosHasMore)) {
+      return;
+    }
+    final targetPage = reset ? 1 : _videoPage + 1;
+    final tag = _videoTag;
+    final epoch = reset ? ++_videosEpoch : _videosEpoch;
+    if (!mounted) return;
+    if (reset) {
+      setState(() {
+        _videosInitialLoading = true;
+        _videosLoadingMore = false;
+        _videosError = null;
+        _videosLoadMoreError = null;
+        _videos = const [];
+        _videosHasMore = false;
+        _videosLoaded = false;
+        _videoPage = 1;
+      });
+    } else {
+      setState(() {
+        _videosLoadingMore = true;
+        _videosLoadMoreError = null;
+      });
+    }
+    try {
+      final raw = await widget.api.artistVideos(
+        artistId,
+        page: targetPage,
+        pageSize: _extrasPageSize,
+        tag: tag,
+      );
+      if (!mounted || epoch != _videosEpoch || _videoTag != tag) return;
+      final page = parseArtistVideos(
+        raw,
+        page: targetPage,
+        pageSize: _extrasPageSize,
+      );
+      if (page == null) {
+        _setVideosFailure(reset, _envelopeFailureMessage);
+        return;
+      }
+      setState(() {
+        final merged = reset ? <ArtistVideo>[] : List<ArtistVideo>.of(_videos);
+        final keys = merged.map((video) => video.dedupKey).toSet();
+        for (final video in page.videos) {
+          if (keys.add(video.dedupKey)) merged.add(video);
+        }
+        _videos = merged;
+        _videoPage = targetPage;
+        _videosHasMore = page.hasMore;
+        _videosInitialLoading = false;
+        _videosLoadingMore = false;
+        _videosError = null;
+        _videosLoadMoreError = null;
+        _videosLoaded = true;
+      });
+    } catch (error) {
+      if (!mounted || epoch != _videosEpoch || _videoTag != tag) return;
+      _setVideosFailure(reset, friendlyServiceErrorMessage(error));
+    }
+  }
+
+  void _setVideosFailure(bool reset, String message) {
+    if (!mounted) return;
+    setState(() {
+      if (reset) {
+        _videosInitialLoading = false;
+        _videosError = message;
+        _videosLoaded = false;
+      } else {
+        _videosLoadingMore = false;
+        _videosLoadMoreError = message;
+      }
+    });
+  }
+
+  /// 点击视频：复用 UI-03 的 MvPreviewPage（videoDetail 取 hash → videoUrl 取
+  /// 地址 → url_launcher 外部浏览器打开；工程无 video_player 依赖）。
+  void _openVideo(ArtistVideo video) {
+    if (!video.canOpen) {
+      _showFollowSnackBar('该视频暂无可播放地址');
+      return;
+    }
+    final artistName = _detail?.name ?? widget.artist.name;
+    final videoAuthor = video.authorName?.trim();
+    final singer = (videoAuthor != null && videoAuthor.isNotEmpty)
+        ? videoAuthor
+        : artistName;
+    final videoId = video.id;
+    final videoHash = video.hash;
+    final fallbackId = videoHash ?? video.title;
+    final song = Song(
+      id: videoId.isNotEmpty ? videoId : fallbackId,
+      title: video.title,
+      artist: singer,
+      hash: videoHash ?? '',
+      coverUrl: video.coverUrl,
+      duration: video.duration,
+    );
+    final mv = SongMvInfo(
+      videoId: videoId.isNotEmpty ? videoId : null,
+      name: video.title,
+      singer: singer,
+      coverUrl: video.coverUrl,
+      duration: video.duration,
+      hash: videoHash,
+    );
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => MvPreviewPage(api: widget.api, song: song, mv: mv),
+      ),
+    );
+  }
+
+  // ----- 荣誉 -----
+
+  void _ensureHonoursLoaded() {
+    if (_honoursLoaded || _honoursInitialLoading || _honoursLoadingMore) {
+      return;
+    }
+    if (_honoursError != null || _honoursLoadMoreError != null) return;
+    _loadHonours(reset: true);
+  }
+
+  Future<void> _loadHonours({required bool reset}) async {
+    final artistId = _resolvedArtistId ?? widget.artist.id;
+    if (artistId.trim().isEmpty) return;
+    if (!reset &&
+        (_honoursLoadingMore || _honoursInitialLoading || !_honoursHasMore)) {
+      return;
+    }
+    final targetPage = reset ? 1 : _honourPage + 1;
+    final epoch = reset ? ++_honoursEpoch : _honoursEpoch;
+    if (!mounted) return;
+    if (reset) {
+      setState(() {
+        _honoursInitialLoading = true;
+        _honoursLoadingMore = false;
+        _honoursError = null;
+        _honoursLoadMoreError = null;
+        _honours = const [];
+        _honoursHasMore = false;
+        _honoursLoaded = false;
+        _honourPage = 1;
+      });
+    } else {
+      setState(() {
+        _honoursLoadingMore = true;
+        _honoursLoadMoreError = null;
+      });
+    }
+    try {
+      final raw = await widget.api.artistHonour(
+        artistId,
+        page: targetPage,
+        pageSize: _extrasPageSize,
+      );
+      if (!mounted || epoch != _honoursEpoch) return;
+      final page = parseArtistHonours(
+        raw,
+        page: targetPage,
+        pageSize: _extrasPageSize,
+      );
+      if (page == null) {
+        _setHonoursFailure(reset, _envelopeFailureMessage);
+        return;
+      }
+      setState(() {
+        final merged =
+            reset ? <ArtistHonourItem>[] : List<ArtistHonourItem>.of(_honours);
+        final keys = merged.map(_honourDedupKey).toSet();
+        for (final item in page.items) {
+          if (keys.add(_honourDedupKey(item))) merged.add(item);
+        }
+        _honours = merged;
+        _honourPage = targetPage;
+        _honoursHasMore = page.hasMore;
+        _honoursInitialLoading = false;
+        _honoursLoadingMore = false;
+        _honoursError = null;
+        _honoursLoadMoreError = null;
+        _honoursLoaded = true;
+      });
+    } catch (error) {
+      if (!mounted || epoch != _honoursEpoch) return;
+      _setHonoursFailure(reset, friendlyServiceErrorMessage(error));
+    }
+  }
+
+  void _setHonoursFailure(bool reset, String message) {
+    if (!mounted) return;
+    setState(() {
+      if (reset) {
+        _honoursInitialLoading = false;
+        _honoursError = message;
+        _honoursLoaded = false;
+      } else {
+        _honoursLoadingMore = false;
+        _honoursLoadMoreError = message;
+      }
+    });
+  }
+
+  String _honourDedupKey(ArtistHonourItem item) {
+    final id = item.id;
+    if (id.isNotEmpty) return 'id:$id';
+    final title = item.title;
+    final date = item.date ?? '';
+    final subtitle = item.subtitle ?? '';
+    return '$title|$date|$subtitle';
+  }
+
+  String _honourKey(ArtistHonourItem item, int index) {
+    final id = item.id;
+    if (id.isNotEmpty) return 'artist-honour-$id';
+    final position = index.toString();
+    return 'artist-honour-$position';
+  }
+
   Future<void> _startProgressiveLoading() async {
     if (_isProgressiveLoading || !_hasMore) return;
     _isProgressiveLoading = true;
@@ -472,17 +1037,43 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
 
   void _maybeLoadMore() {
     // 初始骨架也可滚动：初始加载期间禁止加载更多，避免重复拉第 1 页。
-    if (!_scrollController.hasClients ||
-        !_hasMore ||
-        _isInitialLoading ||
-        _isLoadingMore ||
-        _isProgressiveLoading) {
-      return;
-    }
-
+    if (!_scrollController.hasClients || _isInitialLoading) return;
     final position = _scrollController.position;
-    if (position.extentAfter < 520) {
-      _loadMore();
+    if (position.extentAfter >= 520) return;
+    switch (_selectedTab) {
+      case _ArtistTab.songs:
+        if (!_hasMore || _isLoadingMore || _isProgressiveLoading) return;
+        _loadMore();
+      case _ArtistTab.followNew:
+        if (!_authIsLoggedIn() ||
+            !_followLoaded ||
+            !_followHasMore ||
+            _followInitialLoading ||
+            _followLoadingMore ||
+            _followLoadMoreError != null) {
+          return;
+        }
+        _loadFollowNewsongs(reset: false);
+      case _ArtistTab.videos:
+        if (!_videosLoaded ||
+            !_videosHasMore ||
+            _videosInitialLoading ||
+            _videosLoadingMore ||
+            _videosLoadMoreError != null) {
+          return;
+        }
+        _loadVideos(reset: false);
+      case _ArtistTab.honours:
+        if (!_honoursLoaded ||
+            !_honoursHasMore ||
+            _honoursInitialLoading ||
+            _honoursLoadingMore ||
+            _honoursLoadMoreError != null) {
+          return;
+        }
+        _loadHonours(reset: false);
+      case _ArtistTab.albums:
+        break;
     }
   }
 
@@ -735,6 +1326,324 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
     );
   }
 
+  // ----- 关注新歌 tab -----
+
+  List<Widget> _buildFollowNewsongsSlivers(ThemeData theme) {
+    final side = isDesktopFormFactor ? 18.0 : 16.0;
+    if (!_authIsLoggedIn()) {
+      return [
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: AppEmptyState(
+            icon: Icons.notifications_active_outlined,
+            title: '登录后查看关注新歌',
+            subtitle: '登录酷狗账号后，可查看关注歌手的新歌与专辑',
+            action: FilledButton.tonalIcon(
+              key: const ValueKey('artist-follow-login'),
+              onPressed: _goLogin,
+              icon: const Icon(Icons.login_rounded),
+              label: const Text('去登录'),
+            ),
+          ),
+        ),
+      ];
+    }
+    final header = SliverToBoxAdapter(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(side, 12, side, 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '关注新歌',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: '刷新',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _followInitialLoading
+                      ? null
+                      : () => _loadFollowNewsongs(reset: true),
+                  icon: const Icon(Icons.refresh_rounded),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            ArtistChipBar(
+              options: _followSortOptions,
+              selectedValue: _followSort.toString(),
+              onSelected: _onFollowSortSelected,
+              keyPrefix: 'artist-follow-sort',
+              padding: EdgeInsets.zero,
+            ),
+          ],
+        ),
+      ),
+    );
+    if (_followInitialLoading && _followGroups.isEmpty) {
+      return [
+        header,
+        const SliverFillRemaining(
+          hasScrollBody: false,
+          child: Center(child: CircularProgressIndicator()),
+        ),
+      ];
+    }
+    if (_followError != null && _followGroups.isEmpty) {
+      return [
+        header,
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: AppErrorView(
+            title: '关注新歌加载失败',
+            message: _followError!,
+            onRetry: () => _loadFollowNewsongs(reset: true),
+          ),
+        ),
+      ];
+    }
+    if (_followLoaded && _followGroups.isEmpty) {
+      return [
+        header,
+        const SliverFillRemaining(
+          hasScrollBody: false,
+          child: AppEmptyState(
+            icon: Icons.notifications_none_rounded,
+            title: '暂无关注新歌',
+            subtitle: '关注更多歌手，或稍后再来看看',
+          ),
+        ),
+      ];
+    }
+    if (!_followLoaded) {
+      return [
+        header,
+        const SliverFillRemaining(
+          hasScrollBody: false,
+          child: Center(child: CircularProgressIndicator()),
+        ),
+      ];
+    }
+    return [
+      header,
+      SliverPadding(
+        padding: EdgeInsets.fromLTRB(side, 8, side, 0),
+        sliver: SliverList.separated(
+          itemCount: _followGroups.length,
+          separatorBuilder: (_, _) => const SizedBox(height: 10),
+          itemBuilder: (context, index) {
+            final group = _followGroups[index];
+            final albumId = group.albumId;
+            final groupKey = albumId.isNotEmpty
+                ? 'artist-follow-group-$albumId'
+                : 'artist-follow-group-$index';
+            return ArtistFollowNewsongCard(
+              key: ValueKey(groupKey),
+              group: group,
+              player: widget.player,
+              onPlay: _playFollowSong,
+            );
+          },
+        ),
+      ),
+      SliverToBoxAdapter(
+        child: ArtistExtrasLoadMoreFooter(
+          hasMore: _followHasMore,
+          loading: _followLoadingMore,
+          errorMessage: _followLoadMoreError,
+          onLoadMore: () => _loadFollowNewsongs(reset: false),
+          onRetry: () => _loadFollowNewsongs(reset: false),
+          moreLabel: '加载更多新歌',
+          endLabel: '已加载全部新歌',
+        ),
+      ),
+    ];
+  }
+
+  // ----- 视频 tab -----
+
+  List<Widget> _buildVideosSlivers(ThemeData theme) {
+    final side = isDesktopFormFactor ? 18.0 : 16.0;
+    final header = SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.only(top: 10, bottom: 4),
+        child: ArtistChipBar(
+          options: _videoTagOptions,
+          selectedValue: _videoTag,
+          onSelected: _onVideoTagSelected,
+          keyPrefix: 'artist-video-tag',
+          padding: EdgeInsets.symmetric(horizontal: side),
+        ),
+      ),
+    );
+    if (_videosError != null && _videos.isEmpty) {
+      return [
+        header,
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: AppErrorView(
+            title: '视频加载失败',
+            message: _videosError!,
+            onRetry: () => _loadVideos(reset: true),
+          ),
+        ),
+      ];
+    }
+    if (_videosLoaded && _videos.isEmpty) {
+      return [
+        header,
+        const SliverFillRemaining(
+          hasScrollBody: false,
+          child: AppEmptyState(
+            icon: Icons.videocam_off_outlined,
+            title: '暂无相关视频',
+            subtitle: '换个标签看看其他视频',
+          ),
+        ),
+      ];
+    }
+    if (!_videosLoaded) {
+      return [
+        header,
+        const SliverFillRemaining(
+          hasScrollBody: false,
+          child: Center(child: CircularProgressIndicator()),
+        ),
+      ];
+    }
+    return [
+      header,
+      SliverLayoutBuilder(
+        builder: (context, constraints) {
+          final contentWidth = constraints.crossAxisExtent - side * 2;
+          const spacing = 12.0;
+          final columns = _videoColumns(contentWidth);
+          final cellWidth = ((contentWidth - spacing * (columns - 1)) / columns)
+              .clamp(0.0, double.infinity);
+          final textScale =
+              MediaQuery.textScalerOf(context).scale(13.0) / 13.0;
+          final cellExtent = (cellWidth * 9 / 16) + 82.0 * textScale;
+          return SliverPadding(
+            padding: EdgeInsets.fromLTRB(side, 6, side, 0),
+            sliver: SliverGrid(
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: columns,
+                crossAxisSpacing: spacing,
+                mainAxisSpacing: spacing,
+                mainAxisExtent: cellExtent,
+              ),
+              delegate: SliverChildBuilderDelegate(
+                (context, index) {
+                  final video = _videos[index];
+                  final videoId = video.id;
+                  final videoKey = videoId.isNotEmpty
+                      ? 'artist-video-$videoId'
+                      : 'artist-video-$index';
+                  return ArtistVideoTile(
+                    key: ValueKey(videoKey),
+                    video: video,
+                    onTap: () => _openVideo(video),
+                  );
+                },
+                childCount: _videos.length,
+              ),
+            ),
+          );
+        },
+      ),
+      SliverToBoxAdapter(
+        child: ArtistExtrasLoadMoreFooter(
+          hasMore: _videosHasMore,
+          loading: _videosLoadingMore,
+          errorMessage: _videosLoadMoreError,
+          onLoadMore: () => _loadVideos(reset: false),
+          onRetry: () => _loadVideos(reset: false),
+          moreLabel: '加载更多视频',
+          endLabel: '已加载全部视频',
+        ),
+      ),
+    ];
+  }
+
+  int _videoColumns(double contentWidth) {
+    if (contentWidth <= 0) return 1;
+    if (isDesktopFormFactor) {
+      return (contentWidth / 280).floor().clamp(2, 6);
+    }
+    return contentWidth >= 640 ? 2 : 1;
+  }
+
+  // ----- 荣誉 tab -----
+
+  List<Widget> _buildHonoursSlivers(ThemeData theme) {
+    final side = isDesktopFormFactor ? 18.0 : 16.0;
+    if (_honoursError != null && _honours.isEmpty) {
+      return [
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: AppErrorView(
+            title: '荣誉加载失败',
+            message: _honoursError!,
+            onRetry: () => _loadHonours(reset: true),
+          ),
+        ),
+      ];
+    }
+    if (_honoursLoaded && _honours.isEmpty) {
+      return const [
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: AppEmptyState(
+            icon: Icons.emoji_events_outlined,
+            title: '暂无荣誉记录',
+            subtitle: '这位歌手还没有留下荣誉足迹',
+          ),
+        ),
+      ];
+    }
+    if (!_honoursLoaded) {
+      return const [
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: Center(child: CircularProgressIndicator()),
+        ),
+      ];
+    }
+    return [
+      SliverPadding(
+        padding: EdgeInsets.fromLTRB(side, 12, side, 0),
+        sliver: SliverList.separated(
+          itemCount: _honours.length,
+          separatorBuilder: (_, _) => const SizedBox(height: 10),
+          itemBuilder: (context, index) {
+            final honour = _honours[index];
+            return ArtistHonourTile(
+              key: ValueKey(_honourKey(honour, index)),
+              honour: honour,
+            );
+          },
+        ),
+      ),
+      SliverToBoxAdapter(
+        child: ArtistExtrasLoadMoreFooter(
+          hasMore: _honoursHasMore,
+          loading: _honoursLoadingMore,
+          errorMessage: _honoursLoadMoreError,
+          onLoadMore: () => _loadHonours(reset: false),
+          onRetry: () => _loadHonours(reset: false),
+          moreLabel: '加载更多荣誉',
+          endLabel: '已加载全部荣誉',
+        ),
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
@@ -786,14 +1695,27 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                         selectedTab: _selectedTab,
                         songsCount: _songs.length,
                         albumsCount: _albums.length,
-                        onTabSelected: (tab) {
-                          if (_selectedTab != tab) {
-                            setState(() => _selectedTab = tab);
-                          }
-                        },
+                        followNewCount:
+                            _followLoaded && _followGroups.isNotEmpty
+                                ? _followGroups.length
+                                : null,
+                        videosCount: _videosLoaded && _videos.isNotEmpty
+                            ? _videos.length
+                            : null,
+                        honoursCount: _honoursLoaded && _honours.isNotEmpty
+                            ? _honours.length
+                            : null,
+                        onTabSelected: _onTabSelected,
                       ),
                     ),
                     if (_selectedTab == _ArtistTab.songs) ...[
+                      if (_photos.isNotEmpty)
+                        SliverToBoxAdapter(
+                          child: ArtistPhotoRail(
+                            photos: _photos,
+                            artistName: _detail?.name ?? widget.artist.name,
+                          ),
+                        ),
                       SliverToBoxAdapter(
                         child: _SongSectionHeader(
                           count: _songs.length,
@@ -991,6 +1913,12 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                           sectionSidePadding: isDesktopFormFactor ? 18 : 16,
                           onViewAll: _hasMoreAlbums ? _openAllAlbums : null,
                         ),
+                    ] else if (_selectedTab == _ArtistTab.followNew) ...[
+                      ..._buildFollowNewsongsSlivers(theme),
+                    ] else if (_selectedTab == _ArtistTab.videos) ...[
+                      ..._buildVideosSlivers(theme),
+                    ] else if (_selectedTab == _ArtistTab.honours) ...[
+                      ..._buildHonoursSlivers(theme),
                     ],
                     // 底部留白：移动端播放中时为 MiniPlayer 预留空间，
                     // 防止卡片遮挡导致用户点不到最底部的几首歌。
@@ -1541,18 +2469,24 @@ class _ArtistTableStickyHeaderDelegate extends SliverPersistentHeaderDelegate {
       child != oldDelegate.child;
 }
 
-/// 歌手页 Tab 吸顶代理。
+/// 歌手页 Tab 吸顶代理（移动端横向可滚动，桌面宽屏一屏展开）。
 class _ArtistTabHeaderDelegate extends SliverPersistentHeaderDelegate {
   const _ArtistTabHeaderDelegate({
     required this.selectedTab,
     required this.songsCount,
     required this.albumsCount,
     required this.onTabSelected,
+    this.followNewCount,
+    this.videosCount,
+    this.honoursCount,
   });
 
   final _ArtistTab selectedTab;
   final int songsCount;
   final int albumsCount;
+  final int? followNewCount;
+  final int? videosCount;
+  final int? honoursCount;
   final ValueChanged<_ArtistTab> onTabSelected;
 
   @override
@@ -1582,23 +2516,48 @@ class _ArtistTabHeaderDelegate extends SliverPersistentHeaderDelegate {
           ),
         ),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Row(
-        children: [
-          _ArtistTabItem(
-            label: '精选单曲',
-            count: songsCount,
-            isSelected: selectedTab == _ArtistTab.songs,
-            onTap: () => onTabSelected(_ArtistTab.songs),
-          ),
-          const SizedBox(width: 8),
-          _ArtistTabItem(
-            label: '所有专辑',
-            count: albumsCount,
-            isSelected: selectedTab == _ArtistTab.albums,
-            onTap: () => onTabSelected(_ArtistTab.albums),
-          ),
-        ],
+      alignment: Alignment.centerLeft,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Row(
+          children: [
+            _ArtistTabItem(
+              label: '精选单曲',
+              count: songsCount,
+              isSelected: selectedTab == _ArtistTab.songs,
+              onTap: () => onTabSelected(_ArtistTab.songs),
+            ),
+            const SizedBox(width: 8),
+            _ArtistTabItem(
+              label: '所有专辑',
+              count: albumsCount,
+              isSelected: selectedTab == _ArtistTab.albums,
+              onTap: () => onTabSelected(_ArtistTab.albums),
+            ),
+            const SizedBox(width: 8),
+            _ArtistTabItem(
+              label: '关注新歌',
+              count: followNewCount,
+              isSelected: selectedTab == _ArtistTab.followNew,
+              onTap: () => onTabSelected(_ArtistTab.followNew),
+            ),
+            const SizedBox(width: 8),
+            _ArtistTabItem(
+              label: '视频',
+              count: videosCount,
+              isSelected: selectedTab == _ArtistTab.videos,
+              onTap: () => onTabSelected(_ArtistTab.videos),
+            ),
+            const SizedBox(width: 8),
+            _ArtistTabItem(
+              label: '荣誉',
+              count: honoursCount,
+              isSelected: selectedTab == _ArtistTab.honours,
+              onTap: () => onTabSelected(_ArtistTab.honours),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1607,7 +2566,10 @@ class _ArtistTabHeaderDelegate extends SliverPersistentHeaderDelegate {
   bool shouldRebuild(covariant _ArtistTabHeaderDelegate oldDelegate) {
     return oldDelegate.selectedTab != selectedTab ||
         oldDelegate.songsCount != songsCount ||
-        oldDelegate.albumsCount != albumsCount;
+        oldDelegate.albumsCount != albumsCount ||
+        oldDelegate.followNewCount != followNewCount ||
+        oldDelegate.videosCount != videosCount ||
+        oldDelegate.honoursCount != honoursCount;
   }
 }
 
@@ -1620,7 +2582,7 @@ class _ArtistTabItem extends StatefulWidget {
   });
 
   final String label;
-  final int count;
+  final int? count;
   final bool isSelected;
   final VoidCallback onTap;
 
@@ -1690,22 +2652,24 @@ class _ArtistTabItemState extends State<_ArtistTabItem> {
                   fontSize: 14,
                 ),
               ),
-              const SizedBox(width: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: badgeBgColor,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  '${widget.count}',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: badgeTextColor,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 11,
+              if (widget.count != null) ...[
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: badgeBgColor,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    '${widget.count}',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: badgeTextColor,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 11,
+                    ),
                   ),
                 ),
-              ),
+              ],
             ],
           ),
         ),

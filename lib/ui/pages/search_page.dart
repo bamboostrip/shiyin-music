@@ -23,9 +23,11 @@ import '../widgets/mini_player.dart';
 import '../widgets/song_action_sheets.dart' show toggleLikeWithFeedback;
 import '../widgets/toast.dart';
 import '../adaptive_layout.dart';
+import '../design_tokens.dart';
 import '../keyboard_focus_guard.dart';
 import '../player/song_tap_handler.dart';
 import 'artist_detail_page.dart';
+import 'artist_list_page.dart';
 import 'identify_page.dart';
 import 'playlist_detail_page.dart';
 import 'dart:math' as math;
@@ -788,6 +790,18 @@ class _SearchPageState extends State<SearchPage> {
     );
   }
 
+  void _openArtistList() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ArtistListPage(
+          api: widget.api,
+          auth: widget.auth,
+          player: widget.player,
+        ),
+      ),
+    );
+  }
+
   void _openArtist(Song song) {
     if (song.source != SongSource.kugou) {
       Toast.info('其他平台歌曲暂不支持查看歌手');
@@ -1087,6 +1101,9 @@ class _SearchPageState extends State<SearchPage> {
             type: _searchType,
             onChanged: _switchSearchType,
           ),
+        // 歌手 tab 顶部：歌手分类 / 全部歌手入口（空查询停留在歌手 tab 时也展示）
+        if (_searchType == _SearchType.artist)
+          _ArtistListEntry(onTap: _openArtistList),
         Expanded(child: _buildContent(context, text)),
       ],
     );
@@ -2421,6 +2438,64 @@ class _SearchTypeSelector extends StatelessWidget {
             const SizedBox(width: 8),
           ],
         ],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 歌手分类入口（歌手结果 tab 顶部）
+// ---------------------------------------------------------------------------
+
+class _ArtistListEntry extends StatelessWidget {
+  const _ArtistListEntry({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: Material(
+        color: colorScheme.primary.withValues(alpha: .08),
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        child: InkWell(
+          key: const ValueKey('artist-list-entry'),
+          mouseCursor: isDesktopFormFactor ? SystemMouseCursors.click : null,
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.groups_2_rounded,
+                  size: 20,
+                  color: colorScheme.primary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '歌手分类 · 全部歌手',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: colorScheme.onSurface,
+                    ),
+                  ),
+                ),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 20,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
