@@ -13,6 +13,7 @@ import '../../controllers/player_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
 import '../widgets/artwork.dart';
+import '../widgets/song_extras_sections.dart';
 import '../player/player_comment_button.dart';
 import 'artist_detail_page.dart';
 import 'comment_list_view.dart';
@@ -244,8 +245,13 @@ class _SongDetailPageState extends State<SongDetailPage>
                           ),
                         ],
                       ),
-                const SizedBox(height: 20),
-                // 双 tab：评论（带数）/ 详情。
+                      SongQuickEntries(
+                        api: widget.api,
+                        player: widget.player,
+                        song: _song,
+                      ),
+                      const SizedBox(height: 20),
+                      // 双 tab：评论（带数）/ 详情。
                 TabBar(
                   controller: _tabController,
                   isScrollable: true,
@@ -293,6 +299,7 @@ class _SongDetailPageState extends State<SongDetailPage>
                           },
                         ),
                       _DetailTab(
+                        api: widget.api,
                         song: _song,
                         album: _album,
                         credits: _credits,
@@ -358,6 +365,7 @@ class _NoCommentPlaceholder extends StatelessWidget {
 /// 上游不下发，不展示）。
 class _DetailTab extends StatelessWidget {
   const _DetailTab({
+    required this.api,
     required this.song,
     required this.album,
     required this.credits,
@@ -367,6 +375,7 @@ class _DetailTab extends StatelessWidget {
     required this.onOpenAlbum,
   });
 
+  final MusicApi api;
   final Song song;
   final ArtistAlbum? album;
   final LyricCredits credits;
@@ -400,9 +409,11 @@ class _DetailTab extends StatelessWidget {
     ];
     final intro = album?.intro?.trim();
 
-    return ListView(
+    return SingleChildScrollView(
       padding: const EdgeInsets.only(top: 8, bottom: 24),
-      children: [
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
         for (final row in rows) _DetailRow(data: row),
         if (intro != null && intro.isNotEmpty) ...[
           const SizedBox(height: 12),
@@ -421,7 +432,27 @@ class _DetailTab extends StatelessWidget {
             ),
           ),
         ],
+        // 增强区块：各自独立加载、失败/无数据静默隐藏，不影响上方主内容。
+        // 固定 Key：上方行随专辑/歌词异步返回增减时保住区块 State，避免重复请求。
+        if (song.source == SongSource.kugou) ...[
+          SongRankingSection(
+            key: const ValueKey('song-ranking-section'),
+            api: api,
+            albumAudioId: song.albumAudioId ?? song.id,
+          ),
+          SongKtvSection(
+            key: const ValueKey('song-ktv-section'),
+            api: api,
+            song: song,
+          ),
+          SongImagesSection(
+            key: const ValueKey('song-images-section'),
+            api: api,
+            song: song,
+          ),
+        ],
       ],
+      ),
     );
   }
 }

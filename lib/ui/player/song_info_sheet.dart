@@ -13,6 +13,7 @@ import '../../controllers/player_controller.dart';
 import '../../models/music_models.dart';
 import '../pages/artist_detail_page.dart';
 import '../pages/playlist_detail_page.dart';
+import '../widgets/song_extras_sections.dart';
 
 /// 打开歌曲信息底部弹层。
 Future<void> showSongInfoSheet({
@@ -239,6 +240,31 @@ class _SongInfoSheetState extends State<_SongInfoSheet> {
                     fontSize: 13,
                     height: 1.55,
                   ),
+                ),
+              ],
+              // 播放页增强入口：更多版本 / MV / 成绩单 / K 歌伴奏 / 图片。
+              // 各区块独立加载、失败静默隐藏，不阻塞原有歌曲信息首屏。
+              if (song.source == SongSource.kugou) ...[
+                SongQuickEntries(
+                  key: const ValueKey('song-quick-entries'),
+                  api: widget.player.api,
+                  player: widget.player,
+                  song: song,
+                ),
+                SongRankingSection(
+                  key: const ValueKey('song-ranking-section'),
+                  api: widget.player.api,
+                  albumAudioId: song.albumAudioId ?? song.id,
+                ),
+                SongKtvSection(
+                  key: const ValueKey('song-ktv-section'),
+                  api: widget.player.api,
+                  song: song,
+                ),
+                SongImagesSection(
+                  key: const ValueKey('song-images-section'),
+                  api: widget.player.api,
+                  song: song,
                 ),
               ],
             ],
