@@ -24,6 +24,7 @@ class SearchSongResults extends StatelessWidget {
     required this.auth,
     required this.player,
     required this.onViewArtist,
+    this.footer,
   });
 
   final List<Song> songs;
@@ -33,6 +34,9 @@ class SearchSongResults extends StatelessWidget {
   final AuthController auth;
   final PlayerController player;
   final void Function(Song song) onViewArtist;
+
+  /// 列表尾部（如分页「加载更多」页脚）；为空时布局与历史版本完全一致。
+  final Widget? footer;
 
   @override
   Widget build(BuildContext context) {
@@ -44,11 +48,13 @@ class SearchSongResults extends StatelessWidget {
     return AnimatedBuilder(
       animation: auth,
       builder: (context, _) {
+        final itemCount = songs.length + (footer != null ? 1 : 0);
         return ListView.separated(
           padding: const EdgeInsets.fromLTRB(18, 4, 18, 160),
-          itemCount: songs.length,
+          itemCount: itemCount,
           separatorBuilder: (_, _) => const SizedBox(height: 2),
           itemBuilder: (context, index) {
+            if (index >= songs.length) return footer!;
             final song = songs[index];
             final liked = isLiked(song);
             // 非酷狗歌曲仅支持播放，不支持收藏等操作
@@ -119,51 +125,13 @@ class SearchSongResults extends StatelessWidget {
   /// 歌曲操作菜单：桌面端右键 / `...` 按钮共用；[anchor] 为空时由
   /// showSongActionSheet 自行定位。外部平台歌曲仅保留播放类操作。
   void _showSongMenu(BuildContext context, Song song, {Offset? anchor}) {
-    final isExternal = song.source != SongSource.kugou;
-    showSongActionSheet(
-      context: context,
-      song: song,
+    _showSearchSongMenu(
+      context,
+      song,
       anchor: anchor,
-      actions: [
-        SongSheetAction(
-          icon: Icons.queue_music_rounded,
-          title: '下一首播放',
-          onTap: () => addSongToQueueWithFeedback(
-            context: context,
-            player: player,
-            song: song,
-          ),
-        ),
-        if (!isExternal) ...[
-          SongSheetAction(
-            icon: Icons.playlist_add_rounded,
-            title: '添加到歌单',
-            onTap: () => showAddToPlaylistSheet(
-              context: context,
-              auth: auth,
-              song: song,
-            ),
-          ),
-          SongSheetAction(
-            icon: Icons.person_rounded,
-            title: '查看歌手',
-            onTap: () => onViewArtist(song),
-          ),
-          if (player.downloadController != null)
-            SongSheetAction(
-              icon: player.downloadController!.isDownloaded(song)
-                  ? Icons.download_done_rounded
-                  : Icons.download_rounded,
-              title: player.downloadController!.isDownloaded(song)
-                  ? '已下载'
-                  : '下载',
-              onTap: () => player.downloadController!.download(
-                song,
-                player.audioQuality,
-              ),
-            ),
-        ],
-      ],
+      auth: auth,
+      player: player,
+      onViewArtist: onViewArtist,
     );
   }
 
@@ -193,35 +161,219 @@ class SearchSongResults extends StatelessWidget {
             itemExtent: DesktopSongTableRow.rowHeight,
             delegate: SliverChildBuilderDelegate((context, index) {
               final song = songs[index];
-              final isExternal = song.source != SongSource.kugou;
-              return DesktopSongTableRow(
+              return SearchSongRow(
                 song: song,
                 index: index + 1,
-                player: player,
+                onPlay: onPlay,
+                isLiked: isLiked,
+                onLikeTap: onLikeTap,
                 auth: auth,
-                canDelete: false,
-                selecting: false,
-                selected: false,
-                isFocused: false,
-                showHoverActions: !isExternal,
-                onTap: () {},
-                onDoubleTap: () => onPlay(song),
-                onPlay: () => onPlay(song),
-                onAddToPlaylist: () => showAddToPlaylistSheet(
-                  context: context,
-                  auth: auth,
-                  song: song,
-                ),
-                onDelete: () {},
-                onViewArtist: () => onViewArtist(song),
-                onMore: () => _showSongMenu(context, song),
-                onSecondaryMore: (position) =>
-                    _showSongMenu(context, song, anchor: position),
+                player: player,
+                onViewArtist: onViewArtist,
               );
             }, childCount: songs.length),
           ),
         ),
+        if (footer != null)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+              child: footer!,
+            ),
+          ),
       ],
     );
   }
+}
+
+/// 单条搜索结果行（非滚动），供综合搜索结果等嵌入列表复用。
+///
+/// - 移动端/车机端：与 [SearchSongResults] 同款 [AppSongRow]（单击即播）；
+/// - 桌面端：与 [SearchSongResults] 同款 [DesktopSongTableRow]（双击播放、
+///   右键/更多菜单）。
+class SearchSongRow extends StatelessWidget {
+  const SearchSongRow({
+    super.key,
+    required this.song,
+    this.index = 1,
+    required this.onPlay,
+    required this.isLiked,
+    required this.onLikeTap,
+    required this.auth,
+    required this.player,
+    required this.onViewArtist,
+  });
+
+  final Song song;
+  final int index;
+  final void Function(Song song) onPlay;
+  final bool Function(Song song) isLiked;
+  final void Function(Song song) onLikeTap;
+  final AuthController auth;
+  final PlayerController player;
+  final void Function(Song song) onViewArtist;
+
+  @override
+  Widget build(BuildContext context) {
+    if (isDesktopFormFactor) {
+      final isExternal = song.source != SongSource.kugou;
+      return DesktopSongTableRow(
+        song: song,
+        index: index,
+        player: player,
+        auth: auth,
+        canDelete: false,
+        selecting: false,
+        selected: false,
+        isFocused: false,
+        showHoverActions: !isExternal,
+        onTap: () {},
+        onDoubleTap: () => onPlay(song),
+        onPlay: () => onPlay(song),
+        onAddToPlaylist: () => showAddToPlaylistSheet(
+          context: context,
+          auth: auth,
+          song: song,
+        ),
+        onDelete: () {},
+        onViewArtist: () => onViewArtist(song),
+        onMore: () => _showSearchSongMenu(
+          context,
+          song,
+          auth: auth,
+          player: player,
+          onViewArtist: onViewArtist,
+        ),
+        onSecondaryMore: (position) => _showSearchSongMenu(
+          context,
+          song,
+          anchor: position,
+          auth: auth,
+          player: player,
+          onViewArtist: onViewArtist,
+        ),
+      );
+    }
+
+    final colorScheme = Theme.of(context).colorScheme;
+    return AnimatedBuilder(
+      animation: auth,
+      builder: (context, _) {
+        final liked = isLiked(song);
+        final isExternal = song.source != SongSource.kugou;
+        return AppSongRow(
+          song: song,
+          player: player,
+          onTap: () => onPlay(song),
+          trailing: [
+            if (!isExternal) ...[
+              IconButton(
+                onPressed: () => onLikeTap(song),
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                  liked
+                      ? Icons.favorite_rounded
+                      : Icons.favorite_border_rounded,
+                  color: liked ? Colors.redAccent : colorScheme.outline,
+                  size: 22,
+                ),
+              ),
+              Builder(
+                builder: (moreButtonContext) {
+                  return AppSongRowMenuButton(
+                    onPressed: () => _showSearchSongMenu(
+                      moreButtonContext,
+                      song,
+                      anchor: anchorBelow(moreButtonContext),
+                      auth: auth,
+                      player: player,
+                      onViewArtist: onViewArtist,
+                    ),
+                  );
+                },
+              ),
+            ] else
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colorScheme.outlineVariant.withValues(alpha: .5),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    '外部',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// 歌曲操作菜单：桌面端右键 / `...` 按钮共用；[anchor] 为空时由
+/// showSongActionSheet 自行定位。外部平台歌曲仅保留播放类操作。
+void _showSearchSongMenu(
+  BuildContext context,
+  Song song, {
+  Offset? anchor,
+  required AuthController auth,
+  required PlayerController player,
+  required void Function(Song song) onViewArtist,
+}) {
+  final isExternal = song.source != SongSource.kugou;
+  showSongActionSheet(
+    context: context,
+    song: song,
+    anchor: anchor,
+    actions: [
+      SongSheetAction(
+        icon: Icons.queue_music_rounded,
+        title: '下一首播放',
+        onTap: () => addSongToQueueWithFeedback(
+          context: context,
+          player: player,
+          song: song,
+        ),
+      ),
+      if (!isExternal) ...[
+        SongSheetAction(
+          icon: Icons.playlist_add_rounded,
+          title: '添加到歌单',
+          onTap: () => showAddToPlaylistSheet(
+            context: context,
+            auth: auth,
+            song: song,
+          ),
+        ),
+        SongSheetAction(
+          icon: Icons.person_rounded,
+          title: '查看歌手',
+          onTap: () => onViewArtist(song),
+        ),
+        if (player.downloadController != null)
+          SongSheetAction(
+            icon: player.downloadController!.isDownloaded(song)
+                ? Icons.download_done_rounded
+                : Icons.download_rounded,
+            title: player.downloadController!.isDownloaded(song)
+                ? '已下载'
+                : '下载',
+            onTap: () => player.downloadController!.download(
+              song,
+              player.audioQuality,
+            ),
+          ),
+      ],
+    ],
+  );
 }

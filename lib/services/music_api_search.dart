@@ -1,7 +1,8 @@
 part of 'music_api.dart';
 
 /// 搜索（酷狗站内）。
-mixin _MusicApiSearch on _MusicApiBase, _MusicApiArtist {
+mixin _MusicApiSearch on _MusicApiBase, _MusicApiArtist
+    implements SearchSuggestRawSource {
   Future<List<SearchHotCategory>> searchHotKeywords() async {
     final json = asMap(await _client.get('/search/hot'));
     return asList(json['list'])
@@ -57,6 +58,14 @@ mixin _MusicApiSearch on _MusicApiBase, _MusicApiArtist {
     }
     return result;
   }
+
+  /// 原始分组搜索联想（保留上游 `LableName`/`RecordDatas` 等分组信息）。
+  ///
+  /// [searchSuggest] 只返回主分组扁平词；此方法实现 [SearchSuggestRawSource]
+  /// 供搜索页按分组（专辑/MV/纠错等）展示，解析与空/失败回退由 UI 层处理。
+  @override
+  Future<Object?> searchSuggestRaw(String keywords) async =>
+      _client.get('/search/suggest', {'keywords': keywords});
 
   Future<List<Song>> searchSongs(
     String keywords, {
@@ -235,8 +244,25 @@ mixin _MusicApiSearch on _MusicApiBase, _MusicApiArtist {
   }
 
   /// 默认搜索关键词（`GET /search/default`）。
+  ///
+  /// Rust 成功时会把上游 `data` 提升为根（可能直接是字符串/数组）：`asMap`
+  /// 对非 Map 会得到空表而丢数据，这里把裸字符串/数组包成可解析的 Map，
+  /// 返回值类型与既有接口保持一致。
   Future<Map<String, dynamic>> searchDefault() async {
     final raw = await _client.get('/search/default');
+    if (raw is Map) return asMap(raw);
+    if (raw is List) return {'words': raw};
+    final word = asString(raw);
+    if (word != null) return {'default_word': word};
+    return const {};
+  }
+
+  /// Raw 搜索响应兼容：上游/网关可能直接返回数组（`api.json` 中
+  /// `/search/album`、`/search/special` 即数组形态），`asMap` 会把数组丢成
+  /// 空表，导致第 2 页解析恒为空并静默终止翻页。这里包成解析器可识别的
+  /// `{lists: [...]}` 形态；既有 Map 响应原样透传，行为不变。
+  Map<String, dynamic> _searchPayload(dynamic raw) {
+    if (raw is List) return {'lists': raw};
     return asMap(raw);
   }
 
@@ -249,7 +275,7 @@ mixin _MusicApiSearch on _MusicApiBase, _MusicApiArtist {
       'keywords': keywords,
       'page': page,
     });
-    return asMap(raw);
+    return _searchPayload(raw);
   }
 
   /// 专辑搜索（`GET /search/album`）。
@@ -261,7 +287,7 @@ mixin _MusicApiSearch on _MusicApiBase, _MusicApiArtist {
       'keywords': keywords,
       'page': page,
     });
-    return asMap(raw);
+    return _searchPayload(raw);
   }
 
   /// 作者 / 歌手搜索（`GET /search/author`）。
@@ -273,13 +299,13 @@ mixin _MusicApiSearch on _MusicApiBase, _MusicApiArtist {
       'keywords': keywords,
       'page': page,
     });
-    return asMap(raw);
+    return _searchPayload(raw);
   }
 
   /// 综合混合搜索（`GET /search/mixed`）。
   Future<Map<String, dynamic>> searchMixed(String keyword) async {
     final raw = await _client.get('/search/mixed', {'keyword': keyword});
-    return asMap(raw);
+    return _searchPayload(raw);
   }
 
   /// 复杂搜索（`GET /search/complex`）。
@@ -293,6 +319,6 @@ mixin _MusicApiSearch on _MusicApiBase, _MusicApiArtist {
       'page': page,
       'pagesize': pageSize,
     });
-    return asMap(raw);
+    return _searchPayload(raw);
   }
 }

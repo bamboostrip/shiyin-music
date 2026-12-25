@@ -5,14 +5,19 @@ import 'package:flutter/material.dart';
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
+import '../../core/api_client.dart';
 import '../../models/music_models.dart';
+import '../../models/search_extras.dart';
 import '../../services/identify_service.dart';
 import '../../services/music_api.dart';
 import '../../services/network_monitor.dart';
 import '../../services/search_history_service.dart';
 import '../../services/search_ui_settings.dart';
 import '../widgets/artwork.dart';
+import '../widgets/app_feedback.dart';
 import '../widgets/app_search_field.dart';
+import '../widgets/app_section.dart';
+import '../widgets/desktop_song_table_row.dart';
 import '../widgets/horizontal_wheel_scroll.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/song_action_sheets.dart' show toggleLikeWithFeedback;
@@ -53,7 +58,7 @@ class SearchPage extends StatefulWidget {
 }
 
 /// 酷狗搜索类型。
-enum _SearchType { song, artist, album, playlist }
+enum _SearchType { song, artist, album, playlist, comprehensive }
 
 class _SearchPageState extends State<SearchPage> {
   final _controller = TextEditingController();
@@ -69,13 +74,28 @@ class _SearchPageState extends State<SearchPage> {
   // 与「是否显示骨架」解耦的在途标记：关掉开关时复位 _hotLoading/_hotFailed
   // 以收起骨架与失败重试，但在途请求仍须继续跟踪，避免关→开→关→开重复请求。
   bool _hotInFlight = false;
-  List<String> _suggestions = const [];
+  List<SearchSuggestGroup> _suggestGroups = const [];
+  // 联想请求代际与在途去重：改词/提交/清空都会换代，旧响应不得覆盖新词；
+  // 同一关键词已在途时不重复发请求。
+  int _suggestSeq = 0;
+  bool _suggestInFlight = false;
+  String? _suggestPendingKeyword;
   List<Song> _results = const [];
   List<SearchArtistResult> _artistResults = const [];
   List<SearchAlbumResult> _albumResults = const [];
   List<PlaylistSummary> _playlistResults = const [];
+  SearchAggregateResult _aggregate = SearchAggregateResult.empty;
   bool _loading = false;
   bool _searched = false;
+  // 分页状态（当前 tab 当前关键词）：_page 已加载页数，_hasMore 是否还有
+  // 下一页，_loadingMore/_loadMoreError 驱动列表尾部页脚。
+  static const int _pageSize = 30;
+  int _page = 0;
+  bool _hasMore = false;
+  bool _loadingMore = false;
+  bool _loadMoreError = false;
+  // 默认搜索词（/search/default）：仅用于搜索框占位文案，失败静默回退。
+  String? _defaultWord;
   // 搜索失败标记：区分"真无结果"与"网络失败"，失败时展示重试入口。
   String? _searchError;
   // 搜索代际守卫：提交/点热门词/切平台/切类型都能并发触发 _search，
@@ -117,6 +137,7 @@ class _SearchPageState extends State<SearchPage> {
     _searchUi.showHotSearch.addListener(_onShowHotSearchChanged);
     _loadHotKeywords();
     _loadSearchHistory();
+    _loadDefaultWord();
     _controller.addListener(_onTextChanged);
     // 热搜加载失败停留空白时，网络恢复后自动重载（开关关闭时不得偷偷请求）。
     _hotReloadSub = NetworkMonitor.instance.onConnectivityRestored.listen((_) {
@@ -168,7 +189,8 @@ class _SearchPageState extends State<SearchPage> {
     _artistResults = const [];
     _albumResults = const [];
     _playlistResults = const [];
-    _suggestions = const [];
+    _aggregate = SearchAggregateResult.empty;
+    _suggestGroups = const [];
     _hotCategories = const [];
     _searchHistory = const [];
     super.dispose();
@@ -212,6 +234,28 @@ class _SearchPageState extends State<SearchPage> {
     }
   }
 
+  /// 默认搜索词：失败/空响应静默回退，不影响搜索页其余功能。
+  Future<void> _loadDefaultWord() async {
+    try {
+      final word = parseSearchDefaultWord(await widget.api.searchDefault());
+      if (!mounted || word == null || word.isEmpty) return;
+      if (word != _defaultWord) setState(() => _defaultWord = word);
+    } catch (error) {
+      debugPrint('[search] 默认搜索词加载失败（回退占位文案）: $error');
+    }
+  }
+
+  /// 搜索框占位文案：拿到默认搜索词时以其填充，否则保持原占位。
+  String get _searchFieldHint {
+    final word = _defaultWord;
+    return word == null || word.isEmpty ? '搜索歌曲、歌手、专辑、歌单' : '搜索 $word';
+  }
+
+  String get _carSearchHint {
+    final word = _defaultWord;
+    return word == null || word.isEmpty ? '搜索歌曲，歌手' : '搜索 $word';
+  }
+
   void _onTextChanged() {
     _debounce?.cancel();
     final text = _controller.text.trim();
@@ -232,12 +276,20 @@ class _SearchPageState extends State<SearchPage> {
           // 清空输入即取消在途搜索：否则它回来时 seq 仍匹配，会把结果/loading
           // 重新落回 UI（历史上表现为清空后一直转圈或闪回上一轮结果）。
           _searchSeq++;
+          _suggestSeq++;
+          _suggestInFlight = false;
+          _suggestPendingKeyword = null;
           _loading = false;
-          _suggestions = const [];
+          _loadingMore = false;
+          _loadMoreError = false;
+          _hasMore = false;
+          _page = 0;
+          _suggestGroups = const [];
           _results = const [];
           _artistResults = const [];
           _albumResults = const [];
           _playlistResults = const [];
+          _aggregate = SearchAggregateResult.empty;
           _searched = false;
         }
       });
@@ -249,19 +301,46 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Future<void> _fetchSuggestions(String keywords) async {
+    final trimmed = keywords.trim();
+    if (trimmed.isEmpty) return;
+    // 同一关键词已在途：不重复发请求（重复触发防抖直接复用在途结果）。
+    if (_suggestInFlight && _suggestPendingKeyword == trimmed) return;
+    final seq = ++_suggestSeq;
+    _suggestInFlight = true;
+    _suggestPendingKeyword = trimmed;
+    var groups = <SearchSuggestGroup>[];
     try {
-      final suggestions = await widget.api.searchSuggest(keywords);
-      if (mounted && _controller.text.trim() == keywords) {
-        setState(() => _suggestions = suggestions);
+      final api = widget.api;
+      try {
+        final raw = await api.searchSuggestRaw(trimmed);
+        if (!mounted || seq != _suggestSeq) return;
+        groups = parseSearchSuggestGroups(raw);
+      } catch (error) {
+        // 分组原始响应不可用/解析失败：回退扁平联想（兼容未实现该方法的替身）。
+        debugPrint('[search] 分组联想词请求失败（回退扁平联想）: $error');
+      }
+      if (groups.isEmpty) {
+        // 空/失败回退既有扁平联想逻辑（搜索页既有行为）。
+        final suggestions = await api.searchSuggest(trimmed);
+        if (!mounted || seq != _suggestSeq) return;
+        groups = groupsFromFlatSuggestions(suggestions);
       }
     } catch (error) {
       debugPrint('[search] 联想词请求失败（忽略）: $error');
-      // 失败也要收口：改词后（非空→非空）只有这里会触发重建，不 setState 的话
-      // 正文会一直停在上一轮的搜索结果/旧联想上，看起来像"输入框 B、列表 A"。
-      if (mounted && _controller.text.trim() == keywords) {
-        setState(() => _suggestions = const []);
+      if (!mounted || seq != _suggestSeq) return;
+      groups = const [];
+    } finally {
+      if (seq == _suggestSeq) {
+        _suggestInFlight = false;
+        _suggestPendingKeyword = null;
       }
     }
+    if (!mounted || seq != _suggestSeq) return;
+    // 改词后新请求尚未触发（300ms 防抖窗口内）时，旧词的响应也不能落到新词上。
+    if (_controller.text.trim() != trimmed) return;
+    // 失败也要收口：改词后（非空→非空）只有这里会触发重建，不 setState 的话
+    // 正文会一直停在上一轮的搜索结果/旧联想上，看起来像"输入框 B、列表 A"。
+    setState(() => _suggestGroups = groups);
   }
 
   Future<void> _search(String keywords) async {
@@ -273,9 +352,16 @@ class _SearchPageState extends State<SearchPage> {
     _focusNode.unfocus();
     _debounce?.cancel();
     final seq = ++_searchSeq;
+    _suggestSeq++;
+    _suggestInFlight = false;
+    _suggestPendingKeyword = null;
     setState(() {
       _loading = true;
-      _suggestions = const [];
+      _loadingMore = false;
+      _loadMoreError = false;
+      _hasMore = false;
+      _page = 0;
+      _suggestGroups = const [];
       _searched = true;
       _lastSearchedKeyword = keywords.trim();
       _searchError = null;
@@ -284,22 +370,53 @@ class _SearchPageState extends State<SearchPage> {
     try {
       switch (_searchType) {
         case _SearchType.song:
-          final songs = await widget.api.searchSongs(keywords);
-          if (mounted && seq == _searchSeq) setState(() => _results = songs);
-        case _SearchType.artist:
-          final artists = await widget.api.searchArtists(keywords);
+          final songs = await widget.api.searchSongs(
+            keywords,
+            page: 1,
+            pageSize: _pageSize,
+          );
           if (mounted && seq == _searchSeq) {
-            setState(() => _artistResults = artists);
+            setState(() {
+              _results = songs;
+              _page = 1;
+              _hasMore = songs.length >= _pageSize;
+            });
+          }
+        case _SearchType.artist:
+          final artists = await _fetchArtistsPage(keywords, 1);
+          if (mounted && seq == _searchSeq) {
+            setState(() {
+              _artistResults = artists;
+              _page = 1;
+              _hasMore = artists.length >= _pageSize;
+            });
           }
         case _SearchType.album:
-          final albums = await widget.api.searchAlbums(keywords);
+          final albums = await _fetchAlbumsPage(keywords, 1);
           if (mounted && seq == _searchSeq) {
-            setState(() => _albumResults = albums);
+            setState(() {
+              _albumResults = albums;
+              _page = 1;
+              _hasMore = albums.length >= _pageSize;
+            });
           }
         case _SearchType.playlist:
-          final playlists = await widget.api.searchPlaylists(keywords);
+          final playlists = await _fetchPlaylistsPage(keywords, 1);
           if (mounted && seq == _searchSeq) {
-            setState(() => _playlistResults = playlists);
+            setState(() {
+              _playlistResults = playlists;
+              _page = 1;
+              _hasMore = playlists.length >= _pageSize;
+            });
+          }
+        case _SearchType.comprehensive:
+          final result = await _fetchComprehensivePage(keywords, 1);
+          if (mounted && seq == _searchSeq) {
+            setState(() {
+              _aggregate = result;
+              _page = 1;
+              _hasMore = result.hasMore;
+            });
           }
       }
       // 已被更新的搜索取代：不落结果、不记历史、不动 loading
@@ -314,6 +431,11 @@ class _SearchPageState extends State<SearchPage> {
           _artistResults = const [];
           _albumResults = const [];
           _playlistResults = const [];
+          _aggregate = SearchAggregateResult.empty;
+          _page = 0;
+          _hasMore = false;
+          _loadingMore = false;
+          _loadMoreError = false;
           _searchError = error.toString();
         });
       }
@@ -330,6 +452,222 @@ class _SearchPageState extends State<SearchPage> {
       debugPrint('[search] 搜索历史写入失败（忽略）: $error');
     }
   }
+
+  /// Raw 分类搜索优先 + 既有类型化接口兜底：
+  /// - `searchAlbum` / `searchAuthor` / `searchSpecial` 返回上游原始 JSON，
+  ///   由 search_extras 容错解析；
+  /// - 接口不可用（测试替身未实现）、失败信封或首页解析为空时回退既有
+  ///   `searchAlbums` / `searchArtists` / `searchPlaylists`，保证功能兜底。
+  Future<List<SearchAlbumResult>> _fetchAlbumsPage(
+    String keywords,
+    int page,
+  ) async {
+    try {
+      final raw = await widget.api.searchAlbum(keywords, page: page);
+      final albums = parseSearchAlbumsRaw(raw);
+      if (albums.isNotEmpty || page > 1) return albums;
+    } on SearchEnvelopeException {
+      // 上游失败信封：区分于空结果，交由失败态 + 重试处理。
+      rethrow;
+    } on ApiException {
+      rethrow;
+    } catch (error) {
+      debugPrint('[search] Raw 专辑搜索不可用（回退类型化接口）: $error');
+    }
+    return widget.api.searchAlbums(
+      keywords,
+      page: page,
+      pageSize: _pageSize,
+    );
+  }
+
+  Future<List<SearchArtistResult>> _fetchArtistsPage(
+    String keywords,
+    int page,
+  ) async {
+    try {
+      final raw = await widget.api.searchAuthor(keywords, page: page);
+      final artists = parseSearchArtistsRaw(raw);
+      if (artists.isNotEmpty || page > 1) return artists;
+    } on SearchEnvelopeException {
+      rethrow;
+    } on ApiException {
+      rethrow;
+    } catch (error) {
+      debugPrint('[search] Raw 歌手搜索不可用（回退类型化接口）: $error');
+    }
+    return widget.api.searchArtists(
+      keywords,
+      page: page,
+      pageSize: _pageSize,
+    );
+  }
+
+  Future<List<PlaylistSummary>> _fetchPlaylistsPage(
+    String keywords,
+    int page,
+  ) async {
+    try {
+      final raw = await widget.api.searchSpecial(keywords, page: page);
+      final playlists = parseSearchPlaylistsRaw(raw);
+      if (playlists.isNotEmpty || page > 1) return playlists;
+    } on SearchEnvelopeException {
+      rethrow;
+    } on ApiException {
+      rethrow;
+    } catch (error) {
+      debugPrint('[search] Raw 歌单搜索不可用（回退类型化接口）: $error');
+    }
+    return widget.api.searchPlaylists(keywords, page: page);
+  }
+
+  /// 综合搜索：首页优先 `searchComplex`（支持翻页），失败或空结果时用
+  /// `searchMixed` 兜底补充；两者都失败才向上抛错（UI 展示失败重试）。
+  Future<SearchAggregateResult> _fetchComprehensivePage(
+    String keywords,
+    int page,
+  ) async {
+    if (page > 1) {
+      final raw = await widget.api.searchComplex(
+        keywords,
+        page: page,
+        pageSize: _pageSize,
+      );
+      return parseSearchAggregate(
+        raw,
+        page: page,
+        pageSize: _pageSize,
+        supportsPaging: true,
+      );
+    }
+
+    SearchAggregateResult? complexResult;
+    Object? complexError;
+    try {
+      final raw = await widget.api.searchComplex(
+        keywords,
+        page: 1,
+        pageSize: _pageSize,
+      );
+      complexResult = parseSearchAggregate(
+        raw,
+        page: 1,
+        pageSize: _pageSize,
+        supportsPaging: true,
+      );
+      if (!complexResult.isEmpty) return complexResult;
+    } catch (error) {
+      complexError = error;
+    }
+
+    try {
+      final raw = await widget.api.searchMixed(keywords);
+      final mixed = parseSearchAggregate(
+        raw,
+        page: 1,
+        pageSize: _pageSize,
+        supportsPaging: false,
+      );
+      if (!mixed.isEmpty) return mixed;
+      if (complexResult != null) return complexResult;
+      // complex 失败 + mixed 成功但为空：保留失败语义（不能降级为空态），
+      // 交由失败态 + 重试入口处理。
+      throw complexError ?? StateError('综合搜索失败');
+    } catch (_) {
+      if (complexResult != null) return complexResult;
+      throw complexError ?? StateError('综合搜索失败');
+    }
+  }
+
+  /// 分页加载下一页：整页 loading / 无更多时直接忽略；响应落地前按搜索
+  /// 代际 + 当前类型双重校验，避免翻页响应串到新关键词或新 tab。
+  Future<void> _loadMore() async {
+    if (_loading || _loadingMore || !_hasMore) return;
+    final keyword = _lastSearchedKeyword;
+    if (keyword.isEmpty) return;
+    final seq = _searchSeq;
+    final type = _searchType;
+    final nextPage = _page + 1;
+    setState(() {
+      _loadingMore = true;
+      _loadMoreError = false;
+    });
+    try {
+      switch (type) {
+        case _SearchType.song:
+          final songs = await widget.api.searchSongs(
+            keyword,
+            page: nextPage,
+            pageSize: _pageSize,
+          );
+          if (!mounted || seq != _searchSeq || type != _searchType) return;
+          setState(() {
+            _results = _mergeUnique(_results, songs, _songKey);
+            _page = nextPage;
+            _hasMore = songs.length >= _pageSize;
+          });
+        case _SearchType.artist:
+          final artists = await _fetchArtistsPage(keyword, nextPage);
+          if (!mounted || seq != _searchSeq || type != _searchType) return;
+          setState(() {
+            _artistResults = _mergeUnique(_artistResults, artists, _artistKey);
+            _page = nextPage;
+            _hasMore = artists.length >= _pageSize;
+          });
+        case _SearchType.album:
+          final albums = await _fetchAlbumsPage(keyword, nextPage);
+          if (!mounted || seq != _searchSeq || type != _searchType) return;
+          setState(() {
+            _albumResults = _mergeUnique(_albumResults, albums, _albumKey);
+            _page = nextPage;
+            _hasMore = albums.length >= _pageSize;
+          });
+        case _SearchType.playlist:
+          final playlists = await _fetchPlaylistsPage(keyword, nextPage);
+          if (!mounted || seq != _searchSeq || type != _searchType) return;
+          setState(() {
+            _playlistResults = _mergeUnique(
+              _playlistResults,
+              playlists,
+              _playlistKey,
+            );
+            _page = nextPage;
+            _hasMore = playlists.length >= _pageSize;
+          });
+        case _SearchType.comprehensive:
+          final result = await _fetchComprehensivePage(keyword, nextPage);
+          if (!mounted || seq != _searchSeq || type != _searchType) return;
+          setState(() {
+            _aggregate = _aggregate.merge(result);
+            _page = nextPage;
+            _hasMore = result.hasMore;
+          });
+      }
+    } catch (error) {
+      debugPrint('[search] 加载更多失败: $error');
+      if (mounted && seq == _searchSeq && type == _searchType) {
+        setState(() => _loadMoreError = true);
+      }
+    } finally {
+      if (mounted && seq == _searchSeq && type == _searchType) {
+        setState(() => _loadingMore = false);
+      }
+    }
+  }
+
+  Widget? _buildLoadMoreFooter() {
+    if (!_hasMore && !_loadingMore && !_loadMoreError) return null;
+    return _SearchLoadMoreFooter(
+      loading: _loadingMore,
+      failed: _loadMoreError,
+      onTap: _loadMore,
+    );
+  }
+
+  /// 当前 tab 对应的歌曲队列：综合 tab 在 _aggregate.songs，其余在 _results。
+  List<Song> get _activeSongQueue => _searchType == _SearchType.comprehensive
+      ? _aggregate.songs
+      : _results;
 
   void _onSubmit() {
     final text = _controller.text.trim();
@@ -386,7 +724,13 @@ class _SearchPageState extends State<SearchPage> {
 
   void _switchSearchType(_SearchType type) {
     if (_searchType == type) return;
-    setState(() => _searchType = type);
+    setState(() {
+      _searchType = type;
+      _page = 0;
+      _hasMore = false;
+      _loadingMore = false;
+      _loadMoreError = false;
+    });
     final text = _controller.text.trim();
     if (text.isNotEmpty && _searched) {
       _search(text);
@@ -404,17 +748,18 @@ class _SearchPageState extends State<SearchPage> {
     }
     // 默认只把该曲插入当前播放队列并起播，不打断正在听的歌单（issue #6-3）；
     // 设置里打开「搜索点歌替换播放队列」后才回到旧行为：整页搜索结果当队列。
+    // 综合 tab 的歌曲结果在 _aggregate.songs 中，单曲 tab 在 _results 中。
+    final queue = _activeSongQueue;
     if (widget.player.searchPlayReplaceQueue) {
-      // 防御拷贝：_results 是搜索页 state 持有的可复用结果列表，playSong 会
-      // 接管并持有队列引用；拷贝一份，避免播放器队列与页面结果列表共享同一
-      // List（不替换队列的分支由 playSongKeepingQueue 内部自行拷贝
-      // fallbackQueue，无需重复）。
+      // 防御拷贝：页内结果列表由 state 持有，playSong 会接管并持有队列引用；
+      // 拷贝一份，避免播放器队列与页面结果列表共享同一 List（不替换队列的
+      // 分支由 playSongKeepingQueue 内部自行拷贝 fallbackQueue，无需重复）。
       unawaited(
-        widget.player.playSong(song, queue: List<Song>.of(_results)),
+        widget.player.playSong(song, queue: List<Song>.of(queue)),
       );
     } else {
       unawaited(
-        widget.player.playSongKeepingQueue(song, fallbackQueue: _results),
+        widget.player.playSongKeepingQueue(song, fallbackQueue: queue),
       );
     }
   }
@@ -538,7 +883,7 @@ class _SearchPageState extends State<SearchPage> {
                         },
                       )
                     : null,
-                hintText: '搜索歌曲，歌手',
+                hintText: _carSearchHint,
                 hintStyle: TextStyle(
                   color: isDark
                       ? colorScheme.onSurface.withValues(alpha: .62)
@@ -682,7 +1027,7 @@ class _SearchPageState extends State<SearchPage> {
               child: AppSearchField(
                 controller: _controller,
                 focusNode: _focusNode,
-                hintText: '搜索歌曲、歌手、专辑、歌单',
+                hintText: _searchFieldHint,
                 textInputAction: TextInputAction.search,
                 onEditingComplete: _handleEditingComplete,
                 onSubmitted: (_) => _onSubmitFromKeyboard(),
@@ -762,7 +1107,8 @@ class _SearchPageState extends State<SearchPage> {
           onRetry: () => _search(text),
         );
       }
-      // 按类型显示结果
+      // 按类型显示结果（列表尾部统一挂分页页脚）
+      final footer = _buildLoadMoreFooter();
       switch (_searchType) {
         case _SearchType.song:
           return _results.isEmpty
@@ -776,6 +1122,7 @@ class _SearchPageState extends State<SearchPage> {
                   auth: widget.auth,
                   player: widget.player,
                   onViewArtist: _openArtist,
+                  footer: footer,
                 );
         case _SearchType.artist:
           return _artistResults.isEmpty
@@ -785,6 +1132,7 @@ class _SearchPageState extends State<SearchPage> {
                   api: widget.api,
                   auth: widget.auth,
                   player: widget.player,
+                  footer: footer,
                 );
         case _SearchType.album:
           return _albumResults.isEmpty
@@ -794,6 +1142,7 @@ class _SearchPageState extends State<SearchPage> {
                   api: widget.api,
                   auth: widget.auth,
                   player: widget.player,
+                  footer: footer,
                 );
         case _SearchType.playlist:
           return _playlistResults.isEmpty
@@ -803,6 +1152,22 @@ class _SearchPageState extends State<SearchPage> {
                   api: widget.api,
                   auth: widget.auth,
                   player: widget.player,
+                  footer: footer,
+                );
+        case _SearchType.comprehensive:
+          return _aggregate.isEmpty
+              ? _EmptyResults(keyword: text)
+              : _ComprehensiveResults(
+                  result: _aggregate,
+                  api: widget.api,
+                  auth: widget.auth,
+                  player: widget.player,
+                  onPlay: _playSong,
+                  isLiked: (song) => widget.auth.isLiked(song),
+                  onLikeTap: (song) =>
+                      toggleLikeWithFeedback(widget.auth, song),
+                  onViewArtist: _openArtist,
+                  footer: footer,
                 );
       }
     }
@@ -1085,7 +1450,7 @@ class _SearchPageState extends State<SearchPage> {
     // 于是联想为空或失败就落到 SizedBox.shrink()，正文整块空白——用户既
     // 看不到入口也看不到反馈（只能靠键盘回车）。
     return _SuggestionList(
-      suggestions: _suggestions,
+      groups: _suggestGroups,
       keyword: text,
       onTap: _onKeywordTap,
     );
@@ -1590,12 +1955,12 @@ class _CategoryKeywordList extends StatelessWidget {
 
 class _SuggestionList extends StatelessWidget {
   const _SuggestionList({
-    required this.suggestions,
+    required this.groups,
     required this.keyword,
     required this.onTap,
   });
 
-  final List<String> suggestions;
+  final List<SearchSuggestGroup> groups;
   final String keyword;
   final ValueChanged<String> onTap;
 
@@ -1605,15 +1970,33 @@ class _SuggestionList extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardColor = isDark ? Colors.white.withValues(alpha: .06) : Colors.white;
     final query = keyword.trim();
-    // 真实 /search/suggest 的 RecordDatas 第一条往往就是输入词本身
-    // （{"HintInfo":"周杰伦"}），不去重会和首行「搜索 周杰伦」重复成两行。
-    final items = <String>[];
+
+    // 真实 /search/suggest 主分组的 RecordDatas 第一条往往就是输入词本身
+    // （{"HintInfo":"周杰伦"}），不去重会和首行「搜索 周杰伦」重复成两行；
+    // 跨分组再做一次全局去重，避免同一词条在多个分组重复出现。
+    final entries = <_SuggestEntry>[];
     final seen = <String>{query};
-    for (final suggestion in suggestions) {
-      final trimmed = suggestion.trim();
-      if (trimmed.isEmpty || !seen.add(trimmed)) continue;
-      items.add(suggestion);
+    for (final group in groups) {
+      final items = <String>[];
+      for (final raw in group.items) {
+        final trimmed = raw.trim();
+        if (trimmed.isEmpty || !seen.add(trimmed)) continue;
+        items.add(trimmed);
+      }
+      if (items.isEmpty) continue;
+      final label = group.label.trim();
+      if (label.isNotEmpty) entries.add(_SuggestHeaderEntry(label));
+      for (final item in items) {
+        entries.add(_SuggestItemEntry(item));
+      }
     }
+
+    Divider divider() => Divider(
+      height: 1,
+      indent: 52,
+      color: colorScheme.outlineVariant.withValues(alpha: .35),
+    );
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
       child: Container(
@@ -1638,12 +2021,18 @@ class _SuggestionList extends StatelessWidget {
           child: ListView.separated(
             padding: const EdgeInsets.symmetric(vertical: 6),
             shrinkWrap: true,
-            itemCount: items.length + 1,
-            separatorBuilder: (_, _) => Divider(
-              height: 1,
-              indent: 52,
-              color: colorScheme.outlineVariant.withValues(alpha: .35),
-            ),
+            itemCount: entries.length + 1,
+            separatorBuilder: (_, index) {
+              // 分组标题上下不加分隔线（由标题自身留白分隔）。
+              if (index >= entries.length) return const SizedBox.shrink();
+              if (entries[index] is _SuggestHeaderEntry) {
+                return const SizedBox.shrink();
+              }
+              if (index > 0 && entries[index - 1] is _SuggestHeaderEntry) {
+                return const SizedBox.shrink();
+              }
+              return divider();
+            },
             itemBuilder: (context, index) {
               // 首行固定「搜索 <关键词>」，点击等价于点搜索。
               if (index == 0) {
@@ -1680,7 +2069,14 @@ class _SuggestionList extends StatelessWidget {
                   onTap: query.isEmpty ? null : () => onTap(query),
                 );
               }
-              final suggestion = items[index - 1];
+              final entry = entries[index - 1];
+              if (entry is _SuggestHeaderEntry) {
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+                  child: AppSectionHeader(title: entry.label),
+                );
+              }
+              final suggestion = (entry as _SuggestItemEntry).text;
               return ListTile(
                 mouseCursor:
                     isDesktopFormFactor ? SystemMouseCursors.click : null,
@@ -1760,6 +2156,22 @@ class _SuggestionList extends StatelessWidget {
   }
 }
 
+sealed class _SuggestEntry {
+  const _SuggestEntry();
+}
+
+class _SuggestHeaderEntry extends _SuggestEntry {
+  const _SuggestHeaderEntry(this.label);
+
+  final String label;
+}
+
+class _SuggestItemEntry extends _SuggestEntry {
+  const _SuggestItemEntry(this.text);
+
+  final String text;
+}
+
 class _EmptyResults extends StatelessWidget {
   const _EmptyResults({required this.keyword});
 
@@ -1767,39 +2179,17 @@ class _EmptyResults extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Padding(
+    return AppEmptyState(
+      icon: Icons.search_off_rounded,
+      // 空态由歌曲/歌手/专辑/歌单/综合共用，「相关内容」比「歌曲」准确。
+      title: '没有找到「$keyword」相关内容',
+      subtitle: '换个关键词试试',
       padding: const EdgeInsets.fromLTRB(28, 60, 28, 160),
-      child: Column(
-        children: [
-          Icon(
-            Icons.search_off_rounded,
-            size: 48,
-            color: colorScheme.primary.withValues(alpha: .64),
-          ),
-          const SizedBox(height: 14),
-          Text(
-            // 空态由歌曲/歌手/专辑/歌单四类共用，「相关内容」比「歌曲」准确。
-            '没有找到「$keyword」相关内容',
-            textAlign: TextAlign.center,
-            style: Theme.of(
-              context,
-            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            '换个关键词试试',
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-              color: colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ),
     );
   }
 }
 
-/// 搜索失败视图：与空结果视图同版式，附加重试按钮。
+/// 搜索失败视图：空态同版式 + 重试入口。
 class _SearchErrorView extends StatelessWidget {
   const _SearchErrorView({required this.keyword, required this.onRetry});
 
@@ -1808,39 +2198,12 @@ class _SearchErrorView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Padding(
+    return AppErrorView(
+      icon: Icons.wifi_off_rounded,
+      title: '「$keyword」搜索失败',
+      message: '网络开小差了，请检查网络后重试',
+      onRetry: onRetry,
       padding: const EdgeInsets.fromLTRB(28, 60, 28, 160),
-      child: Column(
-        children: [
-          Icon(
-            Icons.wifi_off_rounded,
-            size: 48,
-            color: colorScheme.primary.withValues(alpha: .64),
-          ),
-          const SizedBox(height: 14),
-          Text(
-            '「$keyword」搜索失败',
-            textAlign: TextAlign.center,
-            style: Theme.of(
-              context,
-            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            '网络开小差了，请检查网络后重试',
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-              color: colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 16),
-          FilledButton.icon(
-            onPressed: onRetry,
-            icon: const Icon(Icons.refresh_rounded, size: 18),
-            label: const Text('重试'),
-          ),
-        ],
-      ),
     );
   }
 }
@@ -2002,12 +2365,15 @@ class _SearchTypeSelector extends StatelessWidget {
     _SearchType.artist: '歌手',
     _SearchType.album: '专辑',
     _SearchType.playlist: '歌单',
+    _SearchType.comprehensive: '综合',
   };
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return Padding(
+    // 窄屏/大字号下 5 个类型可横向滚动，避免 Row 溢出。
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.fromLTRB(18, 4, 18, 4),
       child: Row(
         children: [
@@ -2070,20 +2436,31 @@ class _ArtistResults extends StatelessWidget {
     required this.api,
     required this.auth,
     required this.player,
+    this.footer,
+    this.embedded = false,
   });
 
   final List<SearchArtistResult> artists;
   final MusicApi api;
   final AuthController auth;
   final PlayerController player;
+  final Widget? footer;
+
+  /// 嵌入综合搜索等外层滚动列表：不自行滚动、不带外边距。
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return ListView.builder(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      itemCount: artists.length,
+      padding: embedded
+          ? EdgeInsets.zero
+          : const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      shrinkWrap: embedded,
+      physics: embedded ? const NeverScrollableScrollPhysics() : null,
+      itemCount: artists.length + (footer != null ? 1 : 0),
       itemBuilder: (context, index) {
+        if (index >= artists.length) return footer!;
         final artist = artists[index];
         return MouseRegion(
           cursor: isDesktopFormFactor
@@ -2165,20 +2542,31 @@ class _AlbumResults extends StatelessWidget {
     required this.api,
     required this.auth,
     required this.player,
+    this.footer,
+    this.embedded = false,
   });
 
   final List<SearchAlbumResult> albums;
   final MusicApi api;
   final AuthController auth;
   final PlayerController player;
+  final Widget? footer;
+
+  /// 嵌入综合搜索等外层滚动列表：不自行滚动、不带外边距。
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return ListView.builder(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      itemCount: albums.length,
+      padding: embedded
+          ? EdgeInsets.zero
+          : const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      shrinkWrap: embedded,
+      physics: embedded ? const NeverScrollableScrollPhysics() : null,
+      itemCount: albums.length + (footer != null ? 1 : 0),
       itemBuilder: (context, index) {
+        if (index >= albums.length) return footer!;
         final album = albums[index];
         return MouseRegion(
           cursor: isDesktopFormFactor
@@ -2264,20 +2652,31 @@ class _PlaylistResults extends StatelessWidget {
     required this.api,
     required this.auth,
     required this.player,
+    this.footer,
+    this.embedded = false,
   });
 
   final List<PlaylistSummary> playlists;
   final MusicApi api;
   final AuthController auth;
   final PlayerController player;
+  final Widget? footer;
+
+  /// 嵌入综合搜索等外层滚动列表：不自行滚动、不带外边距。
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return ListView.builder(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      itemCount: playlists.length,
+      padding: embedded
+          ? EdgeInsets.zero
+          : const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      shrinkWrap: embedded,
+      physics: embedded ? const NeverScrollableScrollPhysics() : null,
+      itemCount: playlists.length + (footer != null ? 1 : 0),
       itemBuilder: (context, index) {
+        if (index >= playlists.length) return footer!;
         final playlist = playlists[index];
         final subtitle = [
           if (playlist.subtitle?.isNotEmpty == true) playlist.subtitle!,
@@ -2349,3 +2748,251 @@ class _PlaylistResults extends StatelessWidget {
     );
   }
 }
+
+// ---------------------------------------------------------------------------
+// 综合搜索结果
+// ---------------------------------------------------------------------------
+
+/// 综合搜索结果：单曲 / 歌手 / 专辑 / 歌单分区展示。
+///
+/// 歌曲行复用 [SearchSongRow]（移动端单击即播 / 桌面双击播放+右键菜单），
+/// 歌手/专辑/歌单分区复用既有结果列表（embedded 模式，不自行滚动），
+/// 点击跳转与四类分类 tab 完全一致。
+class _ComprehensiveResults extends StatelessWidget {
+  const _ComprehensiveResults({
+    required this.result,
+    required this.api,
+    required this.auth,
+    required this.player,
+    required this.onPlay,
+    required this.isLiked,
+    required this.onLikeTap,
+    required this.onViewArtist,
+    this.footer,
+  });
+
+  final SearchAggregateResult result;
+  final MusicApi api;
+  final AuthController auth;
+  final PlayerController player;
+  final void Function(Song song) onPlay;
+  final bool Function(Song song) isLiked;
+  final void Function(Song song) onLikeTap;
+  final void Function(Song song) onViewArtist;
+  final Widget? footer;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final isDesktop = isDesktopFormFactor;
+    final children = <Widget>[];
+
+    Widget sectionHeader(String title, String countText) {
+      final horizontal = isDesktop ? 16.0 : 18.0;
+      return Padding(
+        padding: EdgeInsets.fromLTRB(horizontal, 10, horizontal, 2),
+        child: AppSectionHeader(
+          title: title,
+          action: Text(
+            countText,
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: colorScheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (result.songs.isNotEmpty) {
+      children.add(sectionHeader('单曲', '${result.songs.length} 首'));
+      if (isDesktop) {
+        children.add(
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(
+              children: [
+                Container(
+                  color: colorScheme.surface,
+                  child: const DesktopSongTableHeader(
+                    selecting: false,
+                    allSelected: false,
+                    onToggleSelectAll: null,
+                  ),
+                ),
+                for (var i = 0; i < result.songs.length; i++)
+                  SearchSongRow(
+                    song: result.songs[i],
+                    index: i + 1,
+                    onPlay: onPlay,
+                    isLiked: isLiked,
+                    onLikeTap: onLikeTap,
+                    auth: auth,
+                    player: player,
+                    onViewArtist: onViewArtist,
+                  ),
+              ],
+            ),
+          ),
+        );
+      } else {
+        children.add(
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            child: Column(
+              children: [
+                for (final song in result.songs) ...[
+                  SearchSongRow(
+                    song: song,
+                    onPlay: onPlay,
+                    isLiked: isLiked,
+                    onLikeTap: onLikeTap,
+                    auth: auth,
+                    player: player,
+                    onViewArtist: onViewArtist,
+                  ),
+                  const SizedBox(height: 2),
+                ],
+              ],
+            ),
+          ),
+        );
+      }
+    }
+
+    if (result.artists.isNotEmpty) {
+      children.add(sectionHeader('歌手', '${result.artists.length} 位'));
+      children.add(
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: _ArtistResults(
+            artists: result.artists,
+            api: api,
+            auth: auth,
+            player: player,
+            embedded: true,
+          ),
+        ),
+      );
+    }
+
+    if (result.albums.isNotEmpty) {
+      children.add(sectionHeader('专辑', '${result.albums.length} 张'));
+      children.add(
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: _AlbumResults(
+            albums: result.albums,
+            api: api,
+            auth: auth,
+            player: player,
+            embedded: true,
+          ),
+        ),
+      );
+    }
+
+    if (result.playlists.isNotEmpty) {
+      children.add(sectionHeader('歌单', '${result.playlists.length} 个'));
+      children.add(
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: _PlaylistResults(
+            playlists: result.playlists,
+            api: api,
+            auth: auth,
+            player: player,
+            embedded: true,
+          ),
+        ),
+      );
+    }
+
+    if (footer != null) {
+      children.add(
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          child: footer!,
+        ),
+      );
+    }
+
+    return ListView(
+      padding: const EdgeInsets.only(top: 4, bottom: 160),
+      children: children,
+    );
+  }
+}
+
+/// 分页页脚：加载更多 / 加载中 / 失败点击重试。
+class _SearchLoadMoreFooter extends StatelessWidget {
+  const _SearchLoadMoreFooter({
+    required this.loading,
+    required this.failed,
+    required this.onTap,
+  });
+
+  final bool loading;
+  final bool failed;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    if (loading) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 18),
+        child: Center(
+          child: SizedBox(
+            width: 20,
+            height: 20,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: colorScheme.primary,
+            ),
+          ),
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Center(
+        child: failed
+            ? TextButton.icon(
+                onPressed: onTap,
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('加载失败，点击重试'),
+              )
+            : TextButton.icon(
+                onPressed: onTap,
+                icon: const Icon(Icons.expand_more_rounded, size: 18),
+                label: const Text('加载更多'),
+              ),
+      ),
+    );
+  }
+}
+
+String _songKey(Song song) => song.hash.isNotEmpty ? song.hash : song.id;
+
+String _artistKey(SearchArtistResult artist) =>
+    artist.id.isNotEmpty ? 'id:${artist.id}' : 'name:${artist.name}';
+
+String _albumKey(SearchAlbumResult album) => album.albumId;
+
+String _playlistKey(PlaylistSummary playlist) => playlist.id;
+
+List<T> _mergeUnique<T>(
+  List<T> current,
+  List<T> incoming,
+  String Function(T item) keyOf,
+) {
+  final seen = current.map(keyOf).toSet();
+  final merged = <T>[...current];
+  for (final item in incoming) {
+    if (seen.add(keyOf(item))) merged.add(item);
+  }
+  return merged;
+}
+
