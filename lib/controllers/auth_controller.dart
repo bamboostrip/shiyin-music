@@ -9,13 +9,15 @@ import '../core/api_client.dart';
 import '../models/music_models.dart';
 import '../services/app_log_service.dart';
 import '../services/cache_service.dart';
+import '../services/device_init_service.dart';
 import '../services/music_api.dart';
 import '../services/network_monitor.dart';
 import '../services/prefs_write.dart';
 import '../services/vip_background_task.dart';
 
 class AuthController extends ChangeNotifier {
-  AuthController(this._api, this._cacheService) {
+  AuthController(this._api, this._cacheService, {DeviceInitService? deviceInit})
+    : _deviceInitOverride = deviceInit {
     _vipBackgroundTask.onClaimSuccess = () => refreshProfile(silent: true);
     // 断网启动时 refreshProfile（含 VIP 状态查询）与每日 VIP 领取都会失败，
     // 且没有其他时机补跑；恢复网络后静默刷新用户数据并补跑领取任务
@@ -54,6 +56,9 @@ class AuthController extends ChangeNotifier {
   static const _legacyLikedFileIdsKey = 'shiyin_liked_fileids';
   final MusicApi _api;
   final CacheService _cacheService;
+  final DeviceInitService? _deviceInitOverride;
+  late final DeviceInitService _deviceInit =
+      _deviceInitOverride ?? DeviceInitService(_api);
   late final VipBackgroundTask _vipBackgroundTask = VipBackgroundTask(_api);
 
   /// 自动领取 VIP 任务，供设置页绑定开关 / 立即领取 / 状态展示。
@@ -675,6 +680,9 @@ class AuthController extends ChangeNotifier {
       );
 
       if (!restored.isValid) {
+        // 确认没有可恢复的本地会话后再触发匿名设备初始化：不 await、失败
+        // 静默；放在首次资料检测前，满足启动时调用一次。
+        _triggerDeviceInit(null);
         return;
       }
 
@@ -705,6 +713,11 @@ class AuthController extends ChangeNotifier {
 
       session = restored;
       _api.setSession(restored);
+      // 会话已写入客户端后再触发设备初始化：/register/dev 会用当前会话凭证
+      // 注册并把新 dfid/mid/uuid 写回该会话，必须先 setSession，避免 store
+      // 与 prefs 不一致时用空/匿名凭证注册并污染错误会话。不 await、失败
+      // 静默；按账号去重，放在 refreshProfile（用户资料检测）之前。
+      _triggerDeviceInit(restored.userId);
 
       try {
         final refreshed = await _api.refreshToken();
@@ -822,6 +835,7 @@ class AuthController extends ChangeNotifier {
       }
       this.session = session;
       _api.setSession(session);
+      _triggerDeviceInit(session.userId);
       // 新身份接管：先作废旧账号的在途任务（代次 +1）并清空随账号变化
       // 的内存态。否则「添加账号」时上一账号的昵称/歌单/红心会一直显示到
       // 新账号刷新完成，且旧账号在途的刷新会写进新账号的缓存。
@@ -922,6 +936,7 @@ class AuthController extends ChangeNotifier {
       }
       session = nextSession;
       _api.setSession(nextSession);
+      _triggerDeviceInit(nextSession.userId);
       // 仅在新会话确实拿到后才作废旧任务/清内存：失败或要求选账号的
       // 路径不能动当前账号的状态（否则界面瞬间空白）。
       _accountGeneration++;
@@ -1034,6 +1049,18 @@ class AuthController extends ChangeNotifier {
   /// 被清空」（登出后旧响应同样不得落地）。
   bool _sameAccount(int gen, String? uid) =>
       gen == _accountGeneration && session?.userId == uid;
+
+  /// 触发一次设备初始化（GET /register/dev）。
+  ///
+  /// 不 await、不阻塞登录/启动；[DeviceInitService] 内部按账号去重并吞掉所有
+  /// 异常（失败只记日志），这里再兜一层同步异常，保证绝不影响登录/恢复流程。
+  void _triggerDeviceInit(String? userId) {
+    try {
+      unawaited(_deviceInit.ensureInitialized(userId));
+    } catch (error) {
+      debugPrint('[时音][auth] 触发设备初始化失败（忽略）: $error');
+    }
+  }
 
   /// 清空所有「随账号变化」的内存态。切号/新登录时必须在加载新账号数据
   /// 之前调用：否则上一账号的昵称/头像/VIP/歌单/红心会残留在界面上
@@ -1249,6 +1276,7 @@ class AuthController extends ChangeNotifier {
       );
       session = adopted;
       _api.setSession(adopted);
+      _triggerDeviceInit(targetUserId);
       // 换人：旧全局红心键属于上一个账号，丢弃（理由见 _retireLegacyLikedKeys）。
       await _retireLegacyLikedKeys();
       await prefs.setStringIfChanged(_tokenKey, adopted.token ?? '');
@@ -1983,6 +2011,10 @@ class AuthController extends ChangeNotifier {
     // 先捕获 uid 与按用户键：session 置空后 getter 全部退到 'default'，
     // 之前那样写会清错键，把真正账号的缓存留在盘上（多账号下就是脏缓存）。
     final uid = session?.userId;
+    // 登出会清空 Rust 会话里的设备指纹（dfid 重置为 "-"）：释放该账号的去重
+    // 占位，保证同一账号重新登录后能重新完成设备注册；登出前的重复通知/刷新
+    // 不会重复触发。
+    if (uid != null && uid.isNotEmpty) _deviceInit.forget(uid);
     // 登出/移除后，在途的每日领取仍可能完成并回调 onClaimSuccess →
     // refreshProfile。把身份快照置空让它丢弃结果，并停掉自动领取：
     // 否则资料/领取状态会写进未登录态（'default' 桶）。

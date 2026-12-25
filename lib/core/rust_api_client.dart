@@ -97,7 +97,17 @@ class RustApiClient implements ApiClientInterface {
   /// 播放主链路统一超时：Rust 引擎弱网下可能不返回，不加超时 playSong
   /// 会无限挂起，智能降级/重试拿不到错误。取 20s 给长尾留余量；
   /// 超时转为 408 ApiException 进正常错误处理链。
-  static const Duration _requestTimeout = Duration(seconds: 20);
+  static const Duration defaultRequestTimeout = Duration(seconds: 20);
+
+  /// 听歌识曲（POST /audio/match）专用超时：PCM 上传指纹比对耗时远超普通
+  /// 请求（旧 FRB 路径特意不加超时，Rust 识曲上传约 2–15s，10s PCM 经
+  /// base64 约 213KB）；沿用 20s 会在弱网误杀，放宽到 90s。
+  static const Duration audioMatchTimeout = Duration(seconds: 90);
+
+  /// 路径级请求超时：`/audio/match` 使用 [audioMatchTimeout]，其余路径统一
+  /// [defaultRequestTimeout]。抽成静态纯函数便于单测覆盖。
+  static Duration timeoutForPath(String path) =>
+      path.trim() == '/audio/match' ? audioMatchTimeout : defaultRequestTimeout;
 
   /// 超过该长度的响应体交给后台 isolate 解析。大响应（电台分类目录等
   /// 可达数百 KB）在主 isolate 上 jsonDecode 会同步卡住 UI 线程数百毫秒，
@@ -138,7 +148,7 @@ class RustApiClient implements ApiClientInterface {
         path: path,
         query: queryJson,
         body: bodyJson,
-      ).timeout(_requestTimeout);
+      ).timeout(timeoutForPath(path));
       if (result.isEmpty || result == 'null') return null;
       final decoded = await _decodeBody(result);
       return unwrap ? unwrapData(decoded) : decoded;
@@ -162,7 +172,8 @@ class RustApiClient implements ApiClientInterface {
 
   /// 听歌识曲:上传 8000Hz/16bit/单声道 PCM,返回按匹配度降序的候选。
   /// 透传 Rust identifyMusic(Err 会抛异常,由上层处理),不包 try、不加
-  /// 超时——指纹上传比对耗时远超普通请求,复用 _requestTimeout(20s)会误杀。
+  /// 超时——指纹上传比对耗时远超普通请求,复用 defaultRequestTimeout(20s)
+  /// 会误杀（engine /audio/match 路径已由 [timeoutForPath] 放宽到 90s）。
   Future<List<IdentifyCandidate>> identify(Uint8List pcm) =>
       identifyMusic(engine: _engine, pcm: pcm);
 

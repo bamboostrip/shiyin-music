@@ -50,7 +50,7 @@ enum _IdentifyPhase {
 /// 状态机 listening → matching → done/empty/error:
 /// - 打开页面即开始采集,满 10s 自动提交或随时点"立即识别"手动提交;
 /// - matching 阶段 `stopAndCollect` 取末段 PCM(空/过短直接空态,不发请求),
-///   再经 [IdentifyService.identify] 上传识别;
+///   再经 [IdentifyService.identifyWithApi] 上传识别;
 /// - 空态/错误态给"再试一次",回 listening 重新采集;失败页文案保持
 ///   友好口语化,不向用户暴露字节/异常等技术细节(细节只进日志)。
 ///
@@ -274,12 +274,24 @@ class _IdentifyPageState extends State<IdentifyPage>
     }
   }
 
-  /// 生产识别路径:全局单例客户端(内部缓存,勿重复 init)+ 服务静态方法。
+  /// 生产识别路径：统一走 [IdentifyService.identifyWithApi]（经
+  /// MusicApi.audioMatch → engine /audio/match）；页面已注入 [widget.musicApi]
+  /// 时直接复用。兼容旧测试/调用方注入的 [widget.api]（RustApiClient）：
+  /// 仍走 FRB 识曲；两者都缺省时懒创建 MusicApi 包装全局单例客户端
+  /// （内部缓存，勿重复 init）。
   Future<List<({Song song, double confidence})>> _defaultIdentify(
     Uint8List pcm,
   ) async {
-    final api = widget.api ?? await RustApiClient.getInstance();
-    return IdentifyService.identify(api, pcm);
+    final musicApi = widget.musicApi;
+    if (musicApi != null) {
+      return IdentifyService.identifyWithApi(musicApi, pcm);
+    }
+    final legacyApi = widget.api;
+    if (legacyApi != null) {
+      return IdentifyService.identify(legacyApi, pcm);
+    }
+    final client = await RustApiClient.getInstance();
+    return IdentifyService.identifyWithApi(MusicApi(client), pcm);
   }
 
   void _showError(Object error) {
