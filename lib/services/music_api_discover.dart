@@ -11,7 +11,7 @@ mixin _MusicApiDiscover on _MusicApiBase {
       'page': page,
       'pagesize': pageSize,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// AI 推荐（`GET /ai/recommend`）。
@@ -19,31 +19,31 @@ mixin _MusicApiDiscover on _MusicApiBase {
     final raw = await _client.get('/ai/recommend', {
       'album_audio_ids': albumAudioIds,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 每日风格推荐（`GET /everyday/style/recommend`）。
   Future<Map<String, dynamic>> everydayStyleRecommend() async {
     final raw = await _client.get('/everyday/style/recommend');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 乐库首页（`GET /yueku`）。
   Future<Map<String, dynamic>> yueku() async {
     final raw = await _client.get('/yueku');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 乐库 Banner（`GET /yueku/banner`）。
   Future<Map<String, dynamic>> yuekuBanner() async {
     final raw = await _client.get('/yueku/banner');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 乐库 FM（`GET /yueku/fm`）。
   Future<Map<String, dynamic>> yuekuFm() async {
     final raw = await _client.get('/yueku/fm');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 概念版推荐卡（`GET /top/card/youth`）；[cardId] 默认 3005。
@@ -57,19 +57,19 @@ mixin _MusicApiDiscover on _MusicApiBase {
       'pagesize': pageSize,
       if (tagId != null && tagId.isNotEmpty) 'tagid': tagId,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// IP 榜（`GET /top/ip`）。
   Future<Map<String, dynamic>> topIp() async {
     final raw = await _client.get('/top/ip');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// PC 电台（`GET /pc/diantai`）。
   Future<Map<String, dynamic>> pcDiantai() async {
     final raw = await _client.get('/pc/diantai');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 刷歌池（`GET /brush`）。
@@ -81,7 +81,7 @@ mixin _MusicApiDiscover on _MusicApiBase {
       'song_pool_id': songPoolId,
       'mode': mode,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 每日历史（`POST /everyday/history`）。
@@ -101,12 +101,12 @@ mixin _MusicApiDiscover on _MusicApiBase {
         if (date != null && date.isNotEmpty) 'date': date,
       },
     );
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 每日好友（`POST /everyday/friend`）。
   Future<Map<String, dynamic>> everydayFriend() async {
     final raw = await _client.post('/everyday/friend');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 }

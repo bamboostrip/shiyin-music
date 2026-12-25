@@ -178,7 +178,7 @@ mixin _MusicApiAuth on _MusicApiBase {
   /// 服务端当前时间（`POST /server/now`）。
   Future<Map<String, dynamic>> serverNow() async {
     final raw = await _client.post('/server/now');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 设备注册（`GET /register/dev`）：已注册或注册成功返回 true。

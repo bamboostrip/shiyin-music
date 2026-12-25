@@ -11,7 +11,7 @@ mixin _MusicApiAudio on _MusicApiBase {
       'album_id': albumId,
       if (fields != null && fields.isNotEmpty) 'fields': fields,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   // ----- 排行榜辅助 -----
@@ -29,13 +29,13 @@ mixin _MusicApiAudio on _MusicApiBase {
       'album_img': albumImg,
       'zone': zone,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 榜单顶部信息（`GET /rank/top`）。
   Future<Map<String, dynamic>> rankTop() async {
     final raw = await _client.get('/rank/top');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 榜单往期列表（`GET /rank/vol`）。
@@ -44,7 +44,7 @@ mixin _MusicApiAudio on _MusicApiBase {
       'rank_id': rankId,
       'rank_cid': ?rankCid,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   // ----- 音频 -----
@@ -52,7 +52,7 @@ mixin _MusicApiAudio on _MusicApiBase {
   /// 音频基础信息（`GET /audio`）。
   Future<Map<String, dynamic>> audioInfo(String hash) async {
     final raw = await _client.get('/audio', {'hash': hash});
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 相关音频（`GET /audio/related`）。
@@ -74,7 +74,7 @@ mixin _MusicApiAudio on _MusicApiBase {
       'show_type': showType,
       'show_detail': showDetail,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 伴奏匹配（`GET /audio/accompany/matching`）。
@@ -88,7 +88,7 @@ mixin _MusicApiAudio on _MusicApiBase {
       'mixId': ?mixId,
       if (fileName != null && fileName.isNotEmpty) 'fileName': fileName,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 听歌识曲：PCM 自动 base64 编码后放入 query `pcm`（POST /audio/match）。
@@ -97,7 +97,7 @@ mixin _MusicApiAudio on _MusicApiBase {
       '/audio/match',
       query: {'pcm': base64Encode(pcm)},
     );
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// KTV 总数（`GET /audio/ktv/total`）。
@@ -112,7 +112,7 @@ mixin _MusicApiAudio on _MusicApiBase {
       if (singerName != null && singerName.isNotEmpty)
         'singerName': singerName,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 歌曲榜单信息（`GET /song/ranking`）。
@@ -120,7 +120,7 @@ mixin _MusicApiAudio on _MusicApiBase {
     final raw = await _client.get('/song/ranking', {
       'album_audio_id': albumAudioId,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 歌曲榜单筛选（`GET /song/ranking/filter`）。
@@ -134,7 +134,7 @@ mixin _MusicApiAudio on _MusicApiBase {
       'page': page,
       'pagesize': pageSize,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// KMR 音频 MV（`GET /kmr/audio/mv`）。
@@ -146,7 +146,7 @@ mixin _MusicApiAudio on _MusicApiBase {
       'album_audio_id': albumAudioIds,
       if (fields != null && fields.isNotEmpty) 'fields': fields,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// KMR 音频（`GET /kmr/audio`）。
@@ -158,7 +158,7 @@ mixin _MusicApiAudio on _MusicApiBase {
       'album_audio_id': albumAudioIds,
       if (fields != null && fields.isNotEmpty) 'fields': fields,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 权限精简信息（`GET /privilege/lite`）。
@@ -170,7 +170,7 @@ mixin _MusicApiAudio on _MusicApiBase {
       'hash': hash,
       if (albumIds != null && albumIds.isNotEmpty) 'album_id': albumIds,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 歌曲图片（`GET /images`）。
@@ -187,7 +187,7 @@ mixin _MusicApiAudio on _MusicApiBase {
         'album_audio_id': albumAudioIds,
       'count': count,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 音频图片（`GET /images/audio`）。
@@ -206,7 +206,7 @@ mixin _MusicApiAudio on _MusicApiBase {
       if (fileNames != null && fileNames.isNotEmpty) 'filename': fileNames,
       'count': count,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 新版播放地址（`GET /song/url/new`）。
@@ -221,6 +221,6 @@ mixin _MusicApiAudio on _MusicApiBase {
         'album_audio_id': albumAudioId,
       'free_part': freePart,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 }

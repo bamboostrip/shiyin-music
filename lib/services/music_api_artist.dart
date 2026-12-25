@@ -253,7 +253,7 @@ mixin _MusicApiArtist on _MusicApiBase {
         'opt_sort': optSort,
       },
     );
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 歌手荣誉（`POST /artist/honour`）。
@@ -266,7 +266,7 @@ mixin _MusicApiArtist on _MusicApiBase {
       '/artist/honour',
       query: {'id': id, 'page': page, 'pagesize': pageSize},
     );
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 歌手列表（`GET /artist/lists`）。
@@ -282,7 +282,7 @@ mixin _MusicApiArtist on _MusicApiBase {
       'type': type,
       'hotsize': hotSize,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 歌手分类列表（`GET /singer/list`）。
@@ -296,7 +296,7 @@ mixin _MusicApiArtist on _MusicApiBase {
       'type': type,
       'hotsize': hotSize,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 歌手视频（`GET /artist/videos`）。
@@ -312,19 +312,19 @@ mixin _MusicApiArtist on _MusicApiBase {
       'pagesize': pageSize,
       'tag': tag,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 歌手扩展图片（`GET /artist/extend`）。
   Future<Map<String, dynamic>> artistExtendImages(String authorId) async {
     final raw = await _client.get('/artist/extend', {'author_id': authorId});
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 专辑商城（`GET /album/shop`）。
   Future<Map<String, dynamic>> albumShop() async {
     final raw = await _client.get('/album/shop');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 当前用户是否已关注指定歌手。

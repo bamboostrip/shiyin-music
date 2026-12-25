@@ -5,13 +5,13 @@ mixin _MusicApiMedia on _MusicApiBase {
   /// 视频详情（`GET /video/detail`）。
   Future<Map<String, dynamic>> videoDetail(String id) async {
     final raw = await _client.get('/video/detail', {'id': id});
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 视频播放地址（`GET /video/url`）。
   Future<Map<String, dynamic>> videoUrl(String hash) async {
     final raw = await _client.get('/video/url', {'hash': hash});
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   // ----- 长音频 -----
@@ -21,7 +21,7 @@ mixin _MusicApiMedia on _MusicApiBase {
     final raw = await _client.get('/longaudio/album/detail', {
       'album_id': albumId,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 长音频专辑曲目（`GET /longaudio/album/audios`）。
@@ -35,7 +35,7 @@ mixin _MusicApiMedia on _MusicApiBase {
       'page': page,
       'pagesize': pageSize,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 长音频每日推荐（`GET /longaudio/daily/recommend`）。
@@ -47,25 +47,25 @@ mixin _MusicApiMedia on _MusicApiBase {
       'page': page,
       'pagesize': pageSize,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 长音频排行榜推荐（`GET /longaudio/rank/recommend`）。
   Future<Map<String, dynamic>> longAudioRankRecommend() async {
     final raw = await _client.get('/longaudio/rank/recommend');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 长音频会员推荐（`GET /longaudio/vip/recommend`）。
   Future<Map<String, dynamic>> longAudioVipRecommend() async {
     final raw = await _client.get('/longaudio/vip/recommend');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 长音频每周推荐（`GET /longaudio/week/recommend`）。
   Future<Map<String, dynamic>> longAudioWeekRecommend() async {
     final raw = await _client.get('/longaudio/week/recommend');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   // ----- IP -----
@@ -83,13 +83,13 @@ mixin _MusicApiMedia on _MusicApiBase {
       'page': page,
       'pagesize': pageSize,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// IP 详情（`GET /ip/detail`）。
   Future<Map<String, dynamic>> ipDetail(String id) async {
     final raw = await _client.get('/ip/detail', {'id': id});
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// IP 歌单（`GET /ip/playlist`）。
@@ -103,19 +103,19 @@ mixin _MusicApiMedia on _MusicApiBase {
       'page': page,
       'pagesize': pageSize,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// IP 专区（`GET /ip/zone`）。
   Future<Map<String, dynamic>> ipZone() async {
     final raw = await _client.get('/ip/zone');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// IP 专区首页（`GET /ip/zone/home`）。
   Future<Map<String, dynamic>> ipZoneHome(String id) async {
     final raw = await _client.get('/ip/zone/home', {'id': id});
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   // ----- 场景 -----
@@ -123,7 +123,7 @@ mixin _MusicApiMedia on _MusicApiBase {
   /// 场景列表（`GET /scene/lists`）。
   Future<Map<String, dynamic>> sceneLists() async {
     final raw = await _client.get('/scene/lists');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 场景音频列表（`GET /scene/audio/list`）。
@@ -141,7 +141,7 @@ mixin _MusicApiMedia on _MusicApiBase {
       'page': page,
       'pagesize': pageSize,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 场景合集列表（`GET /scene/collection/list`）。
@@ -155,7 +155,7 @@ mixin _MusicApiMedia on _MusicApiBase {
       'page': page,
       'pagesize': pageSize,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 场景列表 v2（`GET /scene/lists/v2`）；[sort] 默认 `rec`。
@@ -171,13 +171,13 @@ mixin _MusicApiMedia on _MusicApiBase {
       'pagesize': pageSize,
       'sort': sort,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 场景模块（`GET /scene/module`）。
   Future<Map<String, dynamic>> sceneModule(String sceneId) async {
     final raw = await _client.get('/scene/module', {'id': sceneId});
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 场景模块信息（`GET /scene/module/info`）。
@@ -189,7 +189,7 @@ mixin _MusicApiMedia on _MusicApiBase {
       'id': sceneId,
       'module_id': moduleId,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 场景音乐（`GET /scene/music`）。
@@ -203,7 +203,7 @@ mixin _MusicApiMedia on _MusicApiBase {
       'page': page,
       'pagesize': pageSize,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 场景视频列表（`GET /scene/video/list`）。
@@ -217,7 +217,7 @@ mixin _MusicApiMedia on _MusicApiBase {
       'page': page,
       'pagesize': pageSize,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   // ----- 主题 -----
@@ -225,19 +225,19 @@ mixin _MusicApiMedia on _MusicApiBase {
   /// 主题音乐（`GET /theme/music`）。
   Future<Map<String, dynamic>> themeMusic(String ids) async {
     final raw = await _client.get('/theme/music', {'ids': ids});
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 主题歌单（`GET /theme/playlist`）。
   Future<Map<String, dynamic>> themePlaylists() async {
     final raw = await _client.get('/theme/playlist');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 主题音乐详情（`GET /theme/music/detail`）。
   Future<Map<String, dynamic>> themeMusicDetail(String id) async {
     final raw = await _client.get('/theme/music/detail', {'id': id});
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 主题歌单曲目（`GET /theme/playlist/track`）。
@@ -245,6 +245,6 @@ mixin _MusicApiMedia on _MusicApiBase {
     final raw = await _client.get('/theme/playlist/track', {
       'theme_id': themeId,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 }

@@ -72,6 +72,17 @@ abstract class _MusicApiBase {
     return null;
   }
 
+  /// 将 Raw 透传响应归一化为 Map。
+  ///
+  /// 传输层会把 `{status, data}` 中的结构化 `data` 解包成根（数组会变成裸
+  /// `List`），而 `asMap(List)` 返回空表，导致所有数组型 Raw 接口在真实
+  /// 通道里静默丢数据。这里统一包成 `{'data': raw}`，与未解包信封形态及既有
+  /// 解析器的 `data` 分支保持一致；Map 响应原样透传。
+  Map<String, dynamic> _asRawMap(Object? raw) {
+    if (raw is List) return {'data': raw};
+    return asMap(raw);
+  }
+
   /// 写操作统一信封校验：成功条件为 `status` 为 1/200 或缺省，且
   /// `err_code`/`error_code`/`errcode`/`errorCode`/`errCode` 错误码为 0
   /// 或缺省；否则抛 [ApiException]。

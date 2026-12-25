@@ -30,7 +30,7 @@ mixin _MusicApiSong on _MusicApiBase {
       'show_hotword_list': 1,
       if (hash != null && hash.isNotEmpty) 'hash': hash,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 歌曲最热评论。
@@ -143,7 +143,7 @@ mixin _MusicApiSong on _MusicApiBase {
       'show_classify': showClassify,
       'show_hotword_list': showHotwordList,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 专辑评论（`GET /comment/album`）。
@@ -161,7 +161,7 @@ mixin _MusicApiSong on _MusicApiBase {
       'show_classify': showClassify,
       'show_hotword_list': showHotwordList,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 评论数量（`GET /comment/count`）。
@@ -173,7 +173,7 @@ mixin _MusicApiSong on _MusicApiBase {
       if (hash != null && hash.isNotEmpty) 'hash': hash,
       if (specialId != null && specialId.isNotEmpty) 'special_id': specialId,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 楼层评论（`GET /comment/floor`）。
@@ -199,7 +199,7 @@ mixin _MusicApiSong on _MusicApiBase {
       'show_hotword_list': showHotwordList,
       if (code != null && code.isNotEmpty) 'code': code,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 歌曲评论分类（`GET /comment/music/classify`）。
@@ -217,7 +217,7 @@ mixin _MusicApiSong on _MusicApiBase {
       'pagesize': pageSize,
       'sort': sort,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 歌曲评论热词（`GET /comment/music/hotword`）。
@@ -233,7 +233,7 @@ mixin _MusicApiSong on _MusicApiBase {
       'page': page,
       'pagesize': pageSize,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 评论响应统一校验：保留既有 [musicComments] 行为（失败且无评论列表时

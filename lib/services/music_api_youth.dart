@@ -11,7 +11,7 @@ mixin _MusicApiYouth on _MusicApiBase {
       'page': page,
       'pagesize': pageSize,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 概念版频道推荐（`GET /youth/channel/amway`）。
@@ -21,7 +21,7 @@ mixin _MusicApiYouth on _MusicApiBase {
     final raw = await _client.get('/youth/channel/amway', {
       'global_collection_id': globalCollectionId,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 概念版频道详情（`POST /youth/channel/detail`）。
@@ -32,7 +32,7 @@ mixin _MusicApiYouth on _MusicApiBase {
       '/youth/channel/detail',
       query: {'global_collection_id': globalCollectionIds},
     );
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 相似频道（`POST /youth/channel/similar`）。
@@ -41,7 +41,7 @@ mixin _MusicApiYouth on _MusicApiBase {
       '/youth/channel/similar',
       query: {'channel_id': channelId},
     );
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 概念版频道歌曲（`GET /youth/channel/song`）。
@@ -55,7 +55,7 @@ mixin _MusicApiYouth on _MusicApiBase {
       'page': page,
       'pagesize': pageSize,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 概念版频道歌曲详情（`GET /youth/channel/song/detail`）。
@@ -67,7 +67,7 @@ mixin _MusicApiYouth on _MusicApiBase {
       'global_collection_id': globalCollectionId,
       'fileid': fileid,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 订阅 / 取消订阅概念版频道（`POST /youth/channel/sub`）。
@@ -82,19 +82,19 @@ mixin _MusicApiYouth on _MusicApiBase {
       query: {'global_collection_id': globalCollectionId, 't': t},
     );
     _ensureWriteSuccess(raw, t == 0 ? '取消订阅频道' : '订阅频道');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 概念版动态（`GET /youth/dynamic`）。
   Future<Map<String, dynamic>> youthDynamic() async {
     final raw = await _client.get('/youth/dynamic');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 概念版最近动态（`GET /youth/dynamic/recent`）。
   Future<Map<String, dynamic>> youthDynamicRecent() async {
     final raw = await _client.get('/youth/dynamic/recent');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 上报概念版收听歌曲（`POST /youth/listen/song`）。
@@ -109,13 +109,13 @@ mixin _MusicApiYouth on _MusicApiBase {
       query: {'mixsongid': mixSongId},
     );
     _ensureWriteSuccess(raw, '上报收听歌曲');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 概念版联合会员（`GET /youth/union/vip`）。
   Future<Map<String, dynamic>> youthUnionVip() async {
     final raw = await _client.get('/youth/union/vip');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 概念版用户歌曲（`GET /youth/user/song`）。
@@ -131,13 +131,13 @@ mixin _MusicApiYouth on _MusicApiBase {
       'pagesize': pageSize,
       'type': listType,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 上报概念版会员广告播放（`POST /youth/vip`）；失败信封抛 [ApiException]。
   Future<Map<String, dynamic>> youthVip() async {
     final raw = await _client.postEnvelope('/youth/vip');
     _ensureWriteSuccess(raw, '上报会员广告播放');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 }

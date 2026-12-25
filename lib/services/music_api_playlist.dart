@@ -418,7 +418,7 @@ mixin _MusicApiPlaylist on _MusicApiBase {
         'singer_id': ?singerId,
       },
     );
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   Future<void> deletePlaylist(String listId) async {
@@ -476,7 +476,7 @@ mixin _MusicApiPlaylist on _MusicApiBase {
   /// 歌单合集（`GET /sheet/collection`）；[position] 默认 2。
   Future<Map<String, dynamic>> sheetCollection({int position = 2}) async {
     final raw = await _client.get('/sheet/collection', {'position': position});
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 歌单合集详情（`GET /sheet/collection/detail`）。
@@ -488,7 +488,7 @@ mixin _MusicApiPlaylist on _MusicApiBase {
       'collection_id': collectionId,
       'page': page,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 歌单详情（`GET /sheet/detail`）。
@@ -500,13 +500,13 @@ mixin _MusicApiPlaylist on _MusicApiBase {
       'id': id,
       if (source != null && source.isNotEmpty) 'source': source,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 热门歌单（`GET /sheet/hot`）；[opernType] 默认 1。
   Future<Map<String, dynamic>> sheetHot({int opernType = 1}) async {
     final raw = await _client.get('/sheet/hot', {'opern_type': opernType});
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 歌单列表（`GET /sheet/list`）。
@@ -523,13 +523,13 @@ mixin _MusicApiPlaylist on _MusicApiBase {
       'page': page,
       'pagesize': pageSize,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 歌单标签（`GET /playlist/tags`）。
   Future<Map<String, dynamic>> playlistTags() async {
     final raw = await _client.get('/playlist/tags');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 歌单音效列表（`GET /playlist/effect`）。
@@ -541,7 +541,7 @@ mixin _MusicApiPlaylist on _MusicApiBase {
       'page': page,
       'pagesize': pageSize,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 歌单写操作统一校验：成功 status 为 1/200 且 error_code 为 0/缺省。

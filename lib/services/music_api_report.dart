@@ -50,13 +50,13 @@ mixin _MusicApiReport on _MusicApiBase {
   /// 获取概念版听歌排行。
   Future<Map<String, dynamic>> youthListenRank({int type = 0}) async {
     final raw = await _client.get('/youth/listen/rank', {'type': type});
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 获取概念版听歌排行总数。
   Future<Map<String, dynamic>> youthListenRankTotal() async {
     final raw = await _client.get('/youth/listen/rank/total');
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 上报 CSCC 听歌事件；[event] 仅允许 `start`（开始播放）或 `end`（结束播放）。
@@ -100,13 +100,13 @@ mixin _MusicApiReport on _MusicApiBase {
     final raw = await _client.get('/user/history', {
       if (bp != null && bp.isNotEmpty) 'bp': bp,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 普通用户听歌排行（`GET /user/listen`）。
   Future<Map<String, dynamic>> userListenRank({int type = 0}) async {
     final raw = await _client.get('/user/listen', {'type': type});
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 关注歌手的新歌消息（`GET /user/follow/message`）。
@@ -118,7 +118,7 @@ mixin _MusicApiReport on _MusicApiBase {
       'artistId': artistId,
       'pagesize': pageSize,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 用户收藏的视频（`GET /user/video/collect`）。
@@ -130,13 +130,13 @@ mixin _MusicApiReport on _MusicApiBase {
       'page': page,
       'pagesize': pageSize,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 用户点赞的视频（`GET /user/video/love`）。
   Future<Map<String, dynamic>> userVideoLove({int pageSize = 30}) async {
     final raw = await _client.get('/user/video/love', {'pagesize': pageSize});
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 收藏数量（`GET /favorite/count`）。
@@ -144,7 +144,7 @@ mixin _MusicApiReport on _MusicApiBase {
     final raw = await _client.get('/favorite/count', {
       'mixsongids': mixSongIds,
     });
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 
   /// 最近播放歌曲（`POST /lastest/songs/listen`）。
@@ -153,6 +153,6 @@ mixin _MusicApiReport on _MusicApiBase {
       '/lastest/songs/listen',
       query: {'pagesize': pageSize},
     );
-    return asMap(raw);
+    return _asRawMap(raw);
   }
 }
