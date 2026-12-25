@@ -7,9 +7,14 @@ import '../../controllers/player_controller.dart';
 import '../../models/discover_extras.dart';
 import '../../models/song.dart';
 import '../../services/music_api.dart';
+import '../design_tokens.dart';
 import '../player/song_tap_handler.dart';
 import '../widgets/app_feedback.dart';
 import '../widgets/discover_section_widgets.dart';
+import 'media_library_page.dart';
+import 'new_albums_page.dart';
+import 'playlist_square_page.dart';
+import 'youth_page.dart';
 
 /// 「发现」页：集中承载原首页之外的发现类新板块（悦库 / 每日风格推荐 /
 /// AI 推荐 / PC 电台 / 每日好友推荐 / 历史推荐 / Top IP / 青春卡片 /
@@ -626,6 +631,149 @@ class _DiscoverPageState extends State<DiscoverPage> {
   }
 
   // -------------------------------------------------------------------------
+  // 功能入口：媒体库 / 青春 / 歌单广场 · 曲谱 / 全部新碟
+  // -------------------------------------------------------------------------
+
+  bool _openingFeature = false;
+
+  Future<void> _openFeature(Widget Function() builder) async {
+    if (_openingFeature) return;
+    _openingFeature = true;
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => builder()),
+      );
+    } finally {
+      _openingFeature = false;
+    }
+  }
+
+  void _openMediaLibrary() => unawaited(
+    _openFeature(
+      () => MediaLibraryPage(
+        api: widget.api,
+        auth: widget.auth,
+        player: widget.player,
+      ),
+    ),
+  );
+
+  void _openYouth() => unawaited(
+    _openFeature(
+      () => YouthPage(
+        api: widget.api,
+        auth: widget.auth,
+        player: widget.player,
+      ),
+    ),
+  );
+
+  void _openPlaylistSquare() => unawaited(
+    _openFeature(
+      () => PlaylistSquarePage(
+        api: widget.api,
+        auth: widget.auth,
+        player: widget.player,
+      ),
+    ),
+  );
+
+  void _openNewAlbums() => unawaited(
+    _openFeature(
+      () => NewAlbumsPage(
+        api: widget.api,
+        auth: widget.auth,
+        player: widget.player,
+      ),
+    ),
+  );
+
+  Widget _buildFeatureEntries(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
+    Widget tile({
+      required Key key,
+      required IconData icon,
+      required String label,
+      required String caption,
+      required VoidCallback onTap,
+    }) {
+      return Expanded(
+        child: Material(
+          color: colorScheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: key,
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, color: colorScheme.primary, size: 22),
+                  const SizedBox(height: 8),
+                  Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      color: colorScheme.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    caption,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
+      child: Row(
+        children: [
+          tile(
+            key: const Key('discover_entry_media_library'),
+            icon: Icons.video_library_outlined,
+            label: '媒体库',
+            caption: '视频 · 长音频 · IP',
+            onTap: _openMediaLibrary,
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          tile(
+            key: const Key('discover_entry_youth'),
+            icon: Icons.auto_awesome_outlined,
+            label: '青春',
+            caption: '频道 · 动态',
+            onTap: _openYouth,
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          tile(
+            key: const Key('discover_entry_playlist_square'),
+            icon: Icons.library_music_outlined,
+            label: '歌单广场',
+            caption: '曲谱 · 音效',
+            onTap: _openPlaylistSquare,
+          ),
+        ],
+      ),
+    );
+  }
+
+  // -------------------------------------------------------------------------
   // UI 构建
   // -------------------------------------------------------------------------
 
@@ -734,12 +882,44 @@ class _DiscoverPageState extends State<DiscoverPage> {
   Widget _buildAlbumsSection() {
     final state = _albums;
     final albums = state.data;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     return DiscoverSection(
       key: const Key('discover_section_albums'),
       title: '新碟上架',
       status: state.status,
       errorMessage: state.message,
       onRetry: () => _loadAlbums(),
+      action: state.status == DiscoverSectionStatus.ready
+          ? InkWell(
+              key: const Key('discover_albums_more'),
+              borderRadius: BorderRadius.circular(AppRadius.sm),
+              onTap: _openNewAlbums,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 6,
+                  vertical: 4,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '全部',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colorScheme.primary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 18,
+                      color: colorScheme.primary,
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : null,
       child: albums == null
           ? null
           : DiscoverCoverRail<DiscoverAlbum>(
@@ -881,6 +1061,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
           key: const Key('discover_scroll_view'),
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
+            SliverToBoxAdapter(child: _buildFeatureEntries(context)),
             if (allEmpty)
               const SliverFillRemaining(
                 hasScrollBody: false,
