@@ -96,26 +96,52 @@ class CommentHotWord {
 
   factory CommentHotWord.fromJson(Map<String, dynamic> json) {
     return CommentHotWord(
-      content: asString(json['content']),
-      count: asInt(json['count']),
+      content:
+          asString(json['content']) ??
+          asString(json['word']) ??
+          asString(json['hot_word']) ??
+          asString(json['hotWord']) ??
+          asString(json['name']) ??
+          asString(json['label']),
+      count: asInt(json['count']) ?? asInt(json['cnt']),
     );
   }
 }
 
 class CommentClassifyItem {
-  const CommentClassifyItem({this.id, this.label, this.icon, this.cnt});
+  const CommentClassifyItem({
+    this.id,
+    this.typeId,
+    this.label,
+    this.icon,
+    this.cnt,
+  });
 
   final int? id;
+
+  /// 调用 `musicCommentClassify(typeId: ...)` 的原始类型标识（数字/字符串均可）。
+  final String? typeId;
   final String? label;
   final String? icon;
   final int? cnt;
 
   factory CommentClassifyItem.fromJson(Map<String, dynamic> json) {
     return CommentClassifyItem(
-      id: asInt(json['id']),
-      label: asString(json['label']),
+      id:
+          asInt(json['id']) ??
+          asInt(json['type_id']) ??
+          asInt(json['typeId']) ??
+          asInt(json['classify_id']),
+      typeId:
+          asString(json['type_id']) ??
+          asString(json['typeId']) ??
+          asString(json['id']),
+      label:
+          asString(json['label']) ??
+          asString(json['name']) ??
+          asString(json['title']),
       icon: asString(json['icon']),
-      cnt: asInt(json['cnt']),
+      cnt: asInt(json['cnt']) ?? asInt(json['count']),
     );
   }
 }
@@ -225,9 +251,14 @@ class MusicCommentItem {
     return MusicCommentItem(
       id: id,
       tid: asString(json['tid']) ?? idText ?? id.toString(),
-      content: asString(json['content']),
-      addtime: asString(json['addtime']),
-      replyNum: asInt(json['reply_num']),
+      content:
+          asString(json['content']) ?? asString(json['comment_content']),
+      addtime: asString(json['addtime']) ?? asString(json['add_time']),
+      replyNum:
+          asInt(json['reply_num']) ??
+          asInt(json['replyNum']) ??
+          asInt(json['replynum']) ??
+          asInt(json['reply_count']),
       userId:
           asInt(json['user_id']) ??
           asInt(json['userid']) ??
@@ -240,7 +271,12 @@ class MusicCommentItem {
           asString(json['nickname']) ??
           asString(userJson['nickname']) ??
           asString(userJson['name']),
-      userPic: normalizeImageUrl(asString(json['user_pic'])),
+      userPic: normalizeImageUrl(
+        asString(json['user_pic']) ??
+            asString(json['userPic']) ??
+            asString(userJson['pic']) ??
+            asString(userJson['avatar']),
+      ),
       userSex: asInt(json['user_sex']),
       like: json['like'] is Map
           ? CommentLikeInfo.fromJson(asMap(json['like']))

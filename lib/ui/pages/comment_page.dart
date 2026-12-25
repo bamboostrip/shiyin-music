@@ -10,6 +10,9 @@ class CommentPage extends StatelessWidget {
     required this.api,
     required this.mixsongid,
     this.currentUserId,
+    this.hash,
+    this.specialId,
+    this.onCountChanged,
   });
 
   final MusicApi api;
@@ -17,6 +20,13 @@ class CommentPage extends StatelessWidget {
 
   /// 当前登录用户 id（未登录为 null），透传给 [CommentListView] 判断本人评论可否删除。
   final int? currentUserId;
+
+  /// 评论数刷新（`commentCount`）可选参数，透传给 [CommentListView]。
+  final String? hash;
+  final String? specialId;
+
+  /// 评论总数变化回调（首屏/翻页/手动刷新评论数成功时触发），透传给 [CommentListView]。
+  final ValueChanged<int?>? onCountChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -34,6 +44,9 @@ class CommentPage extends StatelessWidget {
           api: api,
           mixsongid: mixsongid,
           currentUserId: currentUserId,
+          hash: hash,
+          specialId: specialId,
+          onCountChanged: onCountChanged,
         ),
       ),
     );
