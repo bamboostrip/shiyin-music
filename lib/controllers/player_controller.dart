@@ -46,6 +46,7 @@ import '../services/playback_quality_status.dart';
 import '../services/quality_policy.dart';
 import '../services/url_warm_cache.dart';
 import '../services/playback_history_service.dart';
+import '../services/playback_report_service.dart';
 import '../services/playback_stats_service.dart';
 import '../services/status_bar_lyrics_service.dart';
 import '../services/super_lyric_service.dart';
@@ -353,6 +354,7 @@ class PlayerController extends _PlayerControllerBase
     super.api,
     super.audioHandler, {
     super.audioSessionProvider,
+    super.playbackReportService,
   }) {
     // 两路启动恢复都挂 whenComplete：恢复内部的提前 return（无持久化
     // 状态）与异常路径都不能漏放行等待方（见 [startupRestored]）。
@@ -536,6 +538,16 @@ class PlayerController extends _PlayerControllerBase
       isPlaying =
           value.playing &&
           value.processingState != ProcessingState.completed;
+      // CSCC 真实播放事件：引擎真实起播 / 停播（暂停、播完、停止）时上报，
+      // 同一会话由 PlaybackReportService 去重；失败静默不影响播放。
+      if (!engineWasPlaying && isPlaying) {
+        final startedSong = currentSong;
+        if (startedSong != null) {
+          unawaited(_playbackReport.onPlaybackStarted(startedSong));
+        }
+      } else if (engineWasPlaying && !isPlaying) {
+        unawaited(_playbackReport.onPlaybackEnded());
+      }
       // 引擎在无本应用暂停请求的情况下突然停住：MIUI 等 ROM 拔耳机/
       // 断蓝牙既不发 becomingNoisy、设备事件也可能缺席，这里做最后一道
       // 归因兜底（查权威路由：外部输出→无外部输出即判断连并持久化）。
@@ -736,6 +748,7 @@ class PlayerController extends _PlayerControllerBase
   @override
   void dispose() {
     _disposed = true;
+    unawaited(_playbackReport.onPlaybackEnded());
     // 启动恢复的等待方（首页自启播放的 await）不能因控制器销毁而永久挂起：
     // 恢复内部越过 dispose 后会提前 return，whenComplete 仍会放行；这里兜底
     // 「dispose 之后才有人开始 await」的情形。
@@ -842,11 +855,16 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
     this._api,
     this._audioHandler, {
     Future<AudioSession> Function()? audioSessionProvider,
+    PlaybackReportService? playbackReportService,
   })  : _audioSessionProvider =
             audioSessionProvider ?? (() => AudioSession.instance),
         _routeMonitor = AudioRouteMonitor(
           sessionProvider: audioSessionProvider ?? (() => AudioSession.instance),
-        );
+        ),
+        _playbackReport =
+            playbackReportService ?? PlaybackReportService.instance {
+    _playbackReport.attachApi(_api);
+  }
 
   /// AudioSession 获取入口（可注入）。
   ///
@@ -873,6 +891,7 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   final DesktopLyricsService _desktopLyrics = DesktopLyricsService();
   final PlaybackHistoryService _historyService = PlaybackHistoryService();
   final PlaybackStatsService _statsService = PlaybackStatsService();
+  final PlaybackReportService _playbackReport;
 
   /// 下一首播放地址预热（音质策略 P2）：切歌时直接命中，省一次解析往返。
   final UrlWarmCache _warmCache = UrlWarmCache();

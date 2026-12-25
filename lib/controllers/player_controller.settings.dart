@@ -2,6 +2,15 @@
 part of 'player_controller.dart';
 
 mixin _PlayerSettings on _PlayerControllerBase {
+  /// 「同步播放记录」开关（委托 [PlaybackReportService] 持久化）。
+  bool get cloudHistorySyncEnabled => _playbackReport.enabled;
+
+  Future<void> setCloudHistorySyncEnabled(bool enabled) async {
+    if (_playbackReport.enabled == enabled) return;
+    await _playbackReport.setEnabled(enabled);
+    notifyListeners();
+  }
+
   Future<void> setAddListeningTimeEnabled(bool enabled) async {
     if (addListeningTimeEnabled == enabled) {
       return;
@@ -535,6 +544,7 @@ mixin _PlayerSettings on _PlayerControllerBase {
 
   Future<void> _restoreSettings() async {
     final prefs = await SharedPreferences.getInstance();
+    await _playbackReport.loadEnabled();
     addListeningTimeEnabled =
         prefs.getBool(_listenTimeSettingKey) ?? addListeningTimeEnabled;
     // 听歌时长跨会话累计（上游 3.3.0 #151）：读回未满上报周期的余量，

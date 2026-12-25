@@ -17,6 +17,7 @@ import '../settings/desktop_settings_section.dart';
 import '../settings/settings_widgets.dart';
 import '../settings/storage_settings_section.dart';
 import '../widgets/toast.dart';
+import 'cloud_history_page.dart';
 import 'lyrics_settings_page.dart';
 import 'personalization_settings_page.dart';
 import 'playback_settings_page.dart';
@@ -51,6 +52,14 @@ class SettingsPage extends StatelessWidget {
       MaterialPageRoute(
         builder: (_) =>
             PlaybackSettingsPage(api: api, auth: auth, player: player),
+      ),
+    );
+  }
+
+  void _openCloudHistory(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => CloudHistoryPage(api: api, auth: auth, player: player),
       ),
     );
   }
@@ -130,6 +139,13 @@ class SettingsPage extends StatelessWidget {
                           '${player.audioQuality.label} · '
                           '智能音质${player.smartQualityEnabled ? '开' : '关'}',
                       onTap: () => _openPlaybackSettings(context),
+                    ),
+                    const SettingsDivider(),
+                    SettingsTile(
+                      icon: Icons.hourglass_top_rounded,
+                      title: '云端播放记录',
+                      subtitle: '听歌时光机 · 按时间回顾云端听歌足迹',
+                      onTap: () => _openCloudHistory(context),
                     ),
                   ],
                 ),

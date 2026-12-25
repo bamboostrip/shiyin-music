@@ -538,6 +538,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       // 记录播放历史与本地播放统计（后台执行，不阻塞播放）
       unawaited(_historyService.record(song));
       unawaited(_statsService.recordPlay(song));
+      unawaited(_playbackReport.onPlaybackStarted(song));
       // 起播确认后再预取下一首：此刻队列与 currentIndex 才是最终状态，
       // 在解析阶段预取会因队列尚未定稿而预热错曲目（音质策略 P2）。
       _scheduleNextPrefetch(networkQuality);
