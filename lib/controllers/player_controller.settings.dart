@@ -544,7 +544,10 @@ mixin _PlayerSettings on _PlayerControllerBase {
 
   Future<void> _restoreSettings() async {
     final prefs = await SharedPreferences.getInstance();
-    await _playbackReport.loadEnabled();
+    // 同步开关读取独立发起、不 await：它若插在 _restoreSettings 关键路径上，
+    // 多一次异步等待会改变启动恢复与「恢复完成前调单曲偏移」等场景的微任务
+    // 时序（view 层直接监听 PlaybackReportService.instance，不依赖此处顺序）。
+    unawaited(_playbackReport.loadEnabled());
     addListeningTimeEnabled =
         prefs.getBool(_listenTimeSettingKey) ?? addListeningTimeEnabled;
     // 听歌时长跨会话累计（上游 3.3.0 #151）：读回未满上报周期的余量，
