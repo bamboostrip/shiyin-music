@@ -13,6 +13,7 @@ import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/services/cache_service.dart';
 import 'package:shiyin_music/services/music_api.dart';
 import 'package:shiyin_music/ui/form_factor.dart';
+import 'package:shiyin_music/ui/pages/discover_page.dart';
 import 'package:shiyin_music/ui/pages/home_page.dart';
 
 class _FakeMusicApi implements MusicApi {
@@ -256,5 +257,19 @@ void main() {
     );
     // 只有推荐卡片时也算有内容，避免被当成接口异常的空数据丢弃。
     expect(state.hasContent(decoded), isTrue);
+  });
+
+  testWidgets('首页「发现」入口可打开 DiscoverPage', (tester) async {
+    await pumpHome(tester, cards: const []);
+
+    final entry = find.byKey(const Key('home_discover_entry'));
+    expect(entry, findsOneWidget);
+    await tester.ensureVisible(entry);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(DiscoverPage), findsOneWidget);
+    expect(find.text('发现'), findsWidgets);
+    expect(tester.takeException(), isNull);
   });
 }

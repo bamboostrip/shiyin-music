@@ -30,6 +30,7 @@ import '../widgets/swr_section_state.dart';
 import '../widgets/toast.dart';
 import '../player/song_tap_handler.dart';
 import 'artist_detail_page.dart';
+import 'discover_page.dart';
 import 'playlist_detail_page.dart';
 import '../../controllers/theme_controller.dart';
 import '../../controllers/download_controller.dart';
@@ -1552,6 +1553,18 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
     );
   }
 
+  void _openDiscover() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => DiscoverPage(
+          api: widget.api,
+          auth: widget.auth,
+          player: widget.player,
+        ),
+      ),
+    );
+  }
+
   void _openRecommendedPlaylists(List<PlaylistSummary> playlists) {
     Navigator.of(context).push(
       MaterialPageRoute(
@@ -1940,6 +1953,9 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
                         ),
                       ),
                     ),
+                    SliverToBoxAdapter(
+                      child: _DiscoverEntryCard(onTap: _openDiscover),
+                    ),
                     // 桌面宽窗：本体直接输出懒构建 sliver 组（SliverGrid 只
                     // 构建滚动可见的行，见 _SongSection.asSlivers）；移动端
                     // 由本体自行包 SliverToBoxAdapter，观感不变。
@@ -2062,12 +2078,20 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
                       ),
                       child: Row(
                         children: [
-                          Text(
-                            sectionTitles[_sectionIndex.clamp(0, 2).toInt()],
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleLarge
-                                ?.copyWith(fontWeight: FontWeight.w800),
+                          Expanded(
+                            child: Text(
+                              sectionTitles[_sectionIndex.clamp(0, 2).toInt()],
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleLarge
+                                  ?.copyWith(fontWeight: FontWeight.w800),
+                            ),
+                          ),
+                          TextButton.icon(
+                            key: const Key('home_discover_button_wide'),
+                            onPressed: _openDiscover,
+                            icon: const Icon(Icons.explore_rounded, size: 18),
+                            label: const Text('发现'),
                           ),
                         ],
                       ),
@@ -2144,6 +2168,7 @@ class HomePageState extends SwrSectionState<HomePage, HomeData>
                       visible: _sectionIndex == 0,
                       child: Column(
                         children: [
+                          _DiscoverEntryCard(onTap: _openDiscover),
                           _SongSection(
                             key: ValueKey('car_song_section_$railResetEpoch'),
                             title: '大家都在听',
@@ -3695,6 +3720,82 @@ class _PlaylistRail extends StatelessWidget {
             },
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 首页「发现」入口卡片：推荐 tab 顶部（手机/平板/车机）与宽屏标题行按钮共用。
+class _DiscoverEntryCard extends StatelessWidget {
+  const _DiscoverEntryCard({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 4, 18, 4),
+      child: Material(
+        color: colorScheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(14),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: const Key('home_discover_entry'),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: colorScheme.primary.withValues(alpha: 0.14),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Icons.explore_rounded,
+                    size: 20,
+                    color: colorScheme.primary,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '发现',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          color: colorScheme.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '悦库 · 新碟上架 · 每日推荐 · 电台',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
