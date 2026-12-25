@@ -5,11 +5,13 @@ import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
+import '../design_tokens.dart';
 import '../form_factor.dart';
 import '../widgets/app_feedback.dart';
 import '../widgets/artwork.dart';
 import '../widgets/mini_player.dart';
 import 'playlist_detail_page.dart';
+import 'playlist_square_page.dart';
 
 /// 推荐歌单二级卡片网格流页面。
 class RecommendedPlaylistsPage extends StatefulWidget {
@@ -44,6 +46,7 @@ class _RecommendedPlaylistsPageState extends State<RecommendedPlaylistsPage> {
   /// 加载代数：下拉刷新开启新代数后，在途的 _loadMore 响应整体作废，
   /// 避免旧分页数据混入刷新后的列表、页码错位导致整页内容被跳过。
   int _generation = 0;
+  bool _openingSquare = false;
 
   @override
   void initState() {
@@ -136,6 +139,89 @@ class _RecommendedPlaylistsPageState extends State<RecommendedPlaylistsPage> {
       if (!mounted) return;
       setState(() => _isLoadingMore = false);
     }
+  }
+
+  Future<void> _openSquare() async {
+    if (_openingSquare) return;
+    _openingSquare = true;
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => PlaylistSquarePage(
+            api: widget.api,
+            auth: widget.auth,
+            player: widget.player,
+          ),
+        ),
+      );
+    } finally {
+      _openingSquare = false;
+    }
+  }
+
+  Widget _buildSquareEntry(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+      child: Material(
+        color: cs.primaryContainer,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: const ValueKey('recommended-open-playlist-square'),
+          onTap: _openSquare,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: cs.primary.withValues(alpha: .14),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Icons.explore_rounded,
+                    color: cs.primary,
+                    size: 22,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '歌单广场 · 曲谱',
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w800,
+                          color: cs.onPrimaryContainer,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '按标签找歌单 · 曲谱合集 · 音效歌单',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: cs.onPrimaryContainer.withValues(alpha: .78),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Icon(Icons.chevron_right_rounded, color: cs.onPrimaryContainer),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _openPlaylist(PlaylistSummary playlist) {
@@ -257,6 +343,8 @@ class _RecommendedPlaylistsPageState extends State<RecommendedPlaylistsPage> {
                         ),
                       ),
                     ),
+
+                    SliverToBoxAdapter(child: _buildSquareEntry(context)),
 
                     if (_isLoading && _playlists.isEmpty)
                       const SliverFillRemaining(
