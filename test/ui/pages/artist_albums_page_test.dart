@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shiyin_music/controllers/auth_controller.dart';
 import 'package:shiyin_music/controllers/player_controller.dart';
+import 'package:shiyin_music/controllers/theme_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/services/music_api.dart';
+import 'package:shiyin_music/ui/pages/album_detail_page.dart';
 import 'package:shiyin_music/ui/pages/artist_albums_page.dart';
 import 'package:shiyin_music/ui/widgets/album_grid.dart';
 
@@ -11,6 +14,16 @@ class _FakeMusicApi implements MusicApi {
   final Map<int, ArtistAlbumPage> pages = {};
   final Map<int, Object> errors = {};
   final List<int> requestedPages = [];
+  final List<String> albumInfoIds = [];
+
+  @override
+  Future<Map<String, dynamic>> albumInfo(
+    String albumId, {
+    String? fields,
+  }) async {
+    albumInfoIds.add(albumId);
+    return {'album_id': albumId, 'album_name': '专辑详情$albumId', 'author_name': '周杰伦'};
+  }
 
   @override
   Future<ArtistAlbumPage> artistAlbumsPage(
@@ -66,6 +79,8 @@ void main() {
   late _FakePlayerController player;
 
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    ThemeController();
     api = _FakeMusicApi();
     auth = _FakeAuthController();
     player = _FakePlayerController();
@@ -124,5 +139,19 @@ void main() {
     expect(find.byType(AlbumGridCard), findsOneWidget);
     expect(find.text('专辑9'), findsOneWidget);
     expect(find.text('专辑加载失败'), findsNothing);
+  });
+
+  testWidgets('点击专辑卡片进入 AlbumDetailPage 并加载专辑信息（不再回退旧歌单页）', (tester) async {
+    api.pages[1] = ArtistAlbumPage(albums: [_album(7)], hasMore: false);
+
+    await tester.pumpWidget(buildSubject());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('专辑7'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AlbumDetailPage), findsOneWidget);
+    expect(api.albumInfoIds, ['7']);
+    expect(find.text('专辑详情7'), findsWidgets);
   });
 }

@@ -8,11 +8,14 @@ import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../../models/music_models.dart';
+import '../../models/rank_extras.dart';
 import '../../services/cache_service.dart';
 import '../../services/music_api.dart';
 import '../adaptive_layout.dart';
+import '../design_tokens.dart';
 import '../form_factor.dart';
-import '../widgets/app_feedback.dart' show friendlyServiceErrorMessage;
+import '../widgets/app_feedback.dart'
+    show AppEmptyState, friendlyServiceErrorMessage;
 import '../widgets/artwork.dart';
 import '../widgets/horizontal_wheel_scroll.dart';
 import '../widgets/mini_player.dart';
@@ -23,6 +26,7 @@ import '../player/song_tap_handler.dart';
 import '../widgets/desktop_song_table_row.dart'
     show DesktopSongTableHeader, DesktopSongTableRow;
 import 'artist_detail_page.dart';
+import 'new_albums_page.dart';
 
 /// 排行榜页面 —— 展示酷狗各类榜单，点击榜单查看歌曲列表。
 class RankPage extends StatefulWidget {
@@ -164,6 +168,28 @@ class RankPageState extends SwrSectionState<RankPage, List<RankCategory>>
           auth: widget.auth,
           player: widget.player,
           rank: rank,
+        ),
+      ),
+    );
+  }
+
+  DateTime? _lastNewAlbumsNavAt;
+
+  void _openNewAlbums() {
+    // 路由防重入：桌面双击会连续触发两次 onTap。
+    final now = DateTime.now();
+    final last = _lastNewAlbumsNavAt;
+    if (last != null &&
+        now.difference(last) < const Duration(milliseconds: 600)) {
+      return;
+    }
+    _lastNewAlbumsNavAt = now;
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => NewAlbumsPage(
+          api: widget.api,
+          auth: widget.auth,
+          player: widget.player,
         ),
       ),
     );
@@ -312,6 +338,23 @@ class RankPageState extends SwrSectionState<RankPage, List<RankCategory>>
                             fontWeight: FontWeight.w900,
                             letterSpacing: -0.3,
                           ),
+                    ),
+                  ),
+                  TextButton.icon(
+                    key: const ValueKey('rank_open_new_albums'),
+                    onPressed: _openNewAlbums,
+                    icon: const Icon(Icons.album_rounded, size: 18),
+                    label: const Text('新碟上架'),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      textStyle: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
                     ),
                   ),
                 ],
@@ -997,6 +1040,48 @@ class _RankDetailPageState extends State<RankDetailPage> {
   String? _error;
   String? _focusedSongKey;
 
+  /// 当前选中的历史期数；null 表示当前最新榜单（widget.rank）。
+  RankVolItem? _selectedVol;
+
+  /// 当前榜单的基线 rankCid（来自 /rank/list 项的 rank_cid；旧数据/缺省为 0）。
+  ///
+  /// 部分按日期更新的榜单（如飙升榜、电音榜）需要它才能定位当前期；
+  /// 切期时被往期项携带的期数 rankCid（volid）覆盖。
+  int get _baseRankCid => widget.rank.rankCid > 0 ? widget.rank.rankCid : 0;
+
+  /// 歌曲请求代际：切换期数 / 重新加载首屏时自增，旧响应到达后直接丢弃。
+  var _requestGeneration = 0;
+
+  /// 榜单头部增强信息（rankInfo / rankTop 独立加载，失败静默降级）。
+  RankHeaderMeta? _headerMeta;
+  var _metaGeneration = 0;
+
+  int get _baseRankId => widget.rank.rankId;
+
+  int get _activeRankId =>
+      _selectedVol?.resolveRankId(_baseRankId) ?? _baseRankId;
+
+  int get _activeRankCid =>
+      _selectedVol?.resolveRankCid(_baseRankCid) ?? _baseRankCid;
+
+  String get _effectiveUpdateFrequency {
+    final meta = _headerMeta;
+    if (meta != null && meta.updateFrequency.isNotEmpty) {
+      return meta.updateFrequency;
+    }
+    return widget.rank.updateFrequency.isNotEmpty
+        ? widget.rank.updateFrequency
+        : '实时更新';
+  }
+
+  String? get _displayRankImage {
+    final own = widget.rank.imageUrl;
+    if (own != null && own.isNotEmpty) return own;
+    final metaCover = _headerMeta?.coverUrl;
+    if (metaCover != null && metaCover.isNotEmpty) return metaCover;
+    return own;
+  }
+
   /// 移动端头部展开高度（与 [_buildMobileAppBar] 的 expandedHeight 保持一致）。
   static const _headerExpandedHeightMobile = 220.0;
   var _isHeaderCollapsed = false;
@@ -1010,6 +1095,7 @@ class _RankDetailPageState extends State<RankDetailPage> {
     }
     _scrollController.addListener(_onScroll);
     _loadInitial();
+    _loadHeaderMeta();
   }
 
   void _onScroll() {
@@ -1029,6 +1115,8 @@ class _RankDetailPageState extends State<RankDetailPage> {
 
   @override
   void dispose() {
+    _requestGeneration++;
+    _metaGeneration++;
     _scrollController
       ..removeListener(_onScroll)
       ..dispose();
@@ -1036,17 +1124,22 @@ class _RankDetailPageState extends State<RankDetailPage> {
   }
 
   Future<void> _loadInitial() async {
+    final generation = ++_requestGeneration;
+    final rankId = _activeRankId;
+    final rankCid = _activeRankCid;
     setState(() {
       _isLoading = true;
       _error = null;
     });
     try {
       final result = await widget.api.rankAudio(
-        rankId: widget.rank.rankId,
+        rankId: rankId,
+        rankCid: rankCid,
         page: 1,
         pageSize: 50,
       );
-      if (!mounted) return;
+      // 期数切换或重新加载后旧响应到达：直接丢弃，避免串数据。
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _songs
           ..clear()
@@ -1060,7 +1153,7 @@ class _RankDetailPageState extends State<RankDetailPage> {
         _isLoading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _error = e.toString();
         _isLoading = false;
@@ -1078,14 +1171,18 @@ class _RankDetailPageState extends State<RankDetailPage> {
   Future<void> _loadMore() async {
     // 首屏加载中不触发加载更多，避免并发请求第 1 页导致重复数据
     if (_isLoading || _isLoadingMore || !_hasMore) return;
+    final generation = _requestGeneration;
+    final rankId = _activeRankId;
+    final rankCid = _activeRankCid;
     setState(() => _isLoadingMore = true);
     try {
       final result = await widget.api.rankAudio(
-        rankId: widget.rank.rankId,
+        rankId: rankId,
+        rankCid: rankCid,
         page: _page,
         pageSize: 50,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         // 去重：上游对越界页可能重复返回最后一页，避免列表出现重复歌曲。
         final existingKeys = _songs.map(_songKey).toSet();
@@ -1109,7 +1206,9 @@ class _RankDetailPageState extends State<RankDetailPage> {
         _isLoadingMore = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _isLoadingMore = false);
+      if (mounted && generation == _requestGeneration) {
+        setState(() => _isLoadingMore = false);
+      }
     }
   }
 
@@ -1144,9 +1243,11 @@ class _RankDetailPageState extends State<RankDetailPage> {
     // 加载期间用户可能"下一首播放"插入歌曲：记录起点队列长度，完成后
     // 长度有变即放弃替换，避免吞掉用户插入。
     final queueLengthAtStart = widget.player.queue.length;
+    final generation = _requestGeneration;
     unawaited(() async {
       await _loadAllSongs();
-      if (!mounted) return;
+      // 补全期间切换了期数/重新加载：旧期全量结果不得写入新期队列。
+      if (!mounted || generation != _requestGeneration) return;
       if (widget.player.queue.length != queueLengthAtStart) return;
       final current = widget.player.currentSong;
       if (current == null) return;
@@ -1165,12 +1266,16 @@ class _RankDetailPageState extends State<RankDetailPage> {
 
   Future<void> _loadAllSongs() async {
     if (_isLoadingAllSongs || _allSongsLoaded) return;
+    final generation = _requestGeneration;
+    final rankId = _activeRankId;
+    final rankCid = _activeRankCid;
     setState(() => _isLoadingAllSongs = true);
     try {
       final allSongs = await widget.api.rankAudioAll(
-        rankId: widget.rank.rankId,
+        rankId: rankId,
+        rankCid: rankCid,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         // 增量追加：保留已加载歌曲，仅追加尚未加载的，避免列表滚动位置被重置
         final existingKeys = _songs.map(_songKey).toSet();
@@ -1185,8 +1290,320 @@ class _RankDetailPageState extends State<RankDetailPage> {
         _isLoadingAllSongs = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _isLoadingAllSongs = false);
+      if (mounted && generation == _requestGeneration) {
+        setState(() => _isLoadingAllSongs = false);
+      }
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // 往期期数 / 榜单头部增强
+  // -------------------------------------------------------------------------
+
+  /// 独立加载榜单头部增强信息（rankInfo + rankTop）。
+  ///
+  /// 两个接口互不阻塞、失败静默降级：任一失败不影响另一个，也不影响歌曲列表。
+  Future<void> _loadHeaderMeta() async {
+    final generation = ++_metaGeneration;
+    final rankId = _activeRankId;
+    final rankCid = _activeRankCid;
+    final infoFuture = () async {
+      try {
+        final raw = await widget.api.rankInfo(
+          rankId: rankId,
+          rankCid: rankCid,
+        );
+        return parseRankInfoResponse(raw);
+      } catch (_) {
+        return null;
+      }
+    }();
+    final topFuture = () async {
+      try {
+        final raw = await widget.api.rankTop();
+        return parseRankTopResponse(raw);
+      } catch (_) {
+        return const <RankHeaderMeta>[];
+      }
+    }();
+    final infoMeta = await infoFuture;
+    final topMetas = await topFuture;
+    if (!mounted || generation != _metaGeneration) return;
+    final isHistorical = _selectedVol != null;
+    RankHeaderMeta? usableInfo;
+    if (infoMeta != null) {
+      final rankOk = infoMeta.rankId == null || infoMeta.rankId == rankId;
+      // 请求带 rankCid 时，若接口返回了不同的 rank_cid（例如忽略期数参数、
+      // 回退到当前期），拒绝该信息，防止历史期串入当前期简介/更新日期。
+      final cidOk =
+          infoMeta.rankCid == null ||
+          rankCid <= 0 ||
+          infoMeta.rankCid == rankCid;
+      if (rankOk && cidOk) usableInfo = infoMeta;
+    }
+    RankHeaderMeta? topMatch;
+    if (!isHistorical) {
+      topMatch = findRankTopMeta(
+        topMetas,
+        rankId: rankId,
+        rankName: widget.rank.rankName,
+        rankCid: rankCid > 0 ? rankCid : null,
+      );
+    } else if (rankCid > 0) {
+      // 历史期只接受 rankCid 精确匹配的 rankTop 条目，绝不按 base rankId /
+      // 名称回退（rankTop 只有当前推荐榜，按 base rankId 会串入当前期简介）。
+      topMatch = findRankTopMeta(
+        topMetas,
+        rankId: 0,
+        rankCid: rankCid,
+        allowNameFallback: false,
+      );
+    } else if (rankId != _baseRankId) {
+      topMatch = findRankTopMeta(
+        topMetas,
+        rankId: rankId,
+        allowNameFallback: false,
+      );
+    }
+    final merged = usableInfo?.mergeFallback(topMatch) ?? topMatch;
+    setState(() => _headerMeta = merged);
+  }
+
+  Future<void> _reloadAll() async {
+    await Future.wait([_loadInitial(), _loadHeaderMeta()]);
+  }
+
+  Future<void> _openVolSheet() async {
+    final selection = await showRankVolSheet(
+      context,
+      api: widget.api,
+      rank: widget.rank,
+      baseRankCid: _baseRankCid,
+      selectedVol: _selectedVol,
+    );
+    if (!mounted || selection == null) return;
+    _selectVol(selection);
+  }
+
+  void _selectVol(RankVolItem vol) {
+    if (!vol.canSelect(baseRankId: _baseRankId, baseRankCid: _baseRankCid)) {
+      _showVolUnsupportedHint();
+      return;
+    }
+    final isBase = vol.isBasePeriod(
+      baseRankId: _baseRankId,
+      baseRankCid: _baseRankCid,
+    );
+    if (isBase) {
+      if (_selectedVol == null) return;
+      _switchToVol(null);
+      return;
+    }
+    if (_selectedVol?.selectionKey == vol.selectionKey) return;
+    _switchToVol(vol);
+  }
+
+  void _backToCurrentPeriod() {
+    if (_selectedVol == null) return;
+    _switchToVol(null);
+  }
+
+  void _switchToVol(RankVolItem? vol) {
+    setState(() {
+      _selectedVol = vol;
+      _resetForNewPeriod();
+      // 作废旧期在途的头部增强请求，并清空旧期头部信息。
+      _metaGeneration++;
+      _headerMeta = null;
+    });
+    unawaited(_reloadAll());
+  }
+
+  void _resetForNewPeriod() {
+    _songs.clear();
+    _page = 1;
+    _hasMore = true;
+    _isLoadingMore = false;
+    _isLoadingAllSongs = false;
+    _allSongsLoaded = false;
+    _serverTotal = null;
+    _error = null;
+    _focusedSongKey = null;
+  }
+
+  void _showVolUnsupportedHint() {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(content: Text('该榜单暂不支持按往期加载歌曲')),
+      );
+  }
+
+  Widget _buildVolButton(BuildContext context, {required bool overImage}) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: Tooltip(
+        message: '切换往期期数',
+        child: TextButton.icon(
+          key: const ValueKey('rank_vol_button'),
+          onPressed: _openVolSheet,
+          icon: const Icon(Icons.history_rounded, size: 18),
+          label: const Text('往期'),
+          style: TextButton.styleFrom(
+            foregroundColor: overImage
+                ? colorScheme.onSurface
+                : colorScheme.primary,
+            backgroundColor: overImage
+                ? colorScheme.surface.withValues(alpha: .86)
+                : null,
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            minimumSize: const Size(0, 32),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle: const TextStyle(
+              fontWeight: FontWeight.w700,
+              fontSize: 13,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 期数选中提示 + 头部增强信息（更新日期 / 简介）。
+  ///
+  /// 仅在选中历史期或增强接口有内容时占位，失败时完全不占位。
+  List<Widget> _buildInfoSlivers(BuildContext context) {
+    final slivers = <Widget>[];
+    final colorScheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final selected = _selectedVol;
+    if (selected != null) {
+      final date = selected.date;
+      final showDate =
+          date != null && date.isNotEmpty && date != selected.displayTitle;
+      final label = showDate
+          ? '正在查看：${selected.displayTitle} · $date'
+          : '正在查看：${selected.displayTitle}';
+      slivers.add(
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: colorScheme.primary.withValues(
+                  alpha: isDark ? .16 : .08,
+                ),
+                borderRadius: BorderRadius.circular(AppRadius.md),
+                border: Border.all(
+                  color: colorScheme.primary.withValues(alpha: .24),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.history_rounded,
+                    size: 18,
+                    color: colorScheme.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      label,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: colorScheme.primary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    key: const ValueKey('rank_vol_back_current'),
+                    onPressed: _backToCurrentPeriod,
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 32),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: const Text('返回当期'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    final meta = _headerMeta;
+    final intro = meta?.intro.trim() ?? '';
+    final date = meta?.updateDate?.trim() ?? '';
+    final hasIntro = intro.isNotEmpty;
+    final hasDate = date.isNotEmpty;
+    if (hasIntro || hasDate) {
+      slivers.add(
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: colorScheme.surfaceContainerHighest.withValues(
+                  alpha: isDark ? .35 : .55,
+                ),
+                borderRadius: BorderRadius.circular(AppRadius.md),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (hasDate)
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.event_rounded,
+                          size: 15,
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            '更新于 $date',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: colorScheme.onSurfaceVariant,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  if (hasDate && hasIntro) const SizedBox(height: 6),
+                  if (hasIntro)
+                    Text(
+                      intro,
+                      maxLines: 5,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: colorScheme.onSurface,
+                        height: 1.5,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return slivers;
   }
 
   String _songKey(Song song) =>
@@ -1287,6 +1704,7 @@ class _RankDetailPageState extends State<RankDetailPage> {
           );
         },
       ),
+      actions: [_buildVolButton(context, overImage: false)],
       flexibleSpace: FlexibleSpaceBar(
         background: _buildDesktopHeroHeader(context),
       ),
@@ -1296,9 +1714,7 @@ class _RankDetailPageState extends State<RankDetailPage> {
   Widget _buildDesktopHeroHeader(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final colorScheme = Theme.of(context).colorScheme;
-    final updateFreq = widget.rank.updateFrequency.isNotEmpty
-        ? widget.rank.updateFrequency
-        : '实时更新';
+    final updateFreq = _effectiveUpdateFrequency;
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -1330,7 +1746,7 @@ class _RankDetailPageState extends State<RankDetailPage> {
                   ],
                 ),
                 child: Artwork(
-                  url: widget.rank.imageUrl,
+                  url: _displayRankImage,
                   size: 120,
                   borderRadius: 16,
                 ),
@@ -1421,6 +1837,7 @@ class _RankDetailPageState extends State<RankDetailPage> {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final surface = theme.colorScheme.surface;
+    final cover = _displayRankImage;
     return SliverAppBar(
       pinned: true,
       expandedHeight: _headerExpandedHeightMobile,
@@ -1449,14 +1866,15 @@ class _RankDetailPageState extends State<RankDetailPage> {
           ),
         ),
       ),
+      actions: [_buildVolButton(context, overImage: !_isHeaderCollapsed)],
       flexibleSpace: FlexibleSpaceBar(
         stretchModes: const [StretchMode.zoomBackground],
         background: Stack(
           fit: StackFit.expand,
           children: [
-            if (widget.rank.imageUrl != null)
+            if (cover != null)
               RetryableNetworkImage(
-                url: widget.rank.imageUrl!,
+                url: cover,
                 fit: BoxFit.cover,
                 errorBuilder: (_, _, _) => const SizedBox.shrink(),
               ),
@@ -1528,7 +1946,7 @@ class _RankDetailPageState extends State<RankDetailPage> {
               ),
               const SizedBox(height: 18),
               FilledButton.icon(
-                onPressed: _loadInitial,
+                onPressed: _reloadAll,
                 icon: const Icon(Icons.refresh_rounded),
                 label: const Text('重试'),
               ),
@@ -1556,6 +1974,7 @@ class _RankDetailPageState extends State<RankDetailPage> {
                 _buildDesktopAppBar(context)
               else
                 _buildMobileAppBar(context),
+              ..._buildInfoSlivers(context),
               if (isDesktopFormFactor) ...[
                 if (_error != null && _songs.isEmpty)
                   _buildErrorState(colorScheme)
@@ -2246,6 +2665,380 @@ class _RankEmpty extends StatelessWidget {
               '暂无榜单数据',
               style: TextStyle(color: colorScheme.onSurfaceVariant),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+
+// ---------------------------------------------------------------------------
+// 往期期数选择弹层
+// ---------------------------------------------------------------------------
+
+/// 往期期数选择弹层：独立加载 rankVol，支持加载 / 失败重试 / 空态 /
+/// 不可切换降级；点击可切换的期数返回该 [RankVolItem]。
+Future<RankVolItem?> showRankVolSheet(
+  BuildContext context, {
+  required MusicApi api,
+  required RankCategory rank,
+  required int baseRankCid,
+  required RankVolItem? selectedVol,
+}) {
+  return showModalBottomSheet<RankVolItem>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    backgroundColor: Theme.of(context).colorScheme.surface,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.xl)),
+    ),
+    builder: (_) => _RankVolSheet(
+      api: api,
+      rank: rank,
+      baseRankCid: baseRankCid,
+      selectedVol: selectedVol,
+    ),
+  );
+}
+
+class _RankVolSheet extends StatefulWidget {
+  const _RankVolSheet({
+    required this.api,
+    required this.rank,
+    required this.baseRankCid,
+    required this.selectedVol,
+  });
+
+  final MusicApi api;
+  final RankCategory rank;
+  final int baseRankCid;
+  final RankVolItem? selectedVol;
+
+  @override
+  State<_RankVolSheet> createState() => _RankVolSheetState();
+}
+
+class _RankVolSheetState extends State<_RankVolSheet> {
+  var _items = <RankVolItem>[];
+  var _isLoading = true;
+  String? _error;
+  var _generation = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final generation = ++_generation;
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
+    try {
+      final raw = await widget.api.rankVol(
+        rankId: widget.rank.rankId,
+        rankCid: widget.baseRankCid,
+      );
+      if (!mounted || generation != _generation) return;
+      final result = parseRankVolResponse(raw);
+      setState(() {
+        _isLoading = false;
+        if (result.failed) {
+          _items = [];
+          _error = result.message ?? '加载往期失败';
+        } else {
+          _items = List.of(result.items);
+          _error = null;
+        }
+      });
+    } catch (e) {
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _isLoading = false;
+        _items = [];
+        _error = e.toString();
+      });
+    }
+  }
+
+  bool _isSelected(RankVolItem item) {
+    final selected = widget.selectedVol;
+    if (selected == null) {
+      return item.isBasePeriod(
+        baseRankId: widget.rank.rankId,
+        baseRankCid: widget.baseRankCid,
+      );
+    }
+    return item.selectionKey == selected.selectionKey;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final maxHeight = MediaQuery.sizeOf(context).height * 0.72;
+    final canAnySwitch = _items.any(
+      (item) => item.canSwitchFrom(
+        baseRankId: widget.rank.rankId,
+        baseRankCid: widget.baseRankCid,
+      ),
+    );
+    final hasAnyBase = _items.any(
+      (item) => item.isBasePeriod(
+        baseRankId: widget.rank.rankId,
+        baseRankCid: widget.baseRankCid,
+      ),
+    );
+    return SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 8, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '往期期数',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w900,
+                            fontSize: 18,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          widget.rank.rankName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    key: const ValueKey('rank_vol_refresh'),
+                    tooltip: '刷新往期',
+                    onPressed: _isLoading ? null : _load,
+                    icon: const Icon(Icons.refresh_rounded),
+                  ),
+                ],
+              ),
+            ),
+            if (_isLoading && _items.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 48),
+                child: Center(
+                  child: SizedBox.square(
+                    dimension: 24,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                ),
+              )
+            else if (_error != null && _items.isEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 12, 24, 32),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.history_toggle_off_rounded,
+                      size: 40,
+                      color: colorScheme.primary,
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                    Text(
+                      '往期加载失败',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.sm),
+                    Text(
+                      friendlyServiceErrorMessage(_error!),
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.lg),
+                    FilledButton.tonalIcon(
+                      key: const ValueKey('rank_vol_retry'),
+                      onPressed: _load,
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: const Text('重试'),
+                    ),
+                  ],
+                ),
+              )
+            else if (_items.isEmpty)
+              const Flexible(
+                child: SingleChildScrollView(
+                  child: AppEmptyState(
+                    icon: Icons.history_rounded,
+                    title: '暂无往期',
+                    subtitle: '该榜单还没有可切换的往期期数',
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 24,
+                      vertical: 28,
+                    ),
+                  ),
+                ),
+              )
+            else ...[
+              if (!canAnySwitch && !hasAnyBase)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colorScheme.surfaceContainerHighest.withValues(
+                        alpha: 0.6,
+                      ),
+                      borderRadius: BorderRadius.circular(AppRadius.sm),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.info_outline_rounded,
+                          size: 16,
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            '该榜单暂不支持切换往期歌曲，仅展示期数信息',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              Flexible(
+                child: ListView.separated(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  shrinkWrap: true,
+                  itemCount: _items.length,
+                  separatorBuilder: (_, _) => Divider(
+                    height: 1,
+                    indent: 20,
+                    endIndent: 20,
+                    color: colorScheme.outlineVariant.withValues(alpha: 0.4),
+                  ),
+                  itemBuilder: (context, index) {
+                    final item = _items[index];
+                    final base = item.isBasePeriod(
+                      baseRankId: widget.rank.rankId,
+                      baseRankCid: widget.baseRankCid,
+                    );
+                    final selectable = item.canSelect(
+                      baseRankId: widget.rank.rankId,
+                      baseRankCid: widget.baseRankCid,
+                    );
+                    final selected = _isSelected(item);
+                    final date = item.date;
+                    final subtitle =
+                        date != null &&
+                            date.isNotEmpty &&
+                            date != item.displayTitle
+                        ? date
+                        : null;
+                    return ListTile(
+                      key: ValueKey('rank_vol_item_$index'),
+                      enabled: selectable,
+                      onTap: selectable
+                          ? () => Navigator.of(context).pop(item)
+                          : null,
+                      leading: Icon(
+                        selected
+                            ? Icons.check_circle_rounded
+                            : Icons.radio_button_unchecked_rounded,
+                        color: selected
+                            ? colorScheme.primary
+                            : colorScheme.onSurfaceVariant,
+                      ),
+                      title: Text(
+                        item.displayTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: selected
+                              ? FontWeight.w800
+                              : FontWeight.w600,
+                          color: selectable
+                              ? (selected
+                                    ? colorScheme.primary
+                                    : colorScheme.onSurface)
+                              : colorScheme.onSurface.withValues(alpha: .45),
+                        ),
+                      ),
+                      subtitle: subtitle != null
+                          ? Text(
+                              subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            )
+                          : null,
+                      trailing: base
+                          ? Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: colorScheme.primary.withValues(
+                                  alpha: 0.12,
+                                ),
+                                borderRadius: BorderRadius.circular(
+                                  AppRadius.pill,
+                                ),
+                              ),
+                              child: Text(
+                                '当前期',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: colorScheme.primary,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            )
+                          : (!selectable
+                                ? Text(
+                                    '暂不支持',
+                                    style: theme.textTheme.labelSmall
+                                        ?.copyWith(
+                                          color: colorScheme.onSurfaceVariant,
+                                        ),
+                                  )
+                                : null),
+                    );
+                  },
+                ),
+              ),
+            ],
           ],
         ),
       ),

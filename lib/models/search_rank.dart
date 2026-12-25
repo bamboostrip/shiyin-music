@@ -171,6 +171,7 @@ class RankCategory {
   const RankCategory({
     required this.rankId,
     required this.rankName,
+    this.rankCid = 0,
     this.rankType = 0,
     this.imageUrl,
     this.children = const [],
@@ -181,6 +182,14 @@ class RankCategory {
 
   final int rankId;
   final String rankName;
+
+  /// 榜单当前期 / 分类 CID（`/rank/list`、`/rank/info` 的 `rank_cid`）。
+  ///
+  /// 部分按日期/期数更新的榜单（如飙升榜、电音榜）需要把它传给
+  /// `rankVol` / `rankInfo` / `rankAudio` 才能拿到对应期数的数据；
+  /// 旧缓存或接口未下发时为 0（保持既有行为）。
+  final int rankCid;
+
   final int rankType;
   final String? imageUrl;
   final List<RankCategory> children;
@@ -214,8 +223,13 @@ class RankCategory {
         .take(3)
         .toList();
     return RankCategory(
-      rankId: asInt(json['rankid']) ?? 0,
-      rankName: asString(json['rankname']) ?? '未知榜单',
+      rankId: asInt(json['rankid']) ?? asInt(json['rank_id']) ?? 0,
+      rankName: asString(json['rankname']) ?? asString(json['rank_name']) ?? '未知榜单',
+      rankCid:
+          asInt(json['rank_cid']) ??
+          asInt(json['rankCid']) ??
+          asInt(json['rankcid']) ??
+          0,
       rankType: asInt(json['ranktype']) ?? 0,
       imageUrl: normalizeImageUrl(asString(json['imgurl'])),
       children: children,
@@ -233,6 +247,7 @@ class RankCategory {
     return {
       'rankId': rankId,
       'rankName': rankName,
+      'rankCid': rankCid,
       'rankType': rankType,
       'imageUrl': imageUrl,
       'updateFrequency': updateFrequency,
@@ -246,6 +261,8 @@ class RankCategory {
     return RankCategory(
       rankId: asInt(json['rankId']) ?? 0,
       rankName: asString(json['rankName']) ?? '未知榜单',
+      rankCid:
+          asInt(json['rankCid']) ?? asInt(json['rank_cid']) ?? 0,
       rankType: asInt(json['rankType']) ?? 0,
       // 幂等补一次 normalize：防止旧版本缓存混入 {size} 占位符死链。
       imageUrl: normalizeImageUrl(asString(json['imageUrl'])),

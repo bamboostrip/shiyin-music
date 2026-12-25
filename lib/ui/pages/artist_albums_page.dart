@@ -7,7 +7,7 @@ import '../../controllers/player_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
 import '../widgets/album_grid.dart';
-import 'playlist_detail_page.dart';
+import 'album_detail_page.dart';
 
 /// 歌手全部专辑页（issue #188：歌手页只显示最早 20 张且无法展开）。
 ///
@@ -136,18 +136,14 @@ class _ArtistAlbumsPageState extends State<ArtistAlbumsPage> {
     _lastAlbumNavAt = now;
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => PlaylistDetailPage(
+        builder: (_) => AlbumDetailPage(
           api: widget.api,
           auth: widget.auth,
           player: widget.player,
-          playlist: PlaylistSummary(
-            id: album.id,
-            title: album.name,
-            subtitle: album.authorName ?? widget.artistName,
-            coverUrl: album.coverUrl,
-            // 标记专辑侧 ID，使专辑详情走 albumId/sourceListId 分支。
-            sourceListId: album.id,
-          ),
+          albumId: album.id,
+          initialTitle: album.name,
+          initialCoverUrl: album.coverUrl,
+          initialArtistName: album.authorName ?? widget.artistName,
         ),
       ),
     );
