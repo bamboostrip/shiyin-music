@@ -17,11 +17,13 @@ import '../widgets/artwork.dart';
 import '../widgets/toast.dart';
 import 'cloud_drive_page.dart';
 import 'downloaded_songs_page.dart';
+import 'follow_message_page.dart';
 import 'library_section_controller.dart';
 import 'playback_history_page.dart';
 import 'playlist_detail_page.dart';
 import 'settings_page.dart';
 import 'local_songs_page.dart';
+import 'video_collection_page.dart';
 import '../../controllers/local_music_controller.dart';
 import '../../core/pinyin_utils.dart';
 
@@ -83,7 +85,7 @@ class LibraryPageState extends State<LibraryPage> {
   @override
   void initState() {
     super.initState();
-    _accountUid = widget.auth.currentUserId;
+    _accountUid = _authUserId();
     widget.auth.addListener(_handleAuthIdentityChanged);
     _sections = LibrarySectionController()..addListener(_handleSectionsChanged);
     unawaited(_sections.load());
@@ -102,6 +104,23 @@ class LibraryPageState extends State<LibraryPage> {
     if (mounted) setState(() {});
   }
 
+  /// 防御式读取登录态：部分测试 Fake 未实现 [AuthController.isLoggedIn] 等字段。
+  bool _authIsLoggedIn() {
+    try {
+      return widget.auth.isLoggedIn;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  String? _authUserId() {
+    try {
+      return widget.auth.currentUserId;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 切号/登出后退出多选。
   ///
   /// 选中集合存的是**上一个账号**的歌单 ID：切号后它们在新账号的列表里解析
@@ -109,7 +128,7 @@ class LibraryPageState extends State<LibraryPage> {
   /// 「已选 N 项」——用户点删除毫无反应、也没有任何提示。多选是「当前这一屏
   /// 的操作」，换人即失效。
   void _handleAuthIdentityChanged() {
-    final uid = widget.auth.currentUserId;
+    final uid = _authUserId();
     if (uid == _accountUid) return;
     _accountUid = uid;
     if (!_multiSelectMode && _selectedIds.isEmpty) return;
@@ -150,6 +169,31 @@ class LibraryPageState extends State<LibraryPage> {
           api: widget.api,
           auth: widget.auth,
           player: widget.player,
+        ),
+      ),
+    );
+  }
+
+  /// 打开关注消息页（登录后可用）。
+  void _openFollowMessages() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => FollowMessagePage(
+          api: widget.api,
+          auth: widget.auth,
+          player: widget.player,
+        ),
+      ),
+    );
+  }
+
+  /// 打开视频收藏 / 喜欢页（登录后可用）。
+  void _openVideoCollection() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => VideoCollectionPage(
+          api: widget.api,
+          auth: widget.auth,
         ),
       ),
     );
@@ -390,6 +434,7 @@ class LibraryPageState extends State<LibraryPage> {
               widget.localMusic,
             ]),
             builder: (context, _) {
+              final loggedIn = _authIsLoggedIn();
               final created = widget.auth.createdPlaylists;
               final collected = widget.auth.collectedPlaylists;
               final albums = widget.auth.collectedAlbums;
@@ -473,6 +518,10 @@ class LibraryPageState extends State<LibraryPage> {
                         auth: widget.auth,
                         downloads: widget.downloads,
                         localMusic: widget.localMusic,
+                        onOpenFollowMessages: loggedIn
+                            ? _openFollowMessages
+                            : null,
+                        onOpenVideos: loggedIn ? _openVideoCollection : null,
                         onOpenLiked: widget.auth.likedPlaylist == null
                             ? null
                             : () => _openPlaylist(widget.auth.likedPlaylist!),
@@ -854,6 +903,8 @@ class _LibraryQuickGrid extends StatelessWidget {
     required this.auth,
     required this.downloads,
     required this.localMusic,
+    required this.onOpenFollowMessages,
+    required this.onOpenVideos,
     required this.onOpenLiked,
     required this.onOpenRecent,
     required this.onOpenLocal,
@@ -864,6 +915,10 @@ class _LibraryQuickGrid extends StatelessWidget {
   final AuthController auth;
   final DownloadController downloads;
   final LocalMusicController localMusic;
+
+  /// null = 未登录，隐藏入口。
+  final VoidCallback? onOpenFollowMessages;
+  final VoidCallback? onOpenVideos;
   final VoidCallback? onOpenLiked;
   final VoidCallback onOpenRecent;
   final VoidCallback onOpenLocal;
@@ -874,6 +929,7 @@ class _LibraryQuickGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
     return Column(
       children: [
         Row(
@@ -881,6 +937,8 @@ class _LibraryQuickGrid extends StatelessWidget {
             Expanded(
               child: _QuickHubTile(
                 icon: Icons.favorite_rounded,
+                // 注意：`/favorite/count` 的 mixsongids 必填非空且语义是按歌曲
+                // 取收藏数，不能无参取用户收藏总数；这里直接展示账号的喜欢数量。
                 title: '收藏',
                 subtitle: '${auth.likedCount} 首',
                 gradientColors: const [Color(0xFFFF85A1), Color(0xFFFF3366)],
@@ -950,6 +1008,42 @@ class _LibraryQuickGrid extends StatelessWidget {
             ],
           ],
         ),
+        // 登录后追加「关注消息 / 视频收藏」入口；未登录时隐藏。
+        if (onOpenFollowMessages != null || onOpenVideos != null) ...[
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              if (onOpenFollowMessages != null)
+                Expanded(
+                  child: _QuickHubTile(
+                    icon: Icons.notifications_active_rounded,
+                    title: '关注消息',
+                    subtitle: '歌手新歌动态',
+                    gradientColors: [
+                      colorScheme.primary.withValues(alpha: .78),
+                      colorScheme.primary,
+                    ],
+                    onTap: onOpenFollowMessages,
+                  ),
+                ),
+              if (onOpenFollowMessages != null && onOpenVideos != null)
+                const SizedBox(width: 12),
+              if (onOpenVideos != null)
+                Expanded(
+                  child: _QuickHubTile(
+                    icon: Icons.video_collection_rounded,
+                    title: '视频收藏',
+                    subtitle: '收藏与喜欢',
+                    gradientColors: [
+                      colorScheme.tertiary.withValues(alpha: .78),
+                      colorScheme.tertiary,
+                    ],
+                    onTap: onOpenVideos,
+                  ),
+                ),
+            ],
+          ),
+        ],
       ],
     );
   }

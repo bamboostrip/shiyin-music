@@ -176,8 +176,16 @@ mixin _MusicApiAuth on _MusicApiBase {
   }
 
   /// 服务端当前时间（`POST /server/now`）。
+  ///
+  /// Rust 成功时会把 `data` 提升为根，标量 `data` 经通道解包后会变成裸
+  /// `num`/`String`；直接 `asMap` 会退化成空表导致校时永远回退本机时间。
+  /// 这里把标量包装成 `{'time': raw}`、裸 `List` 包装成 `{'data': raw}`；
+  /// Map（含失败信封）原样保留，供上层 [ServerClock] 解析或识别失败。
   Future<Map<String, dynamic>> serverNow() async {
     final raw = await _client.post('/server/now');
+    if (raw is Map) return asMap(raw);
+    if (raw is num || raw is String) return <String, dynamic>{'time': raw};
+    if (raw is List) return <String, dynamic>{'data': raw};
     return _asRawMap(raw);
   }
 
