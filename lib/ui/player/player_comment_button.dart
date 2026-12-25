@@ -69,6 +69,7 @@ class PlayerCommentButton extends StatefulWidget {
     this.iconSize = 20.0,
     this.iconColor = Colors.white,
     this.onOpenComment,
+    this.currentUserId,
   });
 
   final PlayerController? player;
@@ -76,6 +77,9 @@ class PlayerCommentButton extends StatefulWidget {
   final double iconSize;
   final Color iconColor;
   final ValueChanged<String>? onOpenComment;
+
+  /// 当前登录用户 id（未登录为 null），透传给评论页判断本人评论可否删除。
+  final int? currentUserId;
 
   @override
   State<PlayerCommentButton> createState() => _PlayerCommentButtonState();
@@ -143,7 +147,11 @@ class _PlayerCommentButtonState extends State<PlayerCommentButton> {
               }
               Navigator.of(context).push(
                 MaterialPageRoute<void>(
-                  builder: (_) => CommentPage(api: api, mixsongid: id),
+                  builder: (_) => CommentPage(
+                    api: api,
+                    mixsongid: id,
+                    currentUserId: widget.currentUserId,
+                  ),
                 ),
               );
             },

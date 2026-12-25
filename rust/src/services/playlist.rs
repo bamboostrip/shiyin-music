@@ -48,7 +48,7 @@ pub async fn collect_playlist(
 ///
 /// `singer_id` 是**专辑歌手 id**，不是登录用户 id —— 官方与第三方实现
 /// （EchoMusic `favoriteAlbum`）都把它作为 `list_create_userid` 上报；
-/// 传成当前用户会被上游拒掉（error_code=30252）。取不到时不带该字段。
+/// 传成当前用户会被上游拒掉（error_code=30252）。取不到时与 .NET 一致发 "0"。
 pub async fn collect_album(
     client: &reqwest::Client,
     session: &KgSession,
@@ -70,9 +70,9 @@ pub async fn collect_album(
     });
     if let Some(obj) = body.as_object_mut() {
         let singer_id = singer_id.trim();
-        if !singer_id.is_empty() {
-            obj.insert("list_create_userid".into(), json!(singer_id));
-        }
+        // 对齐 .NET PlaylistClient.CollectAlbumAsync：歌手 id 未知时固定发 "0"。
+        let create_userid = if singer_id.is_empty() { "0" } else { singer_id };
+        obj.insert("list_create_userid".into(), json!(create_userid));
     }
     let req = KgRequest::get("/cloudlist.service/v5/add_list")
         .method(reqwest::Method::POST)
@@ -127,7 +127,7 @@ pub async fn delete_playlist(
 
     let sign_key = signer::calc_login_key(client_time);
 
-    let req = KgRequest::get("/v2/delete_list")
+    let mut req = KgRequest::get("/v2/delete_list")
         .method(reqwest::Method::POST)
         .param("clienttime", client_time.to_string())
         .param("key", sign_key)
@@ -139,22 +139,16 @@ pub async fn delete_playlist(
         .raw_body(aes.cipher_text.clone())
         .router("cloudlist.service.kugou.com")
         .signature_type(SignatureType::Default);
+    // 对齐 .NET delete_list 的 ContentType = "text/plain"（raw body 为 AES base64 密文）。
+    req.content_type = "text/plain".to_string();
 
-    let resp = transport::send(client, session, &req).await?;
-
-    let encrypted = resp
-        .get("__raw_base64__")
-        .and_then(|v| v.as_str())
-        .or_else(|| resp.get("data").and_then(|v| v.as_str()))
-        .or_else(|| resp.as_str());
-    if let Some(enc) = encrypted.filter(|s| !s.is_empty()) {
-        if let Ok(dec) =
-            serde_json::from_str::<Value>(&crypto::playlist_aes_decrypt(enc, &aes.temp_key))
-        {
-            return Ok(dec);
-        }
-    }
-    Ok(resp)
+    let bytes = transport::send_bytes(client, session, &req).await?;
+    Ok(
+        match crypto::playlist_aes_decrypt_response(&bytes, &aes.temp_key) {
+            Some(value) => value,
+            None => crypto::parse_json_or_wrap_raw_response(&bytes),
+        },
+    )
 }
 
 pub async fn add_tracks(
@@ -227,63 +221,93 @@ pub struct AddSongItem {
     pub mix_song_id: String,
 }
 
-#[allow(dead_code)]
+fn build_sheet_collection_request(position: i64) -> KgRequest {
+    KgRequest::get("/miniyueku/v1/opern_square/get_home_module_config")
+        .method(reqwest::Method::GET)
+        .param("srcappid", "2919")
+        .param("position", position.to_string())
+        .signature_type(SignatureType::Web)
+}
+
 pub async fn sheet_collection(
     client: &reqwest::Client,
     session: &KgSession,
     position: i64,
 ) -> AppResult<Value> {
-    let req = KgRequest::get("/miniyueku/v1/opern_square/get_home_module_config")
-        .param("srcappid", "2919")
-        .param("position", position.to_string())
-        .signature_type(SignatureType::Web);
+    let req = build_sheet_collection_request(position);
     transport::send(client, session, &req).await
 }
 
-#[allow(dead_code)]
+fn build_sheet_collection_detail_request(collection_id: &str, page: i64) -> KgRequest {
+    KgRequest::get("/miniyueku/v1/opern_square/collection_detail")
+        .method(reqwest::Method::GET)
+        .param("srcappid", "2919")
+        .param("page", page.to_string())
+        .param("collection_id", collection_id)
+        .signature_type(SignatureType::Web)
+}
+
 pub async fn sheet_collection_detail(
     client: &reqwest::Client,
     session: &KgSession,
     collection_id: &str,
     page: i64,
 ) -> AppResult<Value> {
-    let req = KgRequest::get("/miniyueku/v1/opern_square/collection_detail")
-        .param("srcappid", "2919")
-        .param("page", page.to_string())
-        .param("collection_id", collection_id)
-        .signature_type(SignatureType::Web);
+    let req = build_sheet_collection_detail_request(collection_id, page);
     transport::send(client, session, &req).await
 }
 
-#[allow(dead_code)]
+fn build_sheet_detail_request(id: &str, source: &str) -> KgRequest {
+    KgRequest::get("/v1/opern/detail")
+        .method(reqwest::Method::GET)
+        .base_url("https://miniyueku.kugou.com")
+        .param("id", id)
+        .param("source", source)
+        .signature_type(SignatureType::Default)
+}
+
 pub async fn sheet_detail(
     client: &reqwest::Client,
     session: &KgSession,
     id: &str,
     source: &str,
 ) -> AppResult<Value> {
-    let req = KgRequest::get("/v1/opern/detail")
-        .base_url("https://miniyueku.kugou.com")
-        .param("id", id)
-        .param("source", source)
-        .signature_type(SignatureType::Default);
+    let req = build_sheet_detail_request(id, source);
     transport::send(client, session, &req).await
 }
 
-#[allow(dead_code)]
+fn build_sheet_hot_request(opern_type: i64) -> KgRequest {
+    KgRequest::get("/miniyueku/v1/opern_square/get_home_hot_opern")
+        .method(reqwest::Method::GET)
+        .param("srcappid", "2919")
+        .param("opern_type", opern_type.to_string())
+        .signature_type(SignatureType::Web)
+}
+
 pub async fn sheet_hot(
     client: &reqwest::Client,
     session: &KgSession,
     opern_type: i64,
 ) -> AppResult<Value> {
-    let req = KgRequest::get("/miniyueku/v1/opern_square/get_home_hot_opern")
-        .param("srcappid", "2919")
-        .param("opern_type", opern_type.to_string())
-        .signature_type(SignatureType::Web);
+    let req = build_sheet_hot_request(opern_type);
     transport::send(client, session, &req).await
 }
 
-#[allow(dead_code)]
+fn build_sheet_list_request(
+    album_audio_id: &str,
+    opern_type: i64,
+    page: i64,
+    pagesize: i64,
+) -> KgRequest {
+    KgRequest::get("/miniyueku/v1/opern/list")
+        .method(reqwest::Method::GET)
+        .param("album_audio_id", album_audio_id)
+        .param("opern_type", opern_type.to_string())
+        .param("page", page.to_string())
+        .param("pagesize", pagesize.to_string())
+        .signature_type(SignatureType::Default)
+}
+
 pub async fn sheet_list(
     client: &reqwest::Client,
     session: &KgSession,
@@ -292,12 +316,7 @@ pub async fn sheet_list(
     page: i64,
     pagesize: i64,
 ) -> AppResult<Value> {
-    let req = KgRequest::get("/miniyueku/v1/opern/list")
-        .param("album_audio_id", album_audio_id)
-        .param("opern_type", opern_type.to_string())
-        .param("page", page.to_string())
-        .param("pagesize", pagesize.to_string())
-        .signature_type(SignatureType::Default);
+    let req = build_sheet_list_request(album_audio_id, opern_type, page, pagesize);
     transport::send(client, session, &req).await
 }
 
@@ -325,13 +344,16 @@ pub async fn playlist_info(
     Ok(resp)
 }
 
-#[allow(dead_code)]
-pub async fn playlist_tags(client: &reqwest::Client, session: &KgSession) -> AppResult<Value> {
+fn build_playlist_tags_request() -> KgRequest {
     let body = json!({ "tag_type": "collection", "tag_id": 0, "source": 3 });
-    let req = KgRequest::get("/pubsongs/v1/get_tags_by_type")
+    KgRequest::get("/pubsongs/v1/get_tags_by_type")
         .method(reqwest::Method::POST)
         .json_body(body)
-        .signature_type(SignatureType::Default);
+        .signature_type(SignatureType::Default)
+}
+
+pub async fn playlist_tags(client: &reqwest::Client, session: &KgSession) -> AppResult<Value> {
+    let req = build_playlist_tags_request();
     transport::send(client, session, &req).await
 }
 
@@ -405,17 +427,108 @@ pub async fn playlist_similar(
     transport::send(client, session, &req).await
 }
 
-#[allow(dead_code)]
+fn build_playlist_effect_request(page: i64, pagesize: i64) -> KgRequest {
+    let body = json!({ "page": page, "pagesize": pagesize });
+    KgRequest::get("/pubsongs/v1/get_sound_effect_list")
+        .method(reqwest::Method::POST)
+        .json_body(body)
+        .signature_type(SignatureType::Default)
+}
+
 pub async fn playlist_effect(
     client: &reqwest::Client,
     session: &KgSession,
     page: i64,
     pagesize: i64,
 ) -> AppResult<Value> {
-    let body = json!({ "page": page, "pagesize": pagesize });
-    let req = KgRequest::get("/pubsongs/v1/get_sound_effect_list")
-        .method(reqwest::Method::POST)
-        .json_body(body)
-        .signature_type(SignatureType::Default);
+    let req = build_playlist_effect_request(page, pagesize);
     transport::send(client, session, &req).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn param<'a>(req: &'a KgRequest, key: &str) -> Option<&'a str> {
+        req.params.get(key).map(String::as_str)
+    }
+
+    #[test]
+    fn sheet_collection_requests_match_dotnet() {
+        let req = build_sheet_collection_request(2);
+        assert_eq!(req.method, reqwest::Method::GET);
+        assert_eq!(
+            req.path,
+            "/miniyueku/v1/opern_square/get_home_module_config"
+        );
+        assert_eq!(req.signature_type, SignatureType::Web);
+        assert!(req.base_url.is_none());
+        assert!(req.body.is_none());
+        assert_eq!(req.params.len(), 2);
+        assert_eq!(param(&req, "srcappid"), Some("2919"));
+        assert_eq!(param(&req, "position"), Some("2"));
+
+        let req = build_sheet_collection_detail_request("col-1", 3);
+        assert_eq!(req.method, reqwest::Method::GET);
+        assert_eq!(req.path, "/miniyueku/v1/opern_square/collection_detail");
+        assert_eq!(req.signature_type, SignatureType::Web);
+        assert_eq!(req.params.len(), 3);
+        assert_eq!(param(&req, "srcappid"), Some("2919"));
+        assert_eq!(param(&req, "page"), Some("3"));
+        assert_eq!(param(&req, "collection_id"), Some("col-1"));
+    }
+
+    #[test]
+    fn sheet_detail_hot_and_list_requests_match_dotnet() {
+        let req = build_sheet_detail_request("id-1", "2");
+        assert_eq!(req.method, reqwest::Method::GET);
+        assert_eq!(req.path, "/v1/opern/detail");
+        assert_eq!(req.base_url.as_deref(), Some("https://miniyueku.kugou.com"));
+        assert_eq!(req.signature_type, SignatureType::Default);
+        assert_eq!(req.params.len(), 2);
+        assert_eq!(param(&req, "id"), Some("id-1"));
+        assert_eq!(param(&req, "source"), Some("2"));
+
+        let req = build_sheet_hot_request(1);
+        assert_eq!(req.method, reqwest::Method::GET);
+        assert_eq!(req.path, "/miniyueku/v1/opern_square/get_home_hot_opern");
+        assert_eq!(req.signature_type, SignatureType::Web);
+        assert_eq!(req.params.len(), 2);
+        assert_eq!(param(&req, "srcappid"), Some("2919"));
+        assert_eq!(param(&req, "opern_type"), Some("1"));
+
+        let req = build_sheet_list_request("aa-1", 0, 2, 30);
+        assert_eq!(req.method, reqwest::Method::GET);
+        assert_eq!(req.path, "/miniyueku/v1/opern/list");
+        assert_eq!(req.signature_type, SignatureType::Default);
+        assert!(req.base_url.is_none());
+        assert_eq!(req.params.len(), 4);
+        assert_eq!(param(&req, "album_audio_id"), Some("aa-1"));
+        assert_eq!(param(&req, "opern_type"), Some("0"));
+        assert_eq!(param(&req, "page"), Some("2"));
+        assert_eq!(param(&req, "pagesize"), Some("30"));
+    }
+
+    #[test]
+    fn playlist_tags_and_effect_requests_match_dotnet() {
+        let req = build_playlist_tags_request();
+        assert_eq!(req.method, reqwest::Method::POST);
+        assert_eq!(req.path, "/pubsongs/v1/get_tags_by_type");
+        assert_eq!(req.signature_type, SignatureType::Default);
+        assert!(req.params.is_empty());
+        assert_eq!(
+            req.body.as_ref().unwrap(),
+            &json!({ "tag_type": "collection", "tag_id": 0, "source": 3 })
+        );
+
+        let req = build_playlist_effect_request(1, 30);
+        assert_eq!(req.method, reqwest::Method::POST);
+        assert_eq!(req.path, "/pubsongs/v1/get_sound_effect_list");
+        assert_eq!(req.signature_type, SignatureType::Default);
+        assert!(req.params.is_empty());
+        assert_eq!(
+            req.body.as_ref().unwrap(),
+            &json!({ "page": 1, "pagesize": 30 })
+        );
+    }
 }

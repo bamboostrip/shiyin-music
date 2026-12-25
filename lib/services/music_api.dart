@@ -10,14 +10,19 @@ import '../core/rust_api_client.dart';
 import '../models/music_models.dart';
 import 'qq_playlist_service.dart';
 
+part 'music_api_audio.dart';
 part 'music_api_auth.dart';
 part 'music_api_artist.dart';
+part 'music_api_discover.dart';
 part 'music_api_lyric.dart';
 part 'music_api_lyric_parser.dart';
+part 'music_api_media.dart';
 part 'music_api_playlist.dart';
 part 'music_api_rank.dart';
+part 'music_api_report.dart';
 part 'music_api_search.dart';
 part 'music_api_song.dart';
+part 'music_api_youth.dart';
 
 /// 统一 API 门面。
 ///
@@ -34,7 +39,12 @@ class MusicApi extends _MusicApiBase
         _MusicApiArtist,
         _MusicApiSearch,
         _MusicApiSong,
-        _MusicApiLyric {
+        _MusicApiLyric,
+        _MusicApiReport,
+        _MusicApiMedia,
+        _MusicApiAudio,
+        _MusicApiDiscover,
+        _MusicApiYouth {
   MusicApi(super.client);
 
   String? get clientSessionId => _client.sessionId;
@@ -57,6 +67,80 @@ abstract class _MusicApiBase {
           return nested;
         }
       }
+    }
+    return null;
+  }
+
+  /// 写操作统一信封校验：成功条件为 `status` 为 1/200 或缺省，且
+  /// `err_code`/`error_code`/`errcode`/`errorCode`/`errCode` 错误码为 0
+  /// 或缺省；否则抛 [ApiException]。
+  /// 错误消息优先取 `error`/`err`/`msg`/`message`，再兼容
+  /// `errmsg`/`error_message`/`error_msg`，缺失时回退错误码。
+  void _ensureWriteSuccess(dynamic raw, String action) {
+    final json = asMap(raw);
+    final rawStatus = json['status'];
+    final status = asInt(rawStatus);
+    final hasStatus =
+        rawStatus != null && rawStatus.toString().trim().isNotEmpty;
+    final rawErrorCode = _rawErrorCode(json);
+    final errorCode = asInt(rawErrorCode);
+    final hasErrorCode = rawErrorCode != null;
+    final okStatus = !hasStatus || status == 1 || status == 200;
+    final okCode = !hasErrorCode || errorCode == 0;
+    if (okStatus && okCode) return;
+
+    final message = _writeErrorMessage(json);
+    final detail = message != null
+        ? '：$message'
+        : hasErrorCode
+        ? '（错误码：${rawErrorCode.toString().trim()}）'
+        : hasStatus
+        ? '（状态码：${rawStatus.toString().trim()}）'
+        : '';
+    throw ApiException('$action失败$detail', statusCode: errorCode);
+  }
+
+  /// 读取错误码字段：.NET 响应优先 `err_code`，兼容其余常见别名；
+  /// null/空白字符串视为缺省。
+  Object? _rawErrorCode(Map<String, dynamic> json) {
+    for (final key in const [
+      'err_code',
+      'error_code',
+      'errcode',
+      'errorCode',
+      'errCode',
+    ]) {
+      final value = json[key];
+      if (value != null && value.toString().trim().isNotEmpty) return value;
+    }
+    return null;
+  }
+
+  String? _writeErrorMessage(Map<String, dynamic> json) {
+    for (final key in const [
+      'error',
+      'err',
+      'msg',
+      'message',
+      'errmsg',
+      'error_message',
+      'error_msg',
+    ]) {
+      final value = json[key];
+      if (value == null || value is List) continue;
+      if (value is Map) {
+        final nested =
+            asString(value['message']) ??
+            asString(value['msg']) ??
+            asString(value['error']) ??
+            asString(value['errmsg']) ??
+            asString(value['error_message']) ??
+            asString(value['error_msg']);
+        if (nested != null) return nested;
+        continue;
+      }
+      final message = asString(value);
+      if (message != null) return message;
     }
     return null;
   }

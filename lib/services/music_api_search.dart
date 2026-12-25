@@ -234,4 +234,65 @@ mixin _MusicApiSearch on _MusicApiBase, _MusicApiArtist {
         .toList();
   }
 
+  /// 默认搜索关键词（`GET /search/default`）。
+  Future<Map<String, dynamic>> searchDefault() async {
+    final raw = await _client.get('/search/default');
+    return asMap(raw);
+  }
+
+  /// 歌单搜索（`GET /search/special`）。
+  Future<Map<String, dynamic>> searchSpecial(
+    String keywords, {
+    int page = 1,
+  }) async {
+    final raw = await _client.get('/search/special', {
+      'keywords': keywords,
+      'page': page,
+    });
+    return asMap(raw);
+  }
+
+  /// 专辑搜索（`GET /search/album`）。
+  Future<Map<String, dynamic>> searchAlbum(
+    String keywords, {
+    int page = 1,
+  }) async {
+    final raw = await _client.get('/search/album', {
+      'keywords': keywords,
+      'page': page,
+    });
+    return asMap(raw);
+  }
+
+  /// 作者 / 歌手搜索（`GET /search/author`）。
+  Future<Map<String, dynamic>> searchAuthor(
+    String keywords, {
+    int page = 1,
+  }) async {
+    final raw = await _client.get('/search/author', {
+      'keywords': keywords,
+      'page': page,
+    });
+    return asMap(raw);
+  }
+
+  /// 综合混合搜索（`GET /search/mixed`）。
+  Future<Map<String, dynamic>> searchMixed(String keyword) async {
+    final raw = await _client.get('/search/mixed', {'keyword': keyword});
+    return asMap(raw);
+  }
+
+  /// 复杂搜索（`GET /search/complex`）。
+  Future<Map<String, dynamic>> searchComplex(
+    String keywords, {
+    int page = 1,
+    int pageSize = 30,
+  }) async {
+    final raw = await _client.get('/search/complex', {
+      'keywords': keywords,
+      'page': page,
+      'pagesize': pageSize,
+    });
+    return asMap(raw);
+  }
 }

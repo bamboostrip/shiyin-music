@@ -293,8 +293,11 @@ fn process_login_response(response: Value, aes_key: &str) -> Value {
 /// 字符串，字符串可避免超长 userid 的 JSON 数字精度问题）；空值 / "0" 不写，
 /// 未显式传时回退当前会话 userid。
 fn apply_login_userid(body: &mut Value, userid: Option<&str>, session_userid: &str) {
-    let login_userid = userid.filter(|s| !s.is_empty()).unwrap_or(session_userid);
-    if !login_userid.is_empty() && login_userid != "0" {
+    // .NET RawLoginApi.LoginByMobileAsync: string.IsNullOrWhiteSpace(userid) 时回退 session.UserId。
+    let login_userid = userid
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(session_userid);
+    if !login_userid.trim().is_empty() && login_userid != "0" {
         body["userid"] = json!(login_userid);
     }
 }
@@ -794,6 +797,18 @@ mod tests {
         let mut body = json!({});
         apply_login_userid(&mut body, None, "1003");
         assert_eq!(body["userid"], json!("1003"));
+    }
+
+    #[test]
+    fn whitespace_only_login_userid_falls_back_to_session_userid() {
+        // .NET 用 string.IsNullOrWhiteSpace(userid)：纯空白不应作为 userid 下发。
+        let mut body = json!({});
+        apply_login_userid(&mut body, Some("   "), "1003");
+        assert_eq!(body["userid"], json!("1003"));
+
+        let mut body = json!({});
+        apply_login_userid(&mut body, Some("   "), "0");
+        assert!(body.get("userid").is_none());
     }
 
     #[test]

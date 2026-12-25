@@ -1,14 +1,15 @@
 use std::collections::HashMap;
 use std::sync::RwLock;
 
+use base64::Engine as _;
 use serde_json::{json, Value};
 
 use crate::error::{AppError, AppResult};
 use crate::kugou::session::KgSession;
 use crate::kugou::session_store::FileSessionStore;
 use crate::services::{
-    album, artist, comment, discover, external_playlist, fm, identify, login, lyric, playlist,
-    rank, report, search, song, user, youth,
+    album, artist, comment, discover, external_playlist, fm, identify, login, lyric, media_catalog,
+    playlist, rank, register, report, search, song, user, youth,
 };
 
 /// 登录态等可变部分。读写均经 [`KugouEngine::state`] 的短锁完成，
@@ -33,10 +34,14 @@ impl LoginAuthUpdate {
     fn from_response(resp: &Value) -> Option<Self> {
         let status = resp.get("status").and_then(Value::as_i64);
         let err_code = resp
-            .get("error_code")
+            .get("err_code")
             .and_then(Value::as_i64)
+            .or_else(|| resp.get("error_code").and_then(Value::as_i64))
             .or_else(|| resp.get("errcode").and_then(Value::as_i64));
-        let success = matches!(status, Some(1) | Some(200)) && matches!(err_code, None | Some(0));
+        // status=4 为二维码轮询成功态（data.status 提升为根 status），
+        // 后续仍会校验 userid/token 非空，等待扫码/待确认态不会误写会话。
+        let success =
+            matches!(status, Some(1) | Some(200) | Some(4)) && matches!(err_code, None | Some(0));
         if !success {
             return None;
         }
@@ -53,6 +58,12 @@ impl LoginAuthUpdate {
             .get("vip_type")
             .map(value_to_string)
             .filter(|s| !s.is_empty())
+            .or_else(|| {
+                resp.get("is_vip").and_then(|v| match v {
+                    Value::Bool(b) => Some(if *b { "1" } else { "0" }.to_string()),
+                    other => Some(value_to_string(other)).filter(|s| !s.is_empty()),
+                })
+            })
             .unwrap_or_else(|| "0".to_string());
         let vip_token = resp
             .get("vip_token")
@@ -212,10 +223,7 @@ impl KugouEngine {
                 None => {
                     // 这里经常是业务失败信封（status=0 + 20xxx）。旧实现把
                     // 它当成功、返回旧 session 并重放，日志还写“刷新成功”。
-                    tracing::warn!(
-                        path,
-                        "会话失效且 token 刷新响应缺少有效凭证，保持原响应"
-                    );
+                    tracing::warn!(path, "会话失效且 token 刷新响应缺少有效凭证，保持原响应");
                     None
                 }
             },
@@ -361,13 +369,49 @@ impl KugouEngine {
                 search::search_raw(client, session, keyword, page, pagesize, search_type).await
             }
             ("GET", "/search/hot") => search::search_hot(client, session).await,
+            ("GET", "/search/default") => search::search_default(client, session).await,
+            ("GET", "/search/special") => {
+                let keywords = param_str(params, &["keywords", "keyword"], "");
+                let page = param_i64(params, &["page"], 1);
+                search::search_special(client, session, keywords, page).await
+            }
+            ("GET", "/search/album") => {
+                let keywords = param_str(params, &["keywords", "keyword"], "");
+                let page = param_i64(params, &["page"], 1);
+                search::search_album(client, session, keywords, page).await
+            }
+            ("GET", "/search/author") => {
+                let keywords = param_str(params, &["keywords", "keyword"], "");
+                let page = param_i64(params, &["page"], 1);
+                search::search_author(client, session, keywords, page).await
+            }
+            ("GET", "/search/mixed") => {
+                let keyword = param_str(params, &["keyword", "keywords"], "");
+                search::search_mixed(client, session, keyword).await
+            }
+            ("GET", "/search/complex") => {
+                let keywords = param_str(params, &["keywords", "keyword"], "");
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                search::search_complex(client, session, keywords, page, pagesize).await
+            }
             ("GET", "/search/suggest") => {
-                let keyword = params
-                    .get("keywords")
-                    .or_else(|| params.get("keyword"))
-                    .map(|s| s.as_str())
-                    .unwrap_or("");
-                search::search_suggest(client, session, keyword, 0, 0, 0, 10).await
+                let keyword = param_str(params, &["keywords", "keyword"], "");
+                // 对齐控制器默认：四个提示计数均为 10。
+                let album_tip = param_i64(params, &["albumTipCount", "album_tip_count"], 10);
+                let correct_tip = param_i64(params, &["correctTipCount", "correct_tip_count"], 10);
+                let mv_tip = param_i64(params, &["mvTipCount", "mv_tip_count"], 10);
+                let music_tip = param_i64(params, &["musicTipCount", "music_tip_count"], 10);
+                search::search_suggest(
+                    client,
+                    session,
+                    keyword,
+                    album_tip,
+                    correct_tip,
+                    mv_tip,
+                    music_tip,
+                )
+                .await
             }
 
             ("GET", "/song/url") => {
@@ -395,6 +439,138 @@ impl KugouEngine {
                 // 上游 Dart songClimax(hash) 传单个 hash；兼容逗号分隔多 hash
                 let hash = params.get("hash").map(|s| s.as_str()).unwrap_or("");
                 song::get_song_climax(client, session, hash).await
+            }
+            ("GET", "/audio") => {
+                let hash = param_str(params, &["hash"], "");
+                song::get_audio(client, session, hash).await
+            }
+            ("GET", "/audio/related") => {
+                let album_audio_id =
+                    param_i64(params, &["album_audio_id", "albumAudioId", "mixsongid"], 0);
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                let sort = param_str(params, &["sort"], "all");
+                let kind = param_i64(params, &["type", "kind"], 0);
+                let show_type = param_i64(params, &["show_type", "showType"], 0);
+                let show_detail = param_bool(params, &["show_detail", "showDetail"], true);
+                song::get_audio_related(
+                    client,
+                    session,
+                    album_audio_id,
+                    page,
+                    pagesize,
+                    sort,
+                    kind,
+                    show_type,
+                    show_detail,
+                )
+                .await
+            }
+            ("GET", "/audio/accompany/matching") => {
+                let hash = param_str(params, &["hash"], "");
+                let mix_id = param_i64(params, &["mixId", "mix_id", "mixid"], 0);
+                let file_name = param_opt_str(params, &["fileName", "file_name", "filename"]);
+                song::get_audio_accompany_matching(client, session, hash, mix_id, file_name).await
+            }
+            ("POST", "/audio/match") => {
+                // 文本协议无法传裸二进制：接收标准 base64 字符串 pcm / pcm_base64。
+                let raw = param_opt_str(params, &["pcm", "pcm_base64"]).ok_or_else(|| {
+                    AppError::Validation("audio/match 需要 base64 编码的 pcm".into())
+                })?;
+                let pcm = base64::engine::general_purpose::STANDARD
+                    .decode(raw.trim())
+                    .map_err(|_| {
+                        AppError::Validation("audio/match 需要 base64 编码的 pcm".into())
+                    })?;
+                identify::identify_music(client, session, pcm).await
+            }
+            ("GET", "/audio/ktv/total") => {
+                let song_id = param_i64(params, &["songId", "song_id", "songid"], 0);
+                let song_hash = param_str(params, &["songHash", "song_hash", "hash"], "");
+                let singer_name = param_str(params, &["singerName", "singer_name", "singer"], "");
+                song::get_audio_ktv_total(client, session, song_id, song_hash, singer_name).await
+            }
+            ("GET", "/song/ranking") => {
+                let album_audio_id = param_str(params, &["album_audio_id", "albumAudioId"], "");
+                song::get_song_ranking(client, session, album_audio_id).await
+            }
+            ("GET", "/song/ranking/filter") => {
+                let album_audio_id = param_str(params, &["album_audio_id", "albumAudioId"], "");
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                song::get_song_ranking_filter(client, session, album_audio_id, page, pagesize).await
+            }
+            ("GET", "/kmr/audio/mv") => {
+                let album_audio_ids = param_str(
+                    params,
+                    &["album_audio_id", "album_audio_ids", "albumAudioIds"],
+                    "",
+                );
+                let fields = param_opt_str(params, &["fields"]);
+                song::get_kmr_audio_mv(client, session, album_audio_ids, fields).await
+            }
+            ("GET", "/kmr/audio") => {
+                let album_audio_ids = param_str(
+                    params,
+                    &["album_audio_id", "album_audio_ids", "albumAudioIds"],
+                    "",
+                );
+                let fields = param_opt_str(params, &["fields"]);
+                song::get_kmr_audio(client, session, album_audio_ids, fields).await
+            }
+            ("GET", "/privilege/lite") => {
+                let hash = param_str(params, &["hash"], "");
+                let album_ids = param_opt_str(params, &["album_id", "album_ids", "albumIds"]);
+                song::get_privilege_lite(client, session, hash, album_ids).await
+            }
+            ("GET", "/images") => {
+                let hash = param_str(params, &["hash"], "");
+                let album_ids = param_opt_str(params, &["album_id", "album_ids", "albumIds"]);
+                let album_audio_ids = param_opt_str(
+                    params,
+                    &["album_audio_id", "album_audio_ids", "albumAudioIds"],
+                );
+                let count = param_i64(params, &["count"], 5);
+                song::get_images(client, session, hash, album_ids, album_audio_ids, count).await
+            }
+            ("GET", "/images/audio") => {
+                let hash = param_str(params, &["hash"], "");
+                let audio_ids = param_opt_str(params, &["audio_id", "audio_ids", "audioIds"]);
+                let album_audio_ids = param_opt_str(
+                    params,
+                    &["album_audio_id", "album_audio_ids", "albumAudioIds"],
+                );
+                let file_names = param_opt_str(
+                    params,
+                    &[
+                        "filename",
+                        "fileName",
+                        "file_name",
+                        "fileNames",
+                        "file_names",
+                    ],
+                );
+                let count = param_i64(params, &["count"], 5);
+                song::get_audio_images(
+                    client,
+                    session,
+                    hash,
+                    audio_ids,
+                    album_audio_ids,
+                    file_names,
+                    count,
+                )
+                .await
+            }
+            ("GET", "/song/url/new") => {
+                let hash = param_str(params, &["hash"], "");
+                let album_audio_id = param_opt_str(params, &["album_audio_id", "albumAudioId"]);
+                let free_part = param_bool(params, &["free_part", "freePart"], false);
+                song::get_url_new(client, session, hash, album_audio_id, free_part).await
+            }
+            ("GET", "/video/url") => {
+                let hash = param_str(params, &["hash"], "");
+                song::get_video_url(client, session, hash).await
             }
             ("GET", "/search/lyric") => {
                 let hash = params.get("hash").map(|s| s.as_str());
@@ -450,6 +626,57 @@ impl KugouEngine {
                 let name = params.get("name").map(|s| s.as_str());
                 user::user_cloud_url(client, session, hash, album_audio_id, audio_id, name).await
             }
+            ("GET", "/user/history") | ("GET", "/user/playhistory") => {
+                let bp = param_opt_str(params, &["bp"]);
+                user::user_history(client, session, bp).await
+            }
+            ("GET", "/user/follow") => user::user_follow(client, session).await,
+            ("GET", "/user/listen") | ("GET", "/user/listenrank") => {
+                let list_type = param_i64(params, &["type", "list_type"], 0);
+                user::user_listen(client, session, list_type).await
+            }
+
+            ("GET", "/user/follow/message") => {
+                // 控制器 query 名为 `id`；任务约定 artistId/artist_id，三者都兼容。
+                let artist_id = param_str(params, &["artistId", "artist_id", "id"], "");
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                user::user_follow_message(client, session, artist_id, pagesize).await
+            }
+            ("GET", "/user/video/collect") => {
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                user::user_video_collect(client, session, page, pagesize).await
+            }
+            ("GET", "/user/video/love") => {
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                user::user_video_love(client, session, pagesize).await
+            }
+            ("GET", "/favorite/count") => {
+                let mixsongids =
+                    param_str(params, &["mixsongids", "mix_song_ids", "mixsongid"], "");
+                user::favorite_count(client, session, mixsongids).await
+            }
+            ("POST", "/server/now") => user::server_now(client, session).await,
+            ("GET", "/register/dev") => {
+                // 已有有效 dfid 直接视为已注册；否则调用设备注册并写回会话。
+                let dfid = session.dfid.trim();
+                if !dfid.is_empty() && dfid != "-" {
+                    return Ok(json!(true));
+                }
+                match register::init_device(client, session).await? {
+                    Some(dev) => {
+                        {
+                            let mut state = self.state.write().expect("engine state lock poisoned");
+                            state.session.dfid = dev.dfid;
+                            state.session.mid = dev.mid;
+                            state.session.uuid = dev.uuid;
+                            state.store.save(&state.session);
+                        }
+                        Ok(json!(true))
+                    }
+                    None => Ok(json!(false)),
+                }
+            }
 
             ("GET", "/top/playlist") => {
                 let category_id = params
@@ -499,33 +726,25 @@ impl KugouEngine {
             }
             ("GET", "/recommend/songs") => discover::recommend_songs(client, session).await,
             ("GET", "/ai/recommend") => {
-                let album_audio_ids = params
-                    .get("album_audio_ids")
-                    .map(|s| s.as_str())
-                    .unwrap_or("");
+                // 控制器原名 album_audio_id；兼容复数与 camelCase 写法。
+                let album_audio_ids = param_str(
+                    params,
+                    &["album_audio_id", "album_audio_ids", "albumAudioIds"],
+                    "",
+                );
                 discover::ai_recommend(client, session, album_audio_ids).await
             }
             ("GET", "/personal/fm") => {
                 let hash = params.get("hash").map(|s| s.as_str());
                 let songid = params.get("songid").map(|s| s.as_str());
                 let playtime = params.get("playtime").and_then(|s| s.parse().ok());
-                let action = params
-                    .get("action")
-                    .map(|s| s.as_str())
-                    .unwrap_or("refresh");
+                // 对齐 DiscoveryController / RawDiscoveryApi：默认 action="play"；
+                // 控制器参数名为 songPoolId / isOverplay / remainSongCnt，兼容 snake_case。
+                let action = params.get("action").map(|s| s.as_str()).unwrap_or("play");
                 let mode = params.get("mode").map(|s| s.as_str()).unwrap_or("normal");
-                let song_pool_id = params
-                    .get("song_pool_id")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(0i64);
-                let is_overplay = params
-                    .get("is_overplay")
-                    .map(|s| s == "1" || s == "true")
-                    .unwrap_or(false);
-                let remain_song_cnt = params
-                    .get("remain_song_cnt")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(0i64);
+                let song_pool_id = param_i64(params, &["song_pool_id", "songPoolId"], 0);
+                let is_overplay = param_bool(params, &["is_overplay", "isOverplay"], false);
+                let remain_song_cnt = param_i64(params, &["remain_song_cnt", "remainSongCnt"], 0);
                 discover::personal_fm(
                     client,
                     session,
@@ -541,11 +760,38 @@ impl KugouEngine {
                 .await
             }
 
+            ("GET", "/everyday/style/recommend") => {
+                discover::recommend_style(client, session).await
+            }
+            ("GET", "/yueku") => discover::yueku(client, session).await,
+            ("GET", "/yueku/banner") => discover::yueku_banner(client, session).await,
+            ("GET", "/yueku/fm") => discover::yueku_fm(client, session).await,
+            ("GET", "/top/card/youth") => {
+                let card_id = param_i64(params, &["card_id", "cardId"], 3005);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                let tag_id = param_opt_str(params, &["tagid", "tag_id", "tagId"]);
+                discover::top_card_youth(client, session, card_id, pagesize, tag_id).await
+            }
+            ("GET", "/top/ip") => discover::top_ip(client, session).await,
+            ("GET", "/pc/diantai") => discover::pc_diantai(client, session).await,
+            ("GET", "/brush") => {
+                let song_pool_id = param_i64(params, &["song_pool_id", "songPoolId"], 0);
+                let mode = param_str(params, &["mode"], "normal");
+                discover::brush(client, session, song_pool_id, mode).await
+            }
+            ("POST", "/everyday/history") => {
+                let mode = param_str(params, &["mode"], "list");
+                let platform = param_str(params, &["platform"], "ios");
+                let history_name = param_opt_str(params, &["history_name", "historyName"]);
+                let date = param_opt_str(params, &["date"]);
+                discover::everyday_history(client, session, mode, platform, history_name, date)
+                    .await
+            }
+            ("POST", "/everyday/friend") => discover::everyday_friend(client, session).await,
+
             ("GET", "/rank/list") => {
-                let withsong = params
-                    .get("withsong")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(0i64);
+                // 控制器默认 withsong=1（Dart 端始终显式传 withsong，行为不变）。
+                let withsong = param_i64(params, &["withsong"], 1);
                 rank::rank_list(client, session, withsong).await
             }
             ("GET", "/rank/info") => {
@@ -584,7 +830,19 @@ impl KugouEngine {
                 rank::rank_audio(client, session, rankid, rank_cid, page, pagesize).await
             }
             ("GET", "/rank/top") => rank::rank_top(client, session).await,
+            ("GET", "/rank/vol") => {
+                // RawRankApi.GetRankVolAsync：rank_id 缺省 0，rank_cid 可选。
+                let rank_id = param_i64(params, &["rank_id", "rankid"], 0);
+                let rank_cid = param_opt_i64(params, &["rank_cid", "rankCid"]);
+                rank::rank_vol(client, session, rank_id, rank_cid).await
+            }
 
+            ("GET", "/album") => {
+                // 控制器：album_id 必填，fields 可选。
+                let album_id = param_str(params, &["album_id"], "");
+                let fields = param_opt_str(params, &["fields"]);
+                album::album_info(client, session, album_id, fields).await
+            }
             ("GET", "/album/shop") => album::album_shop(client, session).await,
             ("GET", "/album/detail") => {
                 // 歌曲信息页：专辑名 / 发行时间 / 简介（与 /album/songs 同一套 id 契约）。
@@ -642,14 +900,9 @@ impl KugouEngine {
                     .or_else(|| params.get("fmtype"))
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(2i64);
-                let offset = params
-                    .get("offset")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(0i64);
-                let size = params
-                    .get("size")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(30i64);
+                // 对齐 FmController / RawFmApi 默认值：offset=-1、size=20。
+                let offset = param_i64(params, &["offset"], -1);
+                let size = param_i64(params, &["size"], 20);
                 fm::fm_songs(client, session, fm_ids, fmtype, offset, size).await
             }
             ("GET", "/fm/class") => fm::fm_class(client, session).await,
@@ -713,10 +966,8 @@ impl KugouEngine {
                     .get("page")
                     .and_then(|s| s.parse::<i64>().ok())
                     .unwrap_or(1);
-                let pagesize = params
-                    .get("pagesize")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(200i64);
+                // 对齐 PlayListController.GetTrackAllNew 默认 pagesize=30（Dart 分页显式传 200）。
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
                 playlist::playlist_tracks_new(client, session, listid, page, pagesize).await
             }
             ("POST", "/playlist/external/parse") => {
@@ -781,10 +1032,74 @@ impl KugouEngine {
                 let file_ids = parse_file_ids(&body_val, params);
                 playlist::remove_tracks(client, session, &listid, &file_ids).await
             }
+            ("GET", "/sheet/collection") => {
+                let position = param_i64(params, &["position"], 2);
+                playlist::sheet_collection(client, session, position).await
+            }
+            ("GET", "/sheet/collection/detail") => {
+                let collection_id = param_str(params, &["collection_id", "collectionId"], "");
+                let page = param_i64(params, &["page"], 1);
+                playlist::sheet_collection_detail(client, session, collection_id, page).await
+            }
+            ("GET", "/sheet/detail") => {
+                let id = param_str(params, &["id"], "");
+                let source = param_str(params, &["source"], "");
+                playlist::sheet_detail(client, session, id, source).await
+            }
+            ("GET", "/sheet/hot") => {
+                let opern_type = param_i64(params, &["opern_type", "opernType", "operntype"], 1);
+                playlist::sheet_hot(client, session, opern_type).await
+            }
+            ("GET", "/sheet/list") => {
+                let album_audio_id = param_str(params, &["album_audio_id", "albumAudioId"], "");
+                let opern_type = param_i64(params, &["opern_type", "opernType", "operntype"], 0);
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                playlist::sheet_list(client, session, album_audio_id, opern_type, page, pagesize)
+                    .await
+            }
+            ("GET", "/playlist/tags") => playlist::playlist_tags(client, session).await,
+            ("GET", "/playlist/effect") => {
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                playlist::playlist_effect(client, session, page, pagesize).await
+            }
 
             ("GET", "/artist/detail") => {
                 let id = params.get("id").map(|s| s.as_str()).unwrap_or("");
                 artist::artist_detail(client, session, id).await
+            }
+            ("POST", "/artist/honour") => {
+                let id = param_str(params, &["id"], "");
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                artist::artist_honour(client, session, id, page, pagesize).await
+            }
+            ("GET", "/artist/lists") => {
+                let musician = param_i64(params, &["musician"], 0);
+                // 控制器 query 名为小写 `sextypes`，同时兼容 sexTypes。
+                let sextype = param_i64(params, &["sextypes", "sexTypes", "sex_type"], 0);
+                let artist_type = param_i64(params, &["type"], 0);
+                let hotsize = param_i64(params, &["hotsize"], 30);
+                artist::artist_lists(client, session, musician, sextype, artist_type, hotsize).await
+            }
+            ("GET", "/singer/list") => {
+                let sextype = param_i64(params, &["sextype", "sexType"], 0);
+                let artist_type = param_i64(params, &["type"], 0);
+                let hotsize = param_i64(params, &["hotsize"], 200);
+                artist::singer_list(client, session, sextype, artist_type, hotsize).await
+            }
+            ("GET", "/artist/videos") => {
+                let id = param_str(params, &["id"], "");
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                let tag = param_str(params, &["tag"], "all");
+                artist::artist_videos(client, session, id, page, pagesize, tag).await
+            }
+            ("GET", "/artist/extend") => {
+                // Raw 能力（RawArtistApi.GetExtendImagesAsync）：优先 author_id，兼容 entity_id/id。
+                let author_id = param_str(params, &["author_id", "entity_id", "id"], "");
+                artist::artist_extend_images(client, session, author_id).await
             }
             ("GET", "/artist/audios") => {
                 let id = params.get("id").map(|s| s.as_str()).unwrap_or("");
@@ -796,7 +1111,8 @@ impl KugouEngine {
                     .get("pagesize")
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(30i64);
-                let sort = params.get("sort").map(|s| s.as_str()).unwrap_or("hot");
+                // 对齐控制器默认 sort="new"（Dart 端始终显式传 sort，行为不变）。
+                let sort = param_str(params, &["sort"], "new");
                 artist::artist_audios(client, session, id, page, pagesize, sort).await
             }
             ("GET", "/artist/albums") => {
@@ -813,6 +1129,133 @@ impl KugouEngine {
                 let sort = params.get("sort").map(|s| s.as_str()).unwrap_or("new");
                 artist::artist_albums(client, session, id, page, pagesize, sort).await
             }
+            ("POST", "/artist/follow") => {
+                let id = param_str(params, &["id"], "");
+                artist::follow_singer(client, session, id).await
+            }
+            ("POST", "/artist/unfollow") => {
+                let id = param_str(params, &["id"], "");
+                artist::unfollow_singer(client, session, id).await
+            }
+            ("POST", "/artist/follow/newsongs") => {
+                let last_album_id = param_i64(params, &["last_album_id", "lastAlbumId"], 0);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                let opt_sort = param_i64(params, &["opt_sort", "optSort"], 1);
+                artist::artist_follow_newsongs(client, session, last_album_id, pagesize, opt_sort)
+                    .await
+            }
+
+            // ===== 媒体目录（MediaCatalogController）=====
+            ("GET", "/video/detail") => {
+                let id = param_str(params, &["id", "ids"], "");
+                media_catalog::video_detail(client, session, id).await
+            }
+            ("GET", "/longaudio/album/detail") => {
+                let album_ids = param_str(params, &["album_id", "album_ids", "id"], "");
+                media_catalog::longaudio_album_detail(client, session, album_ids).await
+            }
+            ("GET", "/longaudio/album/audios") => {
+                let album_id = param_str(params, &["album_id", "album_ids", "id"], "");
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                media_catalog::longaudio_album_audios(client, session, album_id, page, pagesize)
+                    .await
+            }
+            ("GET", "/longaudio/daily/recommend") => {
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                media_catalog::longaudio_daily_recommend(client, session, page, pagesize).await
+            }
+            ("GET", "/longaudio/rank/recommend") => {
+                media_catalog::longaudio_rank_recommend(client, session).await
+            }
+            ("GET", "/longaudio/vip/recommend") => {
+                media_catalog::longaudio_vip_recommend(client, session).await
+            }
+            ("GET", "/longaudio/week/recommend") => {
+                media_catalog::longaudio_week_recommend(client, session).await
+            }
+            ("GET", "/ip") => {
+                let id = param_str(params, &["id", "ip_id", "ipId"], "");
+                let ty = param_str(params, &["type", "ty"], "audios");
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                media_catalog::ip_resources(client, session, id, ty, page, pagesize).await
+            }
+            ("GET", "/ip/detail") => {
+                let ids = param_str(params, &["id", "ids"], "");
+                media_catalog::ip_detail(client, session, ids).await
+            }
+            ("GET", "/ip/playlist") => {
+                let id = param_str(params, &["id", "ip_id", "ipId"], "");
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                media_catalog::ip_playlist(client, session, id, page, pagesize).await
+            }
+            ("GET", "/ip/zone") => media_catalog::ip_zone(client, session).await,
+            ("GET", "/ip/zone/home") => {
+                let id = param_str(params, &["id"], "");
+                media_catalog::ip_zone_home(client, session, id).await
+            }
+            ("GET", "/scene/lists") => media_catalog::scene_lists(client, session).await,
+            ("GET", "/scene/audio/list") => {
+                let scene_id = param_str(params, &["id", "scene_id", "sceneId"], "");
+                let module_id = param_str(params, &["module_id", "moduleId"], "");
+                let tag = param_str(params, &["tag", "tag_id", "tagId"], "");
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                media_catalog::scene_audios(
+                    client, session, scene_id, module_id, tag, page, pagesize,
+                )
+                .await
+            }
+            ("GET", "/scene/collection/list") => {
+                let tag_id = param_str(params, &["tag_id", "tagId"], "");
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                media_catalog::scene_collections(client, session, tag_id, page, pagesize).await
+            }
+            ("GET", "/scene/lists/v2") => {
+                let scene_id = param_str(params, &["id", "scene_id", "sceneId"], "");
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                let sort = param_str(params, &["sort"], "rec");
+                media_catalog::scene_lists_v2(client, session, scene_id, page, pagesize, sort).await
+            }
+            ("GET", "/scene/module") => {
+                let scene_id = param_str(params, &["id", "scene_id", "sceneId"], "");
+                media_catalog::scene_module(client, session, scene_id).await
+            }
+            ("GET", "/scene/module/info") => {
+                let scene_id = param_str(params, &["id", "scene_id", "sceneId"], "");
+                let module_id = param_str(params, &["module_id", "moduleId"], "");
+                media_catalog::scene_module_info(client, session, scene_id, module_id).await
+            }
+            ("GET", "/scene/music") => {
+                let scene_id = param_str(params, &["id", "scene_id", "sceneId"], "");
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                media_catalog::scene_music(client, session, scene_id, page, pagesize).await
+            }
+            ("GET", "/scene/video/list") => {
+                let tag_id = param_str(params, &["tag_id", "tagId"], "");
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                media_catalog::scene_videos(client, session, tag_id, page, pagesize).await
+            }
+            ("GET", "/theme/music") => {
+                let ids = param_str(params, &["ids", "id"], "");
+                media_catalog::theme_music(client, session, ids).await
+            }
+            ("GET", "/theme/playlist") => media_catalog::theme_playlists(client, session).await,
+            ("GET", "/theme/music/detail") => {
+                let id = param_str(params, &["id"], "");
+                media_catalog::theme_music_detail(client, session, id).await
+            }
+            ("GET", "/theme/playlist/track") => {
+                let theme_id = param_str(params, &["theme_id", "themeId", "id"], "");
+                media_catalog::theme_playlist_track(client, session, theme_id).await
+            }
 
             ("GET", "/comment/music") => {
                 let mixsongid = params.get("mixsongid").map(|s| s.as_str()).unwrap_or("");
@@ -820,10 +1263,11 @@ impl KugouEngine {
                     .get("page")
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(1i64);
+                // 对齐 CommentController.GetMusicComments 默认 pagesize=30。
                 let pagesize = params
                     .get("pagesize")
                     .and_then(|s| s.parse().ok())
-                    .unwrap_or(20i64);
+                    .unwrap_or(30i64);
                 let show_classify = params
                     .get("show_classify")
                     .and_then(|s| s.parse().ok())
@@ -844,13 +1288,308 @@ impl KugouEngine {
                 .await
             }
 
+            ("GET", "/comment/playlist") => {
+                let id = param_str(params, &["id"], "");
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize"], 30);
+                let show_classify = param_i64(params, &["show_classify"], 1);
+                let show_hotword_list = param_i64(params, &["show_hotword_list"], 1);
+                comment::playlist_comments(
+                    client,
+                    session,
+                    id,
+                    page,
+                    pagesize,
+                    show_classify,
+                    show_hotword_list,
+                )
+                .await
+            }
+            ("GET", "/comment/album") => {
+                let id = param_str(params, &["id"], "");
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize"], 30);
+                let show_classify = param_i64(params, &["show_classify"], 1);
+                let show_hotword_list = param_i64(params, &["show_hotword_list"], 1);
+                comment::album_comments(
+                    client,
+                    session,
+                    id,
+                    page,
+                    pagesize,
+                    show_classify,
+                    show_hotword_list,
+                )
+                .await
+            }
+            ("GET", "/comment/count") => {
+                let hash = param_opt_str(params, &["hash"]);
+                let special_id = param_opt_str(params, &["special_id", "specialId"]);
+                comment::comment_count(client, session, hash, special_id).await
+            }
+            ("GET", "/comment/floor") => {
+                let p = comment::FloorCommentsParams {
+                    special_id: param_opt_str(params, &["special_id", "specialId"]),
+                    tid: param_str(params, &["tid"], ""),
+                    mixsongid: param_opt_str(params, &["mixsongid"]),
+                    resource_type: param_str(params, &["resource_type"], "song"),
+                    page: param_i64(params, &["page"], 1),
+                    pagesize: param_i64(params, &["pagesize"], 30),
+                    show_classify: param_i64(params, &["show_classify"], 1),
+                    show_hotword_list: param_i64(params, &["show_hotword_list"], 1),
+                    code: param_opt_str(params, &["code"]),
+                };
+                comment::floor_comments(client, session, &p).await
+            }
+            ("GET", "/comment/music/classify") => {
+                let mixsongid = param_str(params, &["mixsongid"], "");
+                let type_id = param_str(params, &["type_id", "typeId"], "");
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize"], 30);
+                let sort = param_i64(params, &["sort"], 1);
+                comment::music_comment_classify(
+                    client, session, mixsongid, type_id, page, pagesize, sort,
+                )
+                .await
+            }
+            ("GET", "/comment/music/hotword") => {
+                let mixsongid = param_str(params, &["mixsongid"], "");
+                let hot_word = param_str(params, &["hot_word", "hotWord"], "");
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize"], 30);
+                comment::music_comment_hotword(client, session, mixsongid, hot_word, page, pagesize)
+                    .await
+            }
+            ("GET", "/comment/music/main") => {
+                let mixsongid = param_str(params, &["mixsongid"], "");
+                let hash = param_opt_str(params, &["hash"]);
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize"], 20);
+                let show_classify = param_i64(params, &["show_classify"], 1);
+                let show_hotword_list = param_i64(params, &["show_hotword_list"], 1);
+                let code = param_opt_str(params, &["code"]);
+                comment::music_main_comments(
+                    client,
+                    session,
+                    mixsongid,
+                    hash,
+                    page,
+                    pagesize,
+                    show_classify,
+                    show_hotword_list,
+                    code,
+                )
+                .await
+            }
+            ("GET", "/comment/music/topliked") => {
+                let mixsongid = param_str(params, &["mixsongid"], "");
+                let hash = param_opt_str(params, &["hash"]);
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize"], 20);
+                let code = param_opt_str(params, &["code"]);
+                comment::music_topliked_comments(
+                    client, session, mixsongid, hash, page, pagesize, code,
+                )
+                .await
+            }
+            ("GET", "/comment/music/newest") => {
+                let mixsongid = param_str(params, &["mixsongid"], "");
+                let hash = param_opt_str(params, &["hash"]);
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize"], 20);
+                let code = param_opt_str(params, &["code"]);
+                comment::music_newest_comments(
+                    client, session, mixsongid, hash, page, pagesize, code,
+                )
+                .await
+            }
+            ("POST", "/comment/music/send") => {
+                let mixsongid = param_str(params, &["mixsongid", "mix_song_id"], "");
+                let special_id = param_opt_str(params, &["special_id", "childrenid"]);
+                let content = param_str(params, &["content"], "");
+                let name = param_opt_str(params, &["name", "song_name"]);
+                let code = param_opt_str(params, &["code"]);
+                comment::send_music_comment(
+                    client, session, mixsongid, special_id, content, name, code,
+                )
+                .await
+            }
+            ("POST", "/comment/reply") => {
+                let mixsongid = param_str(params, &["mixsongid"], "");
+                let special_id = param_opt_str(params, &["special_id", "childrenid"]);
+                let tid = param_str(params, &["tid"], "");
+                let content = param_str(params, &["content"], "");
+                let pid = param_opt_str(params, &["pid"]);
+                let reply_user_name = param_opt_str(params, &["reply_user_name"]);
+                let reply_content = param_opt_str(params, &["reply_content"]);
+                let name = param_opt_str(params, &["name"]);
+                let code = param_opt_str(params, &["code"]);
+                comment::send_floor_reply(
+                    client,
+                    session,
+                    mixsongid,
+                    special_id,
+                    tid,
+                    content,
+                    pid,
+                    reply_user_name,
+                    reply_content,
+                    name,
+                    code,
+                )
+                .await
+            }
+            ("POST", "/comment/delete") => {
+                let mixsongid = param_str(params, &["mixsongid"], "");
+                let special_id = param_opt_str(params, &["special_id", "childrenid"]);
+                let comment_id = param_str(params, &["cid", "comment_id"], "");
+                let tid = param_opt_str(params, &["tid"]);
+                let code = param_opt_str(params, &["code"]);
+                comment::delete_comment(
+                    client, session, mixsongid, special_id, comment_id, tid, code,
+                )
+                .await
+            }
+
             ("GET", "/user/vip/detail") => user::user_vip_detail(client, session).await,
             ("GET", "/youth/month/vip/record") => youth::month_vip_record(client, session).await,
             ("GET", "/youth/day/vip") => youth::receive_one_day_vip(client, session).await,
             ("GET", "/youth/day/vip/upgrade") => youth::upgrade_vip(client, session).await,
+            ("GET", "/youth/channel/all") => {
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                youth::channel_all(client, session, page, pagesize).await
+            }
+            ("GET", "/youth/channel/amway") => {
+                let global_collection_id =
+                    param_str(params, &["global_collection_id", "globalCollectionId"], "");
+                youth::channel_amway(client, session, global_collection_id).await
+            }
+            ("POST", "/youth/channel/detail") => {
+                let global_collection_ids = param_str(
+                    params,
+                    &[
+                        "global_collection_id",
+                        "global_collection_ids",
+                        "globalCollectionId",
+                        "globalCollectionIds",
+                    ],
+                    "",
+                );
+                youth::channel_detail(client, session, global_collection_ids).await
+            }
+            ("POST", "/youth/channel/similar") => {
+                let channel_id = param_str(params, &["channel_id", "channelId"], "");
+                youth::channel_similar(client, session, channel_id).await
+            }
+            ("GET", "/youth/channel/song") => {
+                let global_collection_id =
+                    param_str(params, &["global_collection_id", "globalCollectionId"], "");
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                youth::channel_songs(client, session, global_collection_id, page, pagesize).await
+            }
+            ("GET", "/youth/channel/song/detail") => {
+                let global_collection_id =
+                    param_str(params, &["global_collection_id", "globalCollectionId"], "");
+                let fileid = param_str(params, &["fileid", "file_id", "fileId"], "");
+                youth::channel_song_detail(client, session, global_collection_id, fileid).await
+            }
+            ("POST", "/youth/channel/sub") => {
+                let global_collection_id =
+                    param_str(params, &["global_collection_id", "globalCollectionId"], "");
+                // 控制器参数 `t`：1 订阅（默认），0 取消订阅；兼容 type/subscribe 写法。
+                let subscribe = if params.contains_key("t") {
+                    param_i64(params, &["t"], 1) != 0
+                } else if params.contains_key("type") {
+                    param_i64(params, &["type"], 1) != 0
+                } else {
+                    param_bool(params, &["subscribe"], true)
+                };
+                youth::channel_subscription(client, session, global_collection_id, subscribe).await
+            }
+            ("GET", "/youth/dynamic") => youth::dynamic(client, session).await,
+            ("GET", "/youth/dynamic/recent") => youth::dynamic_recent(client, session).await,
+            ("POST", "/youth/listen/song") => {
+                // 控制器默认 mixsongid = 666075191。
+                let mixsongid = param_i64(
+                    params,
+                    &["mixsongid", "mix_song_id", "mixSongId"],
+                    666_075_191,
+                );
+                youth::report_listen_song(client, session, mixsongid).await
+            }
+            ("GET", "/youth/union/vip") => youth::union_vip(client, session).await,
+            ("GET", "/youth/user/song") => {
+                let userid = param_opt_str(params, &["userid", "user_id", "userId"]);
+                let page = param_i64(params, &["page"], 1);
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                let list_type = param_i64(params, &["type", "list_type"], 0);
+                youth::user_songs(client, session, userid, page, pagesize, list_type).await
+            }
+            ("POST", "/youth/vip") => youth::report_vip_ad_play(client, session).await,
 
-            ("POST", "/listen/timeadd") => {
-                report::listen_time_add(client, session, params).await
+            ("POST", "/listen/timeadd") => report::listen_time_add(client, session, params).await,
+            ("POST", "/playhistory/upload") => {
+                let mix_song_id = param_i64(
+                    params,
+                    &["mxid", "mixsongid", "mixSongId", "mix_song_id"],
+                    0,
+                );
+                if mix_song_id <= 0 {
+                    return Err(AppError::Validation(
+                        "playhistory/upload 需要有效的 mxid".into(),
+                    ));
+                }
+                let timestamp = param_opt_i64(params, &["time", "ot", "timestamp"]);
+                let play_count = param_i64(params, &["pc", "play_count", "playCount"], 1);
+                report::upload_play_history(client, session, mix_song_id, timestamp, play_count)
+                    .await
+            }
+            ("POST", "/lastest/songs/listen") | ("POST", "/latest/songs/listen") => {
+                let pagesize = param_i64(params, &["pagesize", "page_size"], 30);
+                report::latest_songs(client, session, pagesize).await
+            }
+            ("GET", "/youth/playhistory") => {
+                let bp = param_opt_str(params, &["bp"]);
+                let device_type = param_i64(params, &["type", "device_type"], 1);
+                report::youth_play_history(client, session, bp, device_type).await
+            }
+            ("POST", "/youth/playhistory/upload") => {
+                let mxid = param_i64(
+                    params,
+                    &["mxid", "mixsongid", "mix_song_id", "mixSongId"],
+                    0,
+                );
+                let ot = param_opt_i64(params, &["ot", "time", "operated_at"]);
+                let pc = param_i64(params, &["pc", "play_count", "playCount"], 1);
+                let op = param_i64(params, &["op", "operation"], 1);
+                let device_type = param_i64(params, &["type", "device_type"], 1);
+                report::upload_youth_play_history_single(
+                    client,
+                    session,
+                    mxid,
+                    ot,
+                    pc,
+                    op,
+                    device_type,
+                )
+                .await
+            }
+            ("GET", "/youth/listen/rank") => {
+                let list_type = param_i64(params, &["type", "list_type"], 0);
+                report::youth_listen_rank(client, session, list_type).await
+            }
+            ("GET", "/youth/listen/rank/total") => {
+                report::youth_listen_rank_total(client, session).await
+            }
+            ("POST", "/user/listen/report") => {
+                let event = param_str(params, &["event"], "");
+                let mixsongid = param_i64(params, &["mixsongid", "mix_song_id", "mixSongId"], 0);
+                let duration = param_opt_i64(params, &["duration", "duration_ms", "durationMs"]);
+                let state = param_opt_str(params, &["state"]).unwrap_or("完整播放");
+                report::report_listen_event(client, session, event, mixsongid, duration, state)
+                    .await
             }
 
             _ => Err(AppError::Other(format!(
@@ -859,6 +1598,47 @@ impl KugouEngine {
             ))),
         }
     }
+}
+
+/// 读取字符串参数，按 keys 顺序取第一个存在的键；缺省返回 `default`。
+fn param_str<'a>(params: &'a HashMap<String, String>, keys: &[&str], default: &'a str) -> &'a str {
+    keys.iter()
+        .find_map(|key| params.get(*key))
+        .map(String::as_str)
+        .unwrap_or(default)
+}
+
+/// 读取可选字符串参数，按 keys 顺序取第一个存在的键；缺省或空串返回 `None`。
+fn param_opt_str<'a>(params: &'a HashMap<String, String>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|key| params.get(*key))
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+/// 读取整数参数，按 keys 顺序取第一个可解析的键；缺省或解析失败返回 `default`。
+fn param_i64(params: &HashMap<String, String>, keys: &[&str], default: i64) -> i64 {
+    param_opt_i64(params, keys).unwrap_or(default)
+}
+
+/// 读取可选整数参数，按 keys 顺序取第一个可解析的键。
+fn param_opt_i64(params: &HashMap<String, String>, keys: &[&str]) -> Option<i64> {
+    keys.iter()
+        .find_map(|key| params.get(*key).and_then(|s| s.parse::<i64>().ok()))
+}
+
+/// 读取布尔参数：`1`/`true`/`yes`/`on`（不区分大小写）视为真，其余视为假；
+/// 缺省返回 `default`。
+fn param_bool(params: &HashMap<String, String>, keys: &[&str], default: bool) -> bool {
+    keys.iter()
+        .find_map(|key| params.get(*key))
+        .map(|s| {
+            matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(default)
 }
 
 fn first_str(bodies: &[&Value], params: &HashMap<String, String>, keys: &[&str]) -> Option<String> {
@@ -1120,12 +1900,47 @@ mod tests {
             token: "new".into(),
             ..before.clone()
         };
-        assert!(KugouEngine::session_credentials_changed(&before, &new_token));
+        assert!(KugouEngine::session_credentials_changed(
+            &before, &new_token
+        ));
         let other_user = KgSession {
             userid: "1002".into(),
             ..before.clone()
         };
-        assert!(KugouEngine::session_credentials_changed(&before, &other_user));
+        assert!(KugouEngine::session_credentials_changed(
+            &before,
+            &other_user
+        ));
+    }
+
+    #[test]
+    fn login_auth_update_accepts_qr_status_and_is_vip_fallback() {
+        // 二维码轮询成功态：data.status=4 提升为根 status，且携带 userid/token。
+        let qr = LoginAuthUpdate::from_response(&json!({
+            "status": 4,
+            "userid": 10086,
+            "token": "qr-token",
+            "t1": "qr-t1"
+        }))
+        .expect("二维码成功态应可写入会话");
+        assert_eq!(qr.userid, "10086");
+        assert_eq!(qr.token, "qr-token");
+        assert_eq!(qr.t1, "qr-t1");
+        assert_eq!(qr.vip_type, "0");
+
+        // 等待扫码/待确认等中间态不会被误判成功。
+        assert!(LoginAuthUpdate::from_response(&json!({"status": 2})).is_none());
+        assert!(LoginAuthUpdate::from_response(&json!({"status": 4})).is_none());
+
+        // 刷新 token 响应用 is_vip 字段表示 VIP 类型（.NET RefreshTokenResponse.HasVip）。
+        let refreshed = LoginAuthUpdate::from_response(&json!({
+            "status": 1,
+            "userid": "10086",
+            "token": "new-token",
+            "is_vip": 1
+        }))
+        .expect("刷新成功应可写入会话");
+        assert_eq!(refreshed.vip_type, "1");
     }
 
     #[test]

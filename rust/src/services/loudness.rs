@@ -509,8 +509,8 @@ impl GatedLoudnessMeter {
                 && (self.sample_count - self.block_len as i64) % self.hop_len as i64 == 0
             {
                 let mut z = 0.0;
-                for c in 0..ch {
-                    z += self.running_sum[c];
+                for sum in self.running_sum.iter().take(ch) {
+                    z += *sum;
                 }
                 z /= self.block_len as f64;
                 self.block_zs.push(z);

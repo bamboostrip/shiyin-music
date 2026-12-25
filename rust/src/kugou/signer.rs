@@ -109,22 +109,64 @@ pub fn calc_web_qr_signature(params: &BTreeMap<String, String>) -> String {
 /// - `login_by_mobile` 传**毫秒**（与 clienttime_ms 字段一致）
 /// - `user_cloud` 传**秒**（与 .NET RawUserApi.GetCloudAsync 一致）
 pub fn calc_login_key(clienttime: i64) -> String {
+    calc_login_key_with_ver(clienttime, config::CLIENT_VER)
+}
+
+/// KgSigner.CalcLoginKey（显式 clientVer 版）。
+///
+/// `md5(AppId + LiteSalt + client_ver + clienttime)`；`client_ver` 为空或纯空白时
+/// 回退 [`config::CLIENT_VER`]（对齐 .NET `IsNullOrWhiteSpace(clientVer)`）。
+pub fn calc_login_key_with_ver(clienttime: i64, client_ver: &str) -> String {
+    let ver = if client_ver.trim().is_empty() {
+        config::CLIENT_VER
+    } else {
+        client_ver
+    };
     let raw = format!(
         "{}{}{}{}",
         config::APP_ID,
         config::LITE_SALT,
-        config::CLIENT_VER,
+        ver,
         clienttime
     );
     crypto::md5_str(&raw)
 }
 
-/// fm.service.kugou.com 专用 key（标准客户端身份）。
+/// KgSigner.CalcParamsKey —— 参数密钥签名（对应 KuGouMusicApi 的 signParamsKey）。
+///
+/// `md5(app_id + salt + client_ver + data)`。`app_id` / `client_ver` / `salt`
+/// 为 `None` 或纯空白时分别回退 [`config::APP_ID`] / [`config::CLIENT_VER`] /
+/// [`config::LITE_SALT`]（对齐 .NET `IsNullOrWhiteSpace` 回退）。
+#[allow(dead_code)]
+pub fn calc_params_key(
+    data: &str,
+    app_id: Option<&str>,
+    client_ver: Option<&str>,
+    salt: Option<&str>,
+) -> String {
+    fn resolve<'a>(value: Option<&'a str>, fallback: &'a str) -> &'a str {
+        match value {
+            Some(v) if !v.trim().is_empty() => v,
+            _ => fallback,
+        }
+    }
+    let resolved_app_id = resolve(app_id, config::APP_ID);
+    let resolved_ver = resolve(client_ver, config::CLIENT_VER);
+    let resolved_salt = resolve(salt, config::LITE_SALT);
+    crypto::md5_str(&format!(
+        "{}{}{}{}",
+        resolved_app_id, resolved_salt, resolved_ver, data
+    ))
+}
+
+/// 标准客户端身份 key（appid=1005 / OfficialSalt / OfficialClientVer）。
 ///
 /// 对应 KuGouMusicApi 的 `signParamsKey`（非 lite 平台）：
-/// `md5(officialAppid + OfficialSalt + officialClientver + clienttime)`。
-/// fm.service 的歌曲列表接口只对标准客户端身份（appid=1005）返回数据，
-/// Lite 身份（appid=3116）会得到 status=1 但 data 为空的响应。
+/// `md5(officialAppid + OfficialSalt + officialclientver + clienttime)`。
+///
+/// 注：FM 接口已按 .NET RawFmApi 对齐为 Lite 身份 + CalcLoginKey + Default 签名，
+/// 不再使用该 key；保留作为与 .NET/参考实现的对照与测试向量。
+#[allow(dead_code)]
 pub fn calc_official_key(clienttime: i64) -> String {
     let raw = format!(
         "{}{}{}{}",
@@ -267,5 +309,58 @@ mod tests {
         assert_eq!(k, expected);
         // 与 Lite 身份的 key 不同（salt/appid/clientver 均不同）
         assert_ne!(k, calc_login_key(ms));
+    }
+
+    #[test]
+    fn login_key_with_ver_matches_default() {
+        let ms: i64 = 1_700_000_000_000;
+        assert_eq!(
+            calc_login_key(ms),
+            calc_login_key_with_ver(ms, config::CLIENT_VER)
+        );
+        // 空/纯空白 client_ver 回退 config::CLIENT_VER
+        assert_eq!(calc_login_key(ms), calc_login_key_with_ver(ms, "   "));
+    }
+
+    #[test]
+    fn grade_info_client_ver_login_key_matches_manual_md5() {
+        let ms: i64 = 1_700_000_000_000;
+        let k = calc_login_key_with_ver(ms, config::GRADE_INFO_CLIENT_VER);
+        // 手算：md5("3116" + LiteSalt + "10597" + "1700000000000")
+        assert_eq!(k, "9279781e410ffdd1e0131e99fbcf68f9");
+        let expected = crypto::md5_str(&format!(
+            "{}{}{}{}",
+            config::APP_ID,
+            config::LITE_SALT,
+            config::GRADE_INFO_CLIENT_VER,
+            ms
+        ));
+        assert_eq!(k, expected);
+        assert_ne!(k, calc_login_key(ms));
+    }
+
+    #[test]
+    fn params_key_defaults_and_overrides() {
+        let data = r#"{"clienttime":1700000000}"#;
+        let default = calc_params_key(data, None, None, None);
+        // 纯空白同样回退默认值
+        assert_eq!(
+            default,
+            calc_params_key(data, Some("  "), Some(""), Some("\t"))
+        );
+        assert_eq!(
+            default,
+            crypto::md5_str(&format!(
+                "{}{}{}{}",
+                config::APP_ID,
+                config::LITE_SALT,
+                config::CLIENT_VER,
+                data
+            ))
+        );
+        // 显式传参优先
+        let custom = calc_params_key(data, Some("1005"), Some("20489"), Some("SALT"));
+        assert_eq!(custom, crypto::md5_str(&format!("1005SALT20489{data}")));
+        assert_ne!(default, custom);
     }
 }

@@ -160,33 +160,10 @@ pub fn try_aes_decrypt(hex_data: &str, key: &str) -> Option<String> {
         return None;
     }
     let cipher_data = hex::decode(hex_data).ok()?;
-    if cipher_data.is_empty() || !cipher_data.len().is_multiple_of(BLOCK_SIZE) {
-        return None;
-    }
     let md5k = md5_str(key);
-    let iv = md5k.get(md5k.len() - 16..)?;
-    let cipher = Aes256::new(Array::from_slice(md5k.as_bytes()));
-    let mut prev: [u8; BLOCK_SIZE] = iv.as_bytes().try_into().ok()?;
-    let mut out = Vec::with_capacity(cipher_data.len());
-    for chunk in cipher_data.chunks(BLOCK_SIZE) {
-        let ct: [u8; BLOCK_SIZE] = chunk.try_into().ok()?;
-        let mut block = ct;
-        cipher.decrypt_block(Array::from_mut_slice(&mut block));
-        for i in 0..BLOCK_SIZE {
-            block[i] ^= prev[i];
-        }
-        out.extend_from_slice(&block);
-        prev = ct;
-    }
-    let pad = *out.last()? as usize;
-    if pad == 0 || pad > BLOCK_SIZE || pad > out.len() {
-        return None;
-    }
-    if !out[out.len() - pad..].iter().all(|b| *b as usize == pad) {
-        return None;
-    }
-    out.truncate(out.len() - pad);
-    String::from_utf8(out).ok()
+    let iv = md5k.get(md5k.len().checked_sub(16)?..)?;
+    let plain = cbc_decrypt_checked::<Aes256>(&cipher_data, md5k.as_bytes(), iv.as_bytes())?;
+    String::from_utf8(plain).ok()
 }
 
 /// KGCrypto.PlaylistAesEncrypt（AES-128-CBC，base64 密文）。
@@ -206,15 +183,112 @@ pub fn playlist_aes_encrypt(json: &str) -> AesEncryptResult {
 }
 
 /// KGCrypto.PlaylistAesDecrypt（AES-128-CBC，base64 密文）。
+///
+/// 当前仅未启用的 `services/register.rs` 与单元测试使用；在线云盘路径统一走
+/// 不 panic 的 [`playlist_aes_decrypt_response`]，此处按 .NET 原实现保留。
+#[allow(dead_code)]
 pub fn playlist_aes_decrypt(base64_data: &str, key: &str) -> String {
-    let md5k = md5_str(key);
-    let encrypt_key = &md5k[..16];
-    let iv = &md5k[16..32];
     let cipher = base64::engine::general_purpose::STANDARD
         .decode(base64_data)
         .expect("Playlist AES 解密输入须为合法 base64");
-    let plain = cbc_decrypt::<Aes128>(&cipher, encrypt_key.as_bytes(), iv.as_bytes());
+    let plain =
+        playlist_aes_decrypt_bytes(&cipher, key).expect("Playlist AES 解密失败：密文或填充非法");
     String::from_utf8(plain).expect("Playlist AES 解密结果须为合法 UTF-8")
+}
+
+/// KGCrypto.PlaylistAesDecrypt(byte[], key) —— 原始密文字节 AES-128-CBC/PKCS7 解密。
+///
+/// key=md5(key) 前 16 字符、iv=md5(key) 后 16 字符的 UTF-8 字节。
+/// 输入非法（key 为空、密文为空/非 16 字节倍数、PKCS7 填充非法）返回 `None`，不 panic。
+pub fn playlist_aes_decrypt_bytes(encrypted: &[u8], key: &str) -> Option<Vec<u8>> {
+    let md5k = md5_str(key);
+    let encrypt_key = md5k.get(..16)?;
+    let iv = md5k.get(16..32)?;
+    cbc_decrypt_checked::<Aes128>(encrypted, encrypt_key.as_bytes(), iv.as_bytes())
+}
+
+/// KGCrypto.Aes256CbcEncryptBytes —— 原始字节 AES-256-CBC/PKCS7 加密（CSCC 报文用）。
+///
+/// 仅当 `key` 为 32 字节且 `iv` 为 16 字节时返回密文，否则 `None`（不 panic）。
+#[allow(dead_code)]
+pub fn aes256_cbc_encrypt_bytes(data: &[u8], key: &[u8], iv: &[u8]) -> Option<Vec<u8>> {
+    if key.len() != 32 || iv.len() != 16 {
+        return None;
+    }
+    Some(cbc_encrypt::<Aes256>(data, key, iv))
+}
+
+/// KGCrypto.Aes256CbcDecryptBytes —— 原始字节 AES-256-CBC/PKCS7 解密（CSCC 会话响应用）。
+///
+/// 校验 key(32)/iv(16) 长度、密文非空且为 16 字节倍数、PKCS7 填充合法
+/// （严格校验所有填充字节）；任何失败返回 `None`，不 panic。
+#[allow(dead_code)]
+pub fn aes256_cbc_decrypt_bytes(encrypted: &[u8], key: &[u8], iv: &[u8]) -> Option<Vec<u8>> {
+    if key.len() != 32 || iv.len() != 16 {
+        return None;
+    }
+    cbc_decrypt_checked::<Aes256>(encrypted, key, iv)
+}
+
+/// KGCrypto.ZlibCompress —— RFC1950 zlib 压缩（等价 Node.js zlib.deflateSync）。
+#[allow(dead_code)]
+pub fn zlib_compress(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder
+        .write_all(data)
+        .expect("zlib 压缩写入内存缓冲不会失败");
+    encoder.finish().expect("zlib 压缩结束不会失败")
+}
+
+/// KGCrypto.PlaylistAesDecryptResponse —— 从上游响应中提取密文并解密为 JSON。
+///
+/// 1:1 对齐 .NET：
+/// 1. 先尝试把 `response_bytes` 直接当密文解密并解析 JSON；
+/// 2. 否则把 `response_bytes` 当 JSON：对象取 `data` 字符串、JSON 字符串取其值，
+///    JSON 解析失败则整体按 UTF-8 文本处理；
+/// 3. 文本 trim 后为空返回 `None`；base64 标准解码 → AES-128 解密 → JSON 解析，
+///    任一步失败返回 `None`（不 panic，面向不可信的上游响应）。
+#[allow(dead_code)]
+pub fn playlist_aes_decrypt_response(
+    response_bytes: &[u8],
+    key: &str,
+) -> Option<serde_json::Value> {
+    if let Some(plain) = playlist_aes_decrypt_bytes(response_bytes, key) {
+        if let Ok(value) = serde_json::from_slice(&plain) {
+            return Some(value);
+        }
+    }
+
+    let encrypted_content = match serde_json::from_slice::<serde_json::Value>(response_bytes) {
+        Ok(serde_json::Value::Object(map)) => {
+            map.get("data").and_then(|v| v.as_str()).map(str::to_owned)
+        }
+        Ok(serde_json::Value::String(s)) => Some(s),
+        Ok(_) => None,
+        Err(_) => Some(String::from_utf8_lossy(response_bytes).into_owned()),
+    }?;
+
+    let trimmed = encrypted_content.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let cipher = base64::engine::general_purpose::STANDARD
+        .decode(trimmed)
+        .ok()?;
+    let plain = playlist_aes_decrypt_bytes(&cipher, key)?;
+    serde_json::from_slice(&plain).ok()
+}
+
+/// KGCrypto.ParseJsonOrWrapRawResponse —— 尝试解析 JSON，失败则包装为
+/// `{"__raw_base64__": "<标准 base64>"}`。
+pub fn parse_json_or_wrap_raw_response(response_bytes: &[u8]) -> serde_json::Value {
+    match serde_json::from_slice(response_bytes) {
+        Ok(value) => value,
+        Err(_) => serde_json::json!({
+            "__raw_base64__": base64::engine::general_purpose::STANDARD.encode(response_bytes)
+        }),
+    }
 }
 
 const BLOCK_SIZE: usize = 16;
@@ -285,6 +359,42 @@ where
     pkcs7_unpad(&out)
 }
 
+/// 手写 CBC 解密（PKCS7 严格校验）：任何输入异常返回 `None`，不 panic。
+///
+/// 调用方须保证 `key` 长度与 `Aes` 匹配（16/32 字节）且 `iv` 为 16 字节；
+/// 密文为空或非 16 字节倍数、填充值越界、任一填充字节不一致均返回 `None`。
+fn cbc_decrypt_checked<Aes>(cipher_data: &[u8], key: &[u8], iv: &[u8]) -> Option<Vec<u8>>
+where
+    Aes: BlockCipherDecrypt + KeyInit,
+{
+    if cipher_data.is_empty() || !cipher_data.len().is_multiple_of(BLOCK_SIZE) {
+        return None;
+    }
+    let iv_arr: [u8; BLOCK_SIZE] = iv.try_into().ok()?;
+    let cipher = Aes::new(Array::from_slice(key));
+    let mut prev = iv_arr;
+    let mut out = Vec::with_capacity(cipher_data.len());
+    for chunk in cipher_data.chunks(BLOCK_SIZE) {
+        let ct: [u8; BLOCK_SIZE] = chunk.try_into().ok()?;
+        let mut block = ct;
+        cipher.decrypt_block(Array::from_mut_slice(&mut block));
+        for i in 0..BLOCK_SIZE {
+            block[i] ^= prev[i];
+        }
+        out.extend_from_slice(&block);
+        prev = ct;
+    }
+    let pad = *out.last()? as usize;
+    if pad == 0 || pad > BLOCK_SIZE || pad > out.len() {
+        return None;
+    }
+    if !out[out.len() - pad..].iter().all(|b| *b as usize == pad) {
+        return None;
+    }
+    out.truncate(out.len() - pad);
+    Some(out)
+}
+
 // ===== RSA（登录 pk 裸模幂 / 设备注册 PKCS1）=====
 
 use num_bigint::BigUint;
@@ -353,6 +463,18 @@ pub fn rsa_encrypt_no_padding(data: &str, is_lite: bool) -> String {
 ///
 /// 设备注册/歌单删除的 `p` 参数用这个。输出小写 hex（调用方 .to_uppercase()）。
 pub fn rsa_encrypt_pkcs1(data: &str, is_lite: bool) -> String {
+    hex::encode(rsa_encrypt_pkcs1_bytes(data.as_bytes(), is_lite))
+}
+
+/// KGCrypto.RsaEncryptPkcs1Base64 —— 标准 PKCS#1 v1.5，输出标准 base64
+/// （供 CSCC /v2/gen 使用）。
+#[allow(dead_code)]
+pub fn rsa_encrypt_pkcs1_base64(data: &[u8], is_lite: bool) -> String {
+    base64::engine::general_purpose::STANDARD.encode(rsa_encrypt_pkcs1_bytes(data, is_lite))
+}
+
+/// KGCrypto.RsaEncryptPkcs1Bytes —— PKCS#1 v1.5 加密原始字节（共享核心）。
+fn rsa_encrypt_pkcs1_bytes(data: &[u8], is_lite: bool) -> Vec<u8> {
     let pem = if is_lite {
         crate::kugou::config::PUBLIC_LITE_RSA_KEY_PEM
     } else {
@@ -360,10 +482,9 @@ pub fn rsa_encrypt_pkcs1(data: &str, is_lite: bool) -> String {
     };
     let pub_key = RsaPublicKey::from_public_key_pem(&rewrap_pem(pem)).expect("解析 RSA 公钥失败");
     let mut rng = rsa::rand_core::OsRng;
-    let encrypted = pub_key
-        .encrypt(&mut rng, rsa::Pkcs1v15Encrypt, data.as_bytes())
-        .expect("RSA PKCS1 加密失败");
-    hex::encode(encrypted)
+    pub_key
+        .encrypt(&mut rng, rsa::Pkcs1v15Encrypt, data)
+        .expect("RSA PKCS1 加密失败")
 }
 
 #[cfg(test)]
@@ -435,5 +556,154 @@ mod crypto_tests {
         let out = rsa_encrypt_pkcs1(r#"{"aes":"abc","uid":"0","token":""}"#, true);
         assert_eq!(out.len(), 256);
         assert!(out.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn rsa_pkcs1_base64_decodes_to_128_bytes() {
+        let b64 = rsa_encrypt_pkcs1_base64(br#"{"aes":"abc","uid":"0","token":""}"#, true);
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .expect("应为合法标准 base64");
+        assert_eq!(decoded.len(), 128);
+    }
+
+    #[test]
+    fn aes256_cbc_bytes_roundtrip_and_rejects_bad_input() {
+        let key = b"0123456789abcdef0123456789abcdef"; // 32 字节
+        let iv = b"abcdef0123456789"; // 16 字节
+        let cases: [&[u8]; 4] = [b"", b"a", "hello 酷狗".as_bytes(), &[b'x'; 32]];
+        for plain in cases {
+            let enc = aes256_cbc_encrypt_bytes(plain, key, iv).expect("合法 key/iv 应加密成功");
+            assert!(!enc.is_empty());
+            assert!(enc.len().is_multiple_of(16));
+            let dec = aes256_cbc_decrypt_bytes(&enc, key, iv).expect("合法密文应解密成功");
+            assert_eq!(dec, plain);
+        }
+
+        // key/iv 长度非法 → None，不 panic
+        assert_eq!(aes256_cbc_encrypt_bytes(b"x", &key[..31], iv), None);
+        assert_eq!(aes256_cbc_encrypt_bytes(b"x", key, &iv[..15]), None);
+        assert_eq!(
+            aes256_cbc_decrypt_bytes(b"0123456789abcdef", &key[..16], iv),
+            None
+        );
+        assert_eq!(
+            aes256_cbc_decrypt_bytes(b"0123456789abcdef", key, &iv[..8]),
+            None
+        );
+        // 密文空 / 非 16 字节倍数 → None
+        assert_eq!(aes256_cbc_decrypt_bytes(&[], key, iv), None);
+        assert_eq!(aes256_cbc_decrypt_bytes(&[0u8; 15], key, iv), None);
+        // 截断到首块：首块明文末字节 'f'(0x66) 不是合法 PKCS7 填充
+        let enc = aes256_cbc_encrypt_bytes(b"0123456789abcdef", key, iv).expect("加密");
+        assert_eq!(aes256_cbc_decrypt_bytes(&enc[..16], key, iv), None);
+        // 严格校验所有填充字节：30 字节明文填充 [0x02,0x02]，
+        // 翻转前一块末字节使末块尾部变为 [.., 0x02, 0x03] → 必须拒绝
+        let mut enc = aes256_cbc_encrypt_bytes(&[b'a'; 30], key, iv).expect("加密");
+        assert_eq!(enc.len(), 32);
+        enc[15] ^= 0x01;
+        assert_eq!(aes256_cbc_decrypt_bytes(&enc, key, iv), None);
+    }
+
+    #[test]
+    fn playlist_aes_decrypt_bytes_roundtrip_and_rejects_bad_input() {
+        let key = "test-key";
+        let md5k = md5_str(key);
+        let enc_key = &md5k.as_bytes()[..16];
+        let iv = &md5k.as_bytes()[16..32];
+        let json = br#"{"brand":"Redmi","imei":"abc123"}"#;
+        let cipher = cbc_encrypt::<Aes128>(json, enc_key, iv);
+        assert_eq!(
+            playlist_aes_decrypt_bytes(&cipher, key).as_deref(),
+            Some(&json[..])
+        );
+
+        // key 为空 / 密文空 / 非 16 字节倍数 → None
+        assert_eq!(playlist_aes_decrypt_bytes(&cipher, ""), None);
+        assert_eq!(playlist_aes_decrypt_bytes(&[], key), None);
+        assert_eq!(playlist_aes_decrypt_bytes(&cipher[..15], key), None);
+        // 同 AES-256 用例：翻转前一块末字节破坏 PKCS7 填充（[0x02,0x02] → [..,0x02,0x03]）
+        let mut tampered = cbc_encrypt::<Aes128>(&[b'a'; 30], enc_key, iv);
+        assert_eq!(tampered.len(), 32);
+        tampered[15] ^= 0x01;
+        assert_eq!(playlist_aes_decrypt_bytes(&tampered, key), None);
+    }
+
+    #[test]
+    fn zlib_compress_roundtrip() {
+        use flate2::read::ZlibDecoder;
+        use std::io::Read;
+        let data = "酷狗音乐 hello zlib".repeat(20).into_bytes();
+        let compressed = zlib_compress(&data);
+        assert!(!compressed.is_empty());
+        let mut decoder = ZlibDecoder::new(&compressed[..]);
+        let mut out = Vec::new();
+        decoder.read_to_end(&mut out).expect("zlib 解压失败");
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn playlist_aes_decrypt_response_handles_all_payload_shapes() {
+        let json = r#"{"status":1,"data":{"name":"酷狗"}}"#;
+        let enc = playlist_aes_encrypt(json);
+        let expected: serde_json::Value = serde_json::from_str(json).unwrap();
+        let cipher_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&enc.cipher_text)
+            .expect("base64");
+
+        // 1) 直接密文字节
+        assert_eq!(
+            playlist_aes_decrypt_response(&cipher_bytes, &enc.temp_key),
+            Some(expected.clone())
+        );
+        // 2) {"data":"<b64密文>"}
+        let wrapped = serde_json::json!({ "data": enc.cipher_text }).to_string();
+        assert_eq!(
+            playlist_aes_decrypt_response(wrapped.as_bytes(), &enc.temp_key),
+            Some(expected.clone())
+        );
+        // 3) JSON 字符串
+        let json_str = serde_json::to_string(&enc.cipher_text).unwrap();
+        assert_eq!(
+            playlist_aes_decrypt_response(json_str.as_bytes(), &enc.temp_key),
+            Some(expected.clone())
+        );
+        // 4) 裸 base64 文本（带首尾空白）
+        let bare = format!("  {}\n", enc.cipher_text);
+        assert_eq!(
+            playlist_aes_decrypt_response(bare.as_bytes(), &enc.temp_key),
+            Some(expected)
+        );
+        // 5) 非法输入 → None
+        assert_eq!(
+            playlist_aes_decrypt_response(b"!!! not json not base64 !!!", &enc.temp_key),
+            None
+        );
+        assert_eq!(playlist_aes_decrypt_response(b"", &enc.temp_key), None);
+        assert_eq!(
+            playlist_aes_decrypt_response(br#"{"data":"   "}"#, &enc.temp_key),
+            None
+        );
+        assert_eq!(
+            playlist_aes_decrypt_response(br#"{"data":123}"#, &enc.temp_key),
+            None
+        );
+        assert_eq!(
+            playlist_aes_decrypt_response(&cipher_bytes, "wrong-key"),
+            None
+        );
+    }
+
+    #[test]
+    fn parse_json_or_wrap_raw_response_handles_json_and_raw_bytes() {
+        let v = parse_json_or_wrap_raw_response(br#"{"status":1}"#);
+        assert_eq!(v["status"], 1);
+
+        let raw = b"\xff\x00not-json";
+        let wrapped = parse_json_or_wrap_raw_response(raw);
+        assert_eq!(
+            wrapped["__raw_base64__"],
+            base64::engine::general_purpose::STANDARD.encode(raw)
+        );
     }
 }

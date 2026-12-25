@@ -169,6 +169,7 @@ class CommentSongScore {
 class MusicCommentItem {
   const MusicCommentItem({
     required this.id,
+    this.tid,
     this.content,
     this.addtime,
     this.replyNum,
@@ -188,6 +189,9 @@ class MusicCommentItem {
   });
 
   final int id;
+
+  /// 回复目标评论 id（上游可能下发数字或字符串）；主评论可为空。
+  final String? tid;
   final String? content;
   final String? addtime;
   final int? replyNum;
@@ -206,13 +210,36 @@ class MusicCommentItem {
   final CommentTailInfo? tail;
 
   factory MusicCommentItem.fromJson(Map<String, dynamic> json) {
+    final userJson = asMap(json['user']);
+    // 对齐 .NET ParseItem：id 读取顺序 comment_id → id → cid；
+    // tid 缺失时回退到解析出的 id 文本（.NET `Tid = tid || idText`）。
+    final id =
+        asInt(json['comment_id']) ??
+        asInt(json['id']) ??
+        asInt(json['cid']) ??
+        0;
+    final idText =
+        asString(json['comment_id']) ??
+        asString(json['id']) ??
+        asString(json['cid']);
     return MusicCommentItem(
-      id: asInt(json['id']) ?? 0,
+      id: id,
+      tid: asString(json['tid']) ?? idText ?? id.toString(),
       content: asString(json['content']),
       addtime: asString(json['addtime']),
       replyNum: asInt(json['reply_num']),
-      userId: asInt(json['user_id']),
-      userName: asString(json['user_name']),
+      userId:
+          asInt(json['user_id']) ??
+          asInt(json['userid']) ??
+          asInt(json['uid']) ??
+          asInt(userJson['userid']) ??
+          asInt(userJson['user_id']) ??
+          asInt(userJson['id']),
+      userName:
+          asString(json['user_name']) ??
+          asString(json['nickname']) ??
+          asString(userJson['nickname']) ??
+          asString(userJson['name']),
       userPic: normalizeImageUrl(asString(json['user_pic'])),
       userSex: asInt(json['user_sex']),
       like: json['like'] is Map
@@ -316,7 +343,12 @@ class MusicCommentResponse {
           ? CommentSongScore.fromJson(asMap(json['song_score']))
           : null,
       status: asInt(json['status']),
-      errorCode: asInt(json['error_code']),
+      errorCode:
+          asInt(json['err_code']) ??
+          asInt(json['error_code']) ??
+          asInt(json['errcode']) ??
+          asInt(json['errorCode']) ??
+          asInt(json['errCode']),
     );
   }
 }

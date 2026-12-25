@@ -471,6 +471,79 @@ mixin _MusicApiPlaylist on _MusicApiBase {
     return map;
   }
 
+  // ----- 乐库歌单（sheet）与歌单标签 / 音效 -----
+
+  /// 歌单合集（`GET /sheet/collection`）；[position] 默认 2。
+  Future<Map<String, dynamic>> sheetCollection({int position = 2}) async {
+    final raw = await _client.get('/sheet/collection', {'position': position});
+    return asMap(raw);
+  }
+
+  /// 歌单合集详情（`GET /sheet/collection/detail`）。
+  Future<Map<String, dynamic>> sheetCollectionDetail(
+    String collectionId, {
+    int page = 1,
+  }) async {
+    final raw = await _client.get('/sheet/collection/detail', {
+      'collection_id': collectionId,
+      'page': page,
+    });
+    return asMap(raw);
+  }
+
+  /// 歌单详情（`GET /sheet/detail`）。
+  Future<Map<String, dynamic>> sheetDetail(
+    String id, {
+    String? source,
+  }) async {
+    final raw = await _client.get('/sheet/detail', {
+      'id': id,
+      if (source != null && source.isNotEmpty) 'source': source,
+    });
+    return asMap(raw);
+  }
+
+  /// 热门歌单（`GET /sheet/hot`）；[opernType] 默认 1。
+  Future<Map<String, dynamic>> sheetHot({int opernType = 1}) async {
+    final raw = await _client.get('/sheet/hot', {'opern_type': opernType});
+    return asMap(raw);
+  }
+
+  /// 歌单列表（`GET /sheet/list`）。
+  Future<Map<String, dynamic>> sheetList({
+    String? albumAudioId,
+    int opernType = 0,
+    int page = 1,
+    int pageSize = 30,
+  }) async {
+    final raw = await _client.get('/sheet/list', {
+      if (albumAudioId != null && albumAudioId.isNotEmpty)
+        'album_audio_id': albumAudioId,
+      'opern_type': opernType,
+      'page': page,
+      'pagesize': pageSize,
+    });
+    return asMap(raw);
+  }
+
+  /// 歌单标签（`GET /playlist/tags`）。
+  Future<Map<String, dynamic>> playlistTags() async {
+    final raw = await _client.get('/playlist/tags');
+    return asMap(raw);
+  }
+
+  /// 歌单音效列表（`GET /playlist/effect`）。
+  Future<Map<String, dynamic>> playlistEffect({
+    int page = 1,
+    int pageSize = 30,
+  }) async {
+    final raw = await _client.get('/playlist/effect', {
+      'page': page,
+      'pagesize': pageSize,
+    });
+    return asMap(raw);
+  }
+
   /// 歌单写操作统一校验：成功 status 为 1/200 且 error_code 为 0/缺省。
   /// 失败时抛错（含服务端 message），调用方回滚乐观状态并提示。
   void _ensurePlaylistOpSuccess(Map<String, dynamic>? resp, String action) {

@@ -245,6 +245,69 @@ void main() {
       }
     });
 
+    test('d_sec 缺失时回退 duration（分钟×60），兼容原始信封与顶层提升', () async {
+      final rawEnvelope = _FakeEnvelopeClient({
+        'status': 1,
+        'error_code': 0,
+        'data': {'duration': 12},
+      });
+      expect(await MusicApi(rawEnvelope).listeningGradeSeconds(), 720);
+
+      final flattened = _FakeEnvelopeClient({
+        'status': 1,
+        'error_code': 0,
+        'duration': '12',
+      });
+      expect(await MusicApi(flattened).listeningGradeSeconds(), 720);
+    });
+
+    test('d_sec 优先于 duration（含 d_sec=0 与字符串形态）', () async {
+      final rawEnvelope = _FakeEnvelopeClient({
+        'status': 1,
+        'error_code': 0,
+        'data': {'d_sec': 480, 'duration': 12},
+      });
+      expect(await MusicApi(rawEnvelope).listeningGradeSeconds(), 480);
+
+      final flattened = _FakeEnvelopeClient({
+        'status': 1,
+        'error_code': 0,
+        'd_sec': '0',
+        'duration': 12,
+      });
+      expect(await MusicApi(flattened).listeningGradeSeconds(), 0);
+    });
+
+    test('d_sec 非法时回退 duration，duration 也非法时返回 null', () async {
+      final fallback = _FakeEnvelopeClient({
+        'status': 1,
+        'error_code': 0,
+        'data': {'d_sec': -1, 'duration': 3},
+      });
+      expect(await MusicApi(fallback).listeningGradeSeconds(), 180);
+
+      final fallbackFlattened = _FakeEnvelopeClient({
+        'status': 1,
+        'error_code': 0,
+        'd_sec': 'abc',
+        'duration': '5',
+      });
+      expect(await MusicApi(fallbackFlattened).listeningGradeSeconds(), 300);
+
+      for (final envelope in <dynamic>[
+        {'status': 1, 'error_code': 0, 'data': {'d_sec': -1, 'duration': -2}},
+        {'status': 1, 'error_code': 0, 'data': {'d_sec': 'abc', 'duration': 'x'}},
+        {'status': 1, 'error_code': 0, 'd_sec': -1, 'duration': -2},
+        {'status': 1, 'error_code': 0, 'd_sec': 'abc', 'duration': 'x'},
+      ]) {
+        expect(
+          await MusicApi(_FakeEnvelopeClient(envelope)).listeningGradeSeconds(),
+          isNull,
+          reason: '无效响应 $envelope 应返回 null',
+        );
+      }
+    });
+
     test('postEnvelope 异常向上抛出（由控制器 catch 走失败路径）', () async {
       final client = _FakeEnvelopeClient(null)..error = Exception('network');
       await expectLater(

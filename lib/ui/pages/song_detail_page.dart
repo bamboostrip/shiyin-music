@@ -58,6 +58,17 @@ class _SongDetailPageState extends State<SongDetailPage>
     return id.isEmpty ? null : id;
   }
 
+  /// 当前登录用户 id（未登录为 null）：仅用于评论列表判断本人评论可否删除。
+  /// fake auth 未实现 [AuthController.currentUserId] 时会抛，与
+  /// [_reusablePlayerLyrics] 同口径按「未登录」降级，避免详情页构建失败。
+  int? get _currentUserId {
+    try {
+      return int.tryParse(widget.auth.currentUserId ?? '');
+    } catch (_) {
+      return null;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -270,6 +281,7 @@ class _SongDetailPageState extends State<SongDetailPage>
                         CommentListView(
                           api: widget.api,
                           mixsongid: mixsongid,
+                          currentUserId: _currentUserId,
                           onCountChanged: (count) {
                             if (!mounted || count == _commentCount) return;
                             // 回写会话缓存：同一首歌在底栏/详情页之间共享，

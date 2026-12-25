@@ -441,6 +441,15 @@ class SongInfo extends StatefulWidget {
 class _SongInfoState extends State<SongInfo> {
   bool _coverHovered = false;
 
+  /// 当前登录用户 id（未登录为 null）；fake auth 未实现 currentUserId 时降级。
+  int? get _currentUserId {
+    try {
+      return int.tryParse(widget.auth?.currentUserId ?? '');
+    } catch (_) {
+      return null;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final song = widget.song;
@@ -574,6 +583,7 @@ class _SongInfoState extends State<SongInfo> {
                           song: song,
                           iconSize: 18.0,
                           iconColor: iconColor,
+                          currentUserId: _currentUserId,
                           // 有歌曲详情页入口时，评论按钮直达「评论」tab；
                           // 否则沿旧行为走 onOpenComment/评论页。
                           onOpenComment: detailOpenable

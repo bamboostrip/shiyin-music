@@ -429,8 +429,8 @@ pub mod desktop {
             assert!((pcm.len() as i64 - 16000).abs() < 160, "len={}", pcm.len());
             // s16le 解回 f32,能量应大体保留
             let mut back = Vec::with_capacity(pcm.len() / 2);
-            for pair in pcm.chunks_exact(2) {
-                back.push(i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32767.0);
+            for pair in pcm.as_chunks::<2>().0 {
+                back.push(i16::from_le_bytes(*pair) as f32 / 32767.0);
             }
             let r = rms(&back);
             assert!(r > 0.25 && r < 0.6, "rms={r}");

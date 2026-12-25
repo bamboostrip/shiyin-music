@@ -96,6 +96,9 @@ class _FakePlayerController extends ChangeNotifier implements PlayerController {
 }
 
 class _FakeAuthController extends ChangeNotifier implements AuthController {
+  @override
+  String? currentUserId;
+
   final Set<String> _likedHashes = {};
 
   @override
@@ -110,6 +113,15 @@ class _FakeAuthController extends ChangeNotifier implements AuthController {
     }
     notifyListeners();
   }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// 模拟旧测试 Fake：未实现 currentUserId，访问即抛 NoSuchMethodError。
+class _ThrowingAuthController extends ChangeNotifier implements AuthController {
+  @override
+  bool isLiked(Song song) => false;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -301,4 +313,76 @@ void main() {
       expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'LyricPlayerPage 将 auth.currentUserId 透传给歌词底栏与评论按钮',
+    (tester) async {
+      final player = _FakePlayerController();
+      player.lyrics = testLyrics;
+      final auth = _FakeAuthController()..currentUserId = '42';
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 380,
+              height: 700,
+              child: LyricPlayerPage(
+                player: player,
+                song: testSong,
+                isPageVisible: true,
+                auth: auth,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      final bar = tester.widget<LyricBottomBar>(find.byType(LyricBottomBar));
+      expect(bar.currentUserId, 42);
+      final button = tester.widget<PlayerCommentButton>(
+        find.byType(PlayerCommentButton),
+      );
+      expect(button.currentUserId, 42);
+    },
+  );
+
+  testWidgets('LyricPlayerPage 在 fake auth 未实现 currentUserId 时不抛错', (
+    tester,
+  ) async {
+    final player = _FakePlayerController();
+    player.lyrics = testLyrics;
+    final auth = _ThrowingAuthController();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 380,
+            height: 700,
+            child: LyricPlayerPage(
+              player: player,
+              song: testSong,
+              isPageVisible: true,
+              auth: auth,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(tester.takeException(), isNull);
+    final bar = tester.widget<LyricBottomBar>(find.byType(LyricBottomBar));
+    expect(bar.currentUserId, isNull);
+    final button = tester.widget<PlayerCommentButton>(
+      find.byType(PlayerCommentButton),
+    );
+    expect(button.currentUserId, isNull);
+  });
 }

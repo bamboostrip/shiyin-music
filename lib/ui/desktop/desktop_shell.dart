@@ -420,6 +420,17 @@ class _DesktopShellState extends State<DesktopShell> {
     };
   }
 
+  /// 当前登录用户 id（未登录为 null）：仅用于评论列表判断本人评论可否删除。
+  /// 测试 Fake AuthController 未实现 currentUserId 时会抛，与歌曲详情页同口径
+  /// 按「未登录」降级，避免构建失败。
+  int? get _currentCommentUserId {
+    try {
+      return int.tryParse(widget.auth.currentUserId ?? '');
+    } catch (_) {
+      return null;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Shortcuts(
@@ -582,6 +593,7 @@ class _DesktopShellState extends State<DesktopShell> {
                                   CommentPage(
                                     api: widget.api,
                                     mixsongid: mixsongid,
+                                    currentUserId: _currentCommentUserId,
                                   ),
                                 ),
                                 // 底栏歌名点进「详情」tab，评论按钮点进「评论」tab。

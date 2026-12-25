@@ -287,6 +287,15 @@ class PosterActionRail extends StatelessWidget {
   final Song song;
   final AuthController auth;
 
+  /// 当前登录用户 id（未登录为 null）；fake auth 未实现 currentUserId 时降级。
+  int? get _currentUserId {
+    try {
+      return int.tryParse(auth.currentUserId ?? '');
+    } catch (_) {
+      return null;
+    }
+  }
+
   Widget _buildDownloadButton(BuildContext context) {
     DownloadController? downloadCtrl;
     try {
@@ -383,6 +392,7 @@ class PosterActionRail extends StatelessWidget {
           song: song,
           iconSize: 22,
           iconColor: Colors.white.withValues(alpha: .85),
+          currentUserId: _currentUserId,
         ),
       ],
     );

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
+import '../../core/api_client.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
 import '../widgets/artwork.dart';
@@ -69,6 +70,25 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
   String? _errorMessage;
   String? _loadMoreError;
 
+  /// 当前登录账号是否已关注本歌手。
+  bool _isFollowing = false;
+
+  /// 关注/取消关注请求是否在途（按钮禁用并显示小进度圈）。
+  bool _followBusy = false;
+
+  /// 最近一次关注状态查询对应的「登录态|用户 id|歌手 id」键（含在途请求），
+  /// 同一键不重复请求；登录/切号或解析到新的歌手 id 时会自然变化。
+  /// 关注操作开始后会清空（置脏），让后续刷新重新查询当前身份。
+  String? _followQueryIdentity;
+
+  /// 关注状态查询代次：切号、重新查询或页面销毁后用于丢弃过期响应。
+  int _followEpoch = 0;
+
+  /// 最近一次观察到的登录态、用户 id 与身份代次，用于过滤无关的 auth notify。
+  bool _lastAuthLoggedIn = false;
+  String? _lastAuthUserId;
+  int? _lastAuthIdentityRevision;
+
   /// 专辑卡片路由防重入时间戳（桌面双击会连触两次 onTap）。
   DateTime? _lastAlbumNavAt;
 
@@ -76,11 +96,18 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
+    _lastAuthLoggedIn = _authIsLoggedIn();
+    _lastAuthUserId = _authUserId();
+    _lastAuthIdentityRevision = _authIdentityRevision();
+    widget.auth.addListener(_onAuthChanged);
+    _refreshFollowState();
     _loadInitial();
   }
 
   @override
   void dispose() {
+    _followEpoch++;
+    widget.auth.removeListener(_onAuthChanged);
     _progressiveEpoch++;
     _scrollController
       ..removeListener(_onScroll)
@@ -140,6 +167,9 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
       }
 
       _resolvedArtistId = artistId;
+      // 从搜索进入时构造参数可能没有 id，解析出真实歌手 id 后再补查关注状态
+      // （initState 已用构造参数 id 查过时，同键会被去重，不会重复请求）。
+      _refreshFollowState();
 
       final results = await Future.wait([
         widget.api.artistDetail(artistId),
@@ -175,6 +205,206 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
         _isInitialLoading = false;
       });
     }
+  }
+
+  /// 当前要查询/关注的歌手 id：优先使用已解析出的 id，回退构造参数 id。
+  String get _followArtistId => _resolvedArtistId ?? widget.artist.id;
+
+  /// 防御式读取登录态：部分测试 Fake 未实现 [AuthController.isLoggedIn]，
+  /// 经 noSuchMethod 访问会抛错，这里统一按未登录处理。
+  bool _authIsLoggedIn() {
+    try {
+      return widget.auth.isLoggedIn;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  String? _authUserId() {
+    try {
+      return widget.auth.currentUserId;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 防御式读取身份代次：fake AuthController 未实现时按未知（null）处理，
+  /// 不影响仅靠登录态/用户 id 的既有行为。
+  int? _authIdentityRevision() {
+    try {
+      return widget.auth.identityRevision;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 登录/切号/退出时重新刷新关注状态；只有身份真实变化才触发，
+  /// 避免资料刷新等无关 notify 造成重复请求或循环。
+  /// 身份代次变化（含 A→B→A 切号回滚）也视为身份变化，作废旧查询。
+  void _onAuthChanged() {
+    final loggedIn = _authIsLoggedIn();
+    final userId = _authUserId();
+    final revision = _authIdentityRevision();
+    final revisionChanged = revision != _lastAuthIdentityRevision;
+    if (!revisionChanged &&
+        loggedIn == _lastAuthLoggedIn &&
+        userId == _lastAuthUserId) {
+      return;
+    }
+    _lastAuthLoggedIn = loggedIn;
+    _lastAuthUserId = userId;
+    _lastAuthIdentityRevision = revision;
+    if (revisionChanged) {
+      _followEpoch++;
+      _followQueryIdentity = null;
+    }
+    // 身份已变：旧账号的关注状态不再可信，先复位再按新身份查询。
+    if (mounted && _isFollowing) {
+      setState(() => _isFollowing = false);
+    }
+    _refreshFollowState();
+  }
+
+  /// 查询关注状态：仅登录后请求；同一「登录态 + 用户 + 歌手 id」只查一次
+  /// （含在途请求），查询异常吞掉并按未关注处理。
+  Future<void> _refreshFollowState() async {
+    final loggedIn = _authIsLoggedIn();
+    final userId = _authUserId();
+    final revision = _authIdentityRevision();
+    final artistId = _followArtistId;
+    final identity =
+        '${loggedIn ? 1 : 0}|${userId ?? ''}|${revision ?? ''}|$artistId';
+
+    if (_followQueryIdentity == identity) return;
+
+    // 未登录或歌手 id 尚未解析（如搜索进入、名字无法定位 id）时不发请求，
+    // 清除可能残留的旧关注状态。
+    if (!loggedIn || artistId.trim().isEmpty) {
+      _followQueryIdentity = identity;
+      _followEpoch++;
+      if (mounted && _isFollowing) {
+        setState(() => _isFollowing = false);
+      }
+      return;
+    }
+
+    _followQueryIdentity = identity;
+    final epoch = ++_followEpoch;
+    var followed = false;
+    try {
+      followed = await widget.api.isArtistFollowed(artistId);
+    } catch (_) {
+      // 查询失败保持未关注展示，不阻塞歌手页内容。
+      followed = false;
+    }
+    if (!mounted || epoch != _followEpoch) return;
+    if (followed != _isFollowing) {
+      setState(() => _isFollowing = followed);
+    }
+  }
+
+  void _showFollowSnackBar(String message) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _toggleFollow() async {
+    if (_followBusy) return;
+    if (!_authIsLoggedIn()) {
+      _showFollowSnackBar('请先登录后再关注歌手');
+      return;
+    }
+    final artistId = _followArtistId;
+    if (artistId.trim().isEmpty) {
+      _showFollowSnackBar('操作失败，请稍后重试');
+      return;
+    }
+
+    final wasFollowing = _isFollowing;
+    final authUserId = _authUserId();
+    // 用户已明确的关注操作优先于在途的关注状态查询：递增代次让旧查询
+    // 结果失效，并清空身份键，避免后续登录态通知被过期键去重。
+    _followEpoch++;
+    _followQueryIdentity = null;
+    setState(() => _followBusy = true);
+    try {
+      if (wasFollowing) {
+        await widget.api.artistUnfollow(artistId);
+      } else {
+        await widget.api.artistFollow(artistId);
+      }
+      if (!mounted) return;
+      if (_authUserId() != authUserId) {
+        // 操作在途期间切换了账号：不要把旧账号的结果写到新身份上，
+        // 交给 _refreshFollowState 按新身份重新查询。
+        _refreshFollowState();
+        return;
+      }
+      // 成功后本地状态即权威，再次递增代次防止在途旧查询回写。
+      _followEpoch++;
+      _followQueryIdentity = null;
+      setState(() => _isFollowing = !wasFollowing);
+      _showFollowSnackBar(wasFollowing ? '已取消关注' : '已关注');
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      _showFollowSnackBar(error.message);
+    } catch (_) {
+      if (!mounted) return;
+      _showFollowSnackBar('操作失败，请稍后重试');
+    } finally {
+      if (mounted) {
+        setState(() => _followBusy = false);
+      } else {
+        _followBusy = false;
+      }
+    }
+  }
+
+  Widget _buildFollowBar(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final isFollowing = _isFollowing;
+    final icon = _followBusy
+        ? SizedBox.square(
+            dimension: 16,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: colorScheme.primary,
+            ),
+          )
+        : Icon(
+            isFollowing
+                ? Icons.person_remove_alt_1_rounded
+                : Icons.person_add_alt_1_rounded,
+            size: 18,
+          );
+    final label = Text(isFollowing ? '已关注' : '关注');
+    final onPressed = _followBusy ? null : _toggleFollow;
+    final sidePadding = isDesktopFormFactor ? 18.0 : 16.0;
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(sidePadding, 12, sidePadding, 0),
+        child: Row(
+          children: [
+            if (isFollowing)
+              OutlinedButton.icon(
+                onPressed: onPressed,
+                icon: icon,
+                label: label,
+              )
+            else
+              FilledButton.tonalIcon(
+                onPressed: onPressed,
+                icon: icon,
+                label: label,
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _startProgressiveLoading() async {
@@ -536,6 +766,8 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                       ),
                     )
                   else ...[
+                    // 关注按钮行：位于头部 AppBar 与简介之间，移动端/桌面端共用。
+                    _buildFollowBar(context),
                     // 歌手简介：数据来自首屏同一个 /artist/detail（long_intro
                     // 优先、intro 兜底），放在头部大图与 tab 之间，默认收起。
                     if (_detail?.introText.isNotEmpty == true)

@@ -103,6 +103,16 @@ class _LyricPlayerPageState extends State<LyricPlayerPage>
     }
   }
 
+  /// 防御式读取当前登录用户 id：部分测试 Fake 未实现
+  /// [AuthController.currentUserId]，经 noSuchMethod 访问会抛错，这里按未登录处理。
+  int? _currentUserId() {
+    try {
+      return int.tryParse(widget.auth?.currentUserId ?? '');
+    } catch (_) {
+      return null;
+    }
+  }
+
   Widget _buildHeader(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 2, 16, 8),
@@ -329,6 +339,7 @@ class _LyricPlayerPageState extends State<LyricPlayerPage>
           hasRomanization: hasRomanization,
           lyricScale: _lyricScale,
           showSkipButtons: widget.player.lyricPageSkipButtonsEnabled,
+          currentUserId: _currentUserId(),
           onToggleTranslation: _setShowTranslation,
           onToggleRomanization: _setShowRomanization,
           onLyricScaleChanged: _setLyricScale,

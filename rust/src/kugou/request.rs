@@ -47,6 +47,8 @@ pub struct KgRequest {
     pub signature_type: SignatureType,
     /// 只使用 params 中显式给出的参数，不注入默认 appid/dfid/mid/...（对应 clearDefaultParams）
     pub clear_default_params: bool,
+    /// 只使用 custom_headers 中显式给出的请求头，不注入默认 header（对应 .NET KgRequest.ClearDefaultHeaders）
+    pub clear_default_headers: bool,
     /// 保留默认参数但不追加 signature（对应 notSignature）
     pub not_signature: bool,
     /// 指定 x-router header，例如 `complexsearch.kugou.com`
@@ -77,6 +79,7 @@ impl KgRequest {
             body: None,
             signature_type: SignatureType::Default,
             clear_default_params: false,
+            clear_default_headers: false,
             not_signature: false,
             specific_router: None,
             specific_dfid: None,
@@ -149,6 +152,13 @@ impl KgRequest {
     /// 链式开启 clear_default_params。
     pub fn clear_default_params(mut self) -> Self {
         self.clear_default_params = true;
+        self
+    }
+
+    /// 链式开启 clear_default_headers。
+    #[allow(dead_code)]
+    pub fn clear_default_headers(mut self) -> Self {
+        self.clear_default_headers = true;
         self
     }
 

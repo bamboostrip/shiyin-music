@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shiyin_music/controllers/player_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/services/music_api.dart';
+import 'package:shiyin_music/ui/pages/comment_list_view.dart';
+import 'package:shiyin_music/ui/pages/comment_page.dart';
 import 'package:shiyin_music/ui/player/player_comment_button.dart';
 
 class _FakeCommentApi implements MusicApi {
@@ -162,6 +164,42 @@ void main() {
       await tester.pump();
 
       expect(openedId, 'mix_456');
+    });
+
+    testWidgets('passes currentUserId through to CommentPage', (tester) async {
+      const song = Song(
+        id: 'kg_3',
+        hash: 'hash_kg_3',
+        albumAudioId: 'mix_789',
+        title: 'Kugou Song 3',
+        artist: 'Artist',
+        source: SongSource.kugou,
+      );
+      final api = _FakeCommentApi(count: 15);
+      final player = _FakePlayerController(commentApi: api);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: PlayerCommentButton(
+              player: player,
+              song: song,
+              currentUserId: 7,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(find.byType(IconButton));
+      await tester.pumpAndSettle();
+
+      final page = tester.widget<CommentPage>(find.byType(CommentPage));
+      expect(page.currentUserId, 7);
+      final list = tester.widget<CommentListView>(
+        find.byType(CommentListView),
+      );
+      expect(list.currentUserId, 7);
     });
   });
 }

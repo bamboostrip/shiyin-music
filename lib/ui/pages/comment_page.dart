@@ -5,10 +5,18 @@ import '../../services/music_api.dart';
 import 'comment_list_view.dart';
 
 class CommentPage extends StatelessWidget {
-  const CommentPage({super.key, required this.api, required this.mixsongid});
+  const CommentPage({
+    super.key,
+    required this.api,
+    required this.mixsongid,
+    this.currentUserId,
+  });
 
   final MusicApi api;
   final String mixsongid;
+
+  /// 当前登录用户 id（未登录为 null），透传给 [CommentListView] 判断本人评论可否删除。
+  final int? currentUserId;
 
   @override
   Widget build(BuildContext context) {
@@ -22,7 +30,11 @@ class CommentPage extends StatelessWidget {
       ),
       child: Scaffold(
         appBar: AppBar(title: const Text('评论'), centerTitle: false),
-        body: CommentListView(api: api, mixsongid: mixsongid),
+        body: CommentListView(
+          api: api,
+          mixsongid: mixsongid,
+          currentUserId: currentUserId,
+        ),
       ),
     );
   }

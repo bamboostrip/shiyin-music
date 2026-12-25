@@ -220,4 +220,202 @@ mixin _MusicApiArtist on _MusicApiBase {
       allSongs: parsed,
     );
   }
+
+  /// 关注歌手；失败信封抛 [ApiException]。
+  Future<void> artistFollow(String id) async {
+    final raw = await _client.postEnvelope(
+      '/artist/follow',
+      query: {'id': id},
+    );
+    _ensureWriteSuccess(raw, '关注');
+  }
+
+  /// 取消关注歌手；失败信封抛 [ApiException]。
+  Future<void> artistUnfollow(String id) async {
+    final raw = await _client.postEnvelope(
+      '/artist/unfollow',
+      query: {'id': id},
+    );
+    _ensureWriteSuccess(raw, '取消关注');
+  }
+
+  /// 获取关注歌手的新歌。
+  Future<Map<String, dynamic>> artistFollowNewsongs({
+    int lastAlbumId = 0,
+    int pageSize = 30,
+    int optSort = 1,
+  }) async {
+    final raw = await _client.post(
+      '/artist/follow/newsongs',
+      query: {
+        'last_album_id': lastAlbumId,
+        'pagesize': pageSize,
+        'opt_sort': optSort,
+      },
+    );
+    return asMap(raw);
+  }
+
+  /// 歌手荣誉（`POST /artist/honour`）。
+  Future<Map<String, dynamic>> artistHonour(
+    String id, {
+    int page = 1,
+    int pageSize = 30,
+  }) async {
+    final raw = await _client.post(
+      '/artist/honour',
+      query: {'id': id, 'page': page, 'pagesize': pageSize},
+    );
+    return asMap(raw);
+  }
+
+  /// 歌手列表（`GET /artist/lists`）。
+  Future<Map<String, dynamic>> artistLists({
+    int musician = 0,
+    int sexType = 0,
+    int type = 0,
+    int hotSize = 30,
+  }) async {
+    final raw = await _client.get('/artist/lists', {
+      'musician': musician,
+      'sextypes': sexType,
+      'type': type,
+      'hotsize': hotSize,
+    });
+    return asMap(raw);
+  }
+
+  /// 歌手分类列表（`GET /singer/list`）。
+  Future<Map<String, dynamic>> singerList({
+    int sexType = 0,
+    int type = 0,
+    int hotSize = 200,
+  }) async {
+    final raw = await _client.get('/singer/list', {
+      'sextype': sexType,
+      'type': type,
+      'hotsize': hotSize,
+    });
+    return asMap(raw);
+  }
+
+  /// 歌手视频（`GET /artist/videos`）。
+  Future<Map<String, dynamic>> artistVideos(
+    String id, {
+    int page = 1,
+    int pageSize = 30,
+    String tag = 'all',
+  }) async {
+    final raw = await _client.get('/artist/videos', {
+      'id': id,
+      'page': page,
+      'pagesize': pageSize,
+      'tag': tag,
+    });
+    return asMap(raw);
+  }
+
+  /// 歌手扩展图片（`GET /artist/extend`）。
+  Future<Map<String, dynamic>> artistExtendImages(String authorId) async {
+    final raw = await _client.get('/artist/extend', {'author_id': authorId});
+    return asMap(raw);
+  }
+
+  /// 专辑商城（`GET /album/shop`）。
+  Future<Map<String, dynamic>> albumShop() async {
+    final raw = await _client.get('/album/shop');
+    return asMap(raw);
+  }
+
+  /// 当前用户是否已关注指定歌手。
+  ///
+  /// 响应结构在不同通道/版本间有差异（`info`/`list`/`lists` 数组、外层
+  /// `data` 包裹等），这里递归收集数组对象里的歌手/用户 id 做容错判断；
+  /// 优先读 `singerid`/`singer_id`/`artist_id`，缺失时回退 `userid`。
+  /// 解析失败或请求异常时返回 false，不向上抛出。
+  Future<bool> isArtistFollowed(String artistId) async {
+    final target = artistId.trim();
+    if (target.isEmpty) return false;
+    try {
+      final raw = await _client.get('/user/follow');
+      final ids = <String>{};
+      _collectFollowedIds(raw, ids);
+      return ids.contains(target);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _collectFollowedIds(
+    dynamic node,
+    Set<String> ids, {
+    bool asEntry = false,
+    int depth = 0,
+  }) {
+    if (node == null || depth > 8) return;
+    if (node is List) {
+      for (final item in node) {
+        _collectFollowedIds(item, ids, asEntry: true, depth: depth + 1);
+      }
+      return;
+    }
+    if (node is Map) {
+      if (asEntry) {
+        final id = _followedIdFromEntry(node);
+        if (id != null) ids.add(id);
+      }
+      for (final entry in node.entries) {
+        final key = entry.key.toString();
+        final value = entry.value;
+        if (value is List) {
+          _collectFollowedIds(value, ids, depth: depth + 1);
+        } else if (value is Map) {
+          // `info`/`list`/`lists` 也可能直接是单个对象而非数组。
+          const containerKeys = {
+            'info',
+            'list',
+            'lists',
+            'singer_list',
+            'singerlist',
+            'follow_list',
+            'followList',
+          };
+          _collectFollowedIds(
+            value,
+            ids,
+            asEntry: containerKeys.contains(key),
+            depth: depth + 1,
+          );
+        }
+      }
+      return;
+    }
+    if (asEntry) {
+      final text = asString(node);
+      if (text != null) ids.add(text);
+    }
+  }
+
+  String? _followedIdFromEntry(Map<dynamic, dynamic> entry) {
+    for (final key in const [
+      'singerid',
+      'singer_id',
+      'singerId',
+      'SingerId',
+      'SingerID',
+      'artist_id',
+      'artistId',
+      'artistid',
+      'ArtistId',
+      'ArtistID',
+    ]) {
+      final value = asString(entry[key]);
+      if (value != null) return value;
+    }
+    for (final key in const ['userid', 'user_id', 'userId', 'UserId', 'UserID']) {
+      final value = asString(entry[key]);
+      if (value != null) return value;
+    }
+    return null;
+  }
 }

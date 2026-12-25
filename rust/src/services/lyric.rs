@@ -28,7 +28,37 @@ pub async fn search_lyric(
         .param("lrctxt", "1")
         .param("man", man.unwrap_or("no"))
         .signature_type(SignatureType::Default);
-    transport::send(client, session, &req).await
+    let result = transport::send(client, session, &req).await?;
+
+    // /v1/search 对部分直连 IP 返回 200 + 空响应（IP 风控），此时回退到老接口 /search。
+    // 老接口需同样携带 lrctxt=1，否则仅包含 LRC/纯文本歌词的曲目会返回空候选。
+    if has_candidates(&result) {
+        return Ok(result);
+    }
+    let legacy = legacy_search_request(hash, keyword);
+    transport::send(client, session, &legacy).await
+}
+
+/// 对齐 .NET RawLyricApi.HasCandidates：仅对象且 `candidates` 为非空数组时视为有候选。
+fn has_candidates(v: &Value) -> bool {
+    v.as_object()
+        .and_then(|obj| obj.get("candidates"))
+        .and_then(|c| c.as_array())
+        .is_some_and(|arr| !arr.is_empty())
+}
+
+/// 对齐 .NET RawLyricApi.BuildLegacySearchRequest：老接口 /search 的固定参数集。
+fn legacy_search_request(hash: Option<&str>, keyword: Option<&str>) -> KgRequest {
+    KgRequest::get("/search")
+        .base_url(LYRIC_HOST)
+        .param("ver", "1")
+        .param("man", "yes")
+        .param("client", "pc")
+        .param("duration", "0")
+        .param("hash", hash.unwrap_or(""))
+        .param("keyword", keyword.unwrap_or(""))
+        .param("lrctxt", "1")
+        .signature_type(SignatureType::Default)
 }
 
 pub async fn get_lyric(
@@ -91,4 +121,51 @@ fn base64_decode_utf8(s: &str) -> Result<String, ()> {
         .decode(s)
         .map_err(|_| ())?;
     String::from_utf8(bytes).map_err(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn has_candidates_checks_object_non_empty_array() {
+        assert!(has_candidates(&json!({ "candidates": [{ "id": "1" }] })));
+        assert!(!has_candidates(&json!({ "candidates": [] })));
+        assert!(!has_candidates(&json!({ "candidates": {} })));
+        assert!(!has_candidates(&json!({ "candidates": null })));
+        assert!(!has_candidates(&json!({ "candidates": "x" })));
+        assert!(!has_candidates(&json!({})));
+        assert!(!has_candidates(&json!([{ "candidates": [1] }])));
+        assert!(!has_candidates(&json!("candidates")));
+        assert!(!has_candidates(&Value::Null));
+    }
+
+    #[test]
+    fn legacy_search_request_matches_dotnet_params() {
+        let req = legacy_search_request(Some("HASH123"), Some("周杰伦"));
+        assert_eq!(LYRIC_HOST, "https://lyrics.kugou.com");
+        assert_eq!(req.method, reqwest::Method::GET);
+        assert_eq!(req.path, "/search");
+        assert_eq!(req.base_url.as_deref(), Some(LYRIC_HOST));
+        assert_eq!(req.signature_type, SignatureType::Default);
+        assert!(req.specific_router.is_none());
+        assert_eq!(req.params.len(), 7);
+        assert_eq!(req.params.get("ver").map(String::as_str), Some("1"));
+        assert_eq!(req.params.get("man").map(String::as_str), Some("yes"));
+        assert_eq!(req.params.get("client").map(String::as_str), Some("pc"));
+        assert_eq!(req.params.get("duration").map(String::as_str), Some("0"));
+        assert_eq!(req.params.get("hash").map(String::as_str), Some("HASH123"));
+        assert_eq!(
+            req.params.get("keyword").map(String::as_str),
+            Some("周杰伦")
+        );
+        assert_eq!(req.params.get("lrctxt").map(String::as_str), Some("1"));
+
+        // 缺省 hash/keyword 走空串（对齐 .NET ?? ""）
+        let req = legacy_search_request(None, None);
+        assert_eq!(req.params.get("hash").map(String::as_str), Some(""));
+        assert_eq!(req.params.get("keyword").map(String::as_str), Some(""));
+        assert_eq!(req.params.get("man").map(String::as_str), Some("yes"));
+        assert_eq!(req.params.get("lrctxt").map(String::as_str), Some("1"));
+    }
 }

@@ -2,6 +2,7 @@
 // 既有 `import '../models/music_models.dart'` 调用点零改动。
 export 'car_player_layout.dart';
 export 'cloud_drive.dart';
+export 'cloud_history.dart';
 export 'comment.dart';
 export 'fm.dart';
 export 'home_identify_icon.dart';

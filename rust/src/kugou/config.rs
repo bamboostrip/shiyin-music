@@ -10,6 +10,12 @@ pub const CLIENT_VER: &str = "11440";
 /// KuGouConfig.Version
 #[allow(dead_code)]
 pub const VERSION: &str = "11440";
+/// KuGouConfig.ConceptClientVer（概念版客户端版本，历史记录/最近播放等接口用）
+#[allow(dead_code)]
+pub const CONCEPT_CLIENT_VER: &str = "11621";
+/// RawReportApi.GradeInfoClientVer（等级信息接口用）
+#[allow(dead_code)]
+pub const GRADE_INFO_CLIENT_VER: &str = "10597";
 
 /// KuGouConfig.OfficialAppId（正式版 Android 客户端，评论/听歌识曲用）
 pub const OFFICIAL_APP_ID: &str = "1005";

@@ -175,10 +175,29 @@ mixin _MusicApiAuth on _MusicApiBase {
     return UpgradeVipResult.fromJson(json);
   }
 
+  /// 服务端当前时间（`POST /server/now`）。
+  Future<Map<String, dynamic>> serverNow() async {
+    final raw = await _client.post('/server/now');
+    return asMap(raw);
+  }
+
+  /// 设备注册（`GET /register/dev`）：已注册或注册成功返回 true。
+  Future<bool> registerDev() async {
+    final raw = await _client.get('/register/dev');
+    if (raw is bool) return raw;
+    final json = asMap(raw);
+    if (json.isNotEmpty) {
+      final value = json.containsKey('data') ? json['data'] : json;
+      return value is Map ? false : asBool(value) ?? false;
+    }
+    return asBool(raw) ?? false;
+  }
+
   /// 查询服务端听歌等级累计时长（秒）。
   ///
-  /// `POST /listen/timeadd` 不带参数时为查询模式，返回 `data.d_sec`
-  /// 即服务端累计听歌秒数，用于上报时的基线。未登录或响应无效时返回 null。
+  /// `POST /listen/timeadd` 不带参数时为查询模式。兼容 .NET
+  /// `GradeInfoModel.EffectiveListenSeconds` 语义：优先取 `d_sec`（秒），
+  /// 缺失或无效时回退到 `duration`（分钟）× 60；未登录或响应无效时返回 null。
   Future<int?> listeningGradeSeconds() async {
     final json = asMap(await _client.postEnvelope('/listen/timeadd'));
     if (!_gradeResponseAccepted(json)) return null;
@@ -186,10 +205,25 @@ mixin _MusicApiAuth on _MusicApiBase {
     // status/error_code，而 Dart ApiClient.postEnvelope 保留原始信封；两处
     // 都要兼容，否则真机查询基线恒为 null、上报永远不会发出。
     final data = asMap(json['data']);
-    final raw = data['d_sec'] ?? json['d_sec'];
-    final seconds = raw is num ? raw.toInt() : asInt(raw);
-    if (seconds == null || seconds < 0) return null;
-    return seconds;
+    final dSec =
+        _nonNegativeInt(data['d_sec']) ?? _nonNegativeInt(json['d_sec']);
+    if (dSec != null) return dSec;
+    final durationMinutes =
+        _nonNegativeInt(data['duration']) ??
+        _nonNegativeInt(json['duration']);
+    if (durationMinutes != null) return durationMinutes * 60;
+    return null;
+  }
+
+  /// 解析非负整数；支持数字与数字字符串，负数或非法值返回 null。
+  int? _nonNegativeInt(Object? value) {
+    if (value == null || value is bool) return null;
+    final parsed = value is num
+        ? value.toInt()
+        : int.tryParse(value.toString().trim()) ??
+              double.tryParse(value.toString().trim())?.toInt();
+    if (parsed == null || parsed < 0) return null;
+    return parsed;
   }
 
   /// 上报本次新增听歌时长（上报模式）。

@@ -16,11 +16,11 @@
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use reqwest::{Client, Method};
+use reqwest::{Client, Method, StatusCode};
 
 use crate::error::{AppError, AppResult};
 use crate::kugou::{
-    api_response, config,
+    api_response, config, crypto,
     request::{KgRequest, SignatureType},
     session::KgSession,
     signer,
@@ -65,15 +65,42 @@ fn percent_encode_rfc3986(s: &str) -> String {
     out
 }
 
-/// 发送一个 [`KgRequest`]，返回上游响应 JSON（已做 data 提升的透传语义）。
+/// custom_headers 中是否存在名为 `header_name` 的 header（大小写不敏感）。
+fn has_custom_header(req: &KgRequest, header_name: &str) -> bool {
+    req.custom_headers
+        .as_ref()
+        .is_some_and(|h| h.keys().any(|k| k.eq_ignore_ascii_case(header_name)))
+}
+
+/// 是否应注入某个默认 header（对齐 .NET SignatureHandler）：
+/// - `clear_default_headers == true`：一律不注入（含 Cookie）；
+/// - 否则仅当 custom_headers 中不存在同名 header（大小写不敏感）时注入。
+fn default_header_enabled(req: &KgRequest, header_name: &str) -> bool {
+    !req.clear_default_headers && !has_custom_header(req, header_name)
+}
+
+/// 对齐 .NET `HttpResponseMessage.EnsureSuccessStatusCode()`：
+/// 仅 2xx 视为成功，其余状态返回包含状态码的 `AppError::Upstream`。
+fn ensure_success_status(status: StatusCode) -> AppResult<()> {
+    if status.is_success() {
+        Ok(())
+    } else {
+        Err(AppError::Upstream(format!(
+            "上游 HTTP 状态异常: {}",
+            status.as_u16()
+        )))
+    }
+}
+
+/// 发送一个 [`KgRequest`]，返回上游**原始响应字节**（不解析 JSON、不做 api_response 解包）。
 ///
-/// 对应 .NET 的 `KgHttpTransport.SendAsync` + `KgSignatureHandler.SendAsync` 合体。
+/// 对应 .NET 的 `KgHttpTransport.SendBytesAsync` + `KgSignatureHandler.SendAsync` 合体。
 /// `client` 是共享的 reqwest 连接池，`session` 是当前调用方的会话。
-pub async fn send(
+pub async fn send_bytes(
     client: &Client,
     session: &KgSession,
     req: &KgRequest,
-) -> AppResult<serde_json::Value> {
+) -> AppResult<Vec<u8>> {
     let now = now_secs();
 
     // ===== 步骤 1：解析设备身份 =====
@@ -177,42 +204,51 @@ pub async fn send(
     let url = format!("{}/{}?{}", base, path, query);
 
     // ===== 步骤 7：构建请求 + header =====
-    let method = if req.method == Method::GET {
-        reqwest::Method::GET
-    } else {
-        reqwest::Method::POST
-    };
+    // 对齐 .NET KgHttpTransport：按请求描述的实际 HTTP 方法发送（含 DELETE 等，
+    // 例如 youth 频道取消订阅使用 DELETE），不得把非 GET 一律降级为 POST。
+    let method = req.method.clone();
     let mut builder = client.request(method, &url);
 
+    // x-router 保持现有逻辑：clear_default_headers 为 true 时也仅在显式指定时注入
     if let Some(router) = &req.specific_router {
         builder = builder.header("x-router", router);
     }
-    let has_custom_ua = req
-        .custom_headers
-        .as_ref()
-        .map(|h| h.keys().any(|k| k.eq_ignore_ascii_case("user-agent")))
-        .unwrap_or(false);
-    if !has_custom_ua {
+    if default_header_enabled(req, "User-Agent") {
         builder = builder.header("User-Agent", config::USER_AGENT);
     }
-    builder = builder.header("dfid", &dfid).header("mid", &mid);
-    if let Some(ct) = merged.get("clienttime") {
-        builder = builder.header("clienttime", ct);
+    if default_header_enabled(req, "dfid") {
+        builder = builder.header("dfid", &dfid);
     }
-    builder = builder
-        .header("kg-rc", config::KG_RC)
-        .header("kg-thash", config::KG_THASH)
-        .header("kg-rec", config::KG_REC)
-        .header("kg-rf", config::KG_RF);
-
-    let cookie = format!(
-        "userid={uid}; token={tok}; vip_type={vt}; vip_token={vtt}",
-        uid = session.userid,
-        tok = session.token,
-        vt = session.vip_type,
-        vtt = session.vip_token,
-    );
-    builder = builder.header("Cookie", cookie);
+    if default_header_enabled(req, "mid") {
+        builder = builder.header("mid", &mid);
+    }
+    if let Some(ct) = merged.get("clienttime") {
+        if default_header_enabled(req, "clienttime") {
+            builder = builder.header("clienttime", ct);
+        }
+    }
+    if default_header_enabled(req, "kg-rc") {
+        builder = builder.header("kg-rc", config::KG_RC);
+    }
+    if default_header_enabled(req, "kg-thash") {
+        builder = builder.header("kg-thash", config::KG_THASH);
+    }
+    if default_header_enabled(req, "kg-rec") {
+        builder = builder.header("kg-rec", config::KG_REC);
+    }
+    if default_header_enabled(req, "kg-rf") {
+        builder = builder.header("kg-rf", config::KG_RF);
+    }
+    if default_header_enabled(req, "Cookie") {
+        let cookie = format!(
+            "userid={uid}; token={tok}; vip_type={vt}; vip_token={vtt}",
+            uid = session.userid,
+            tok = session.token,
+            vt = session.vip_type,
+            vtt = session.vip_token,
+        );
+        builder = builder.header("Cookie", cookie);
+    }
 
     if let Some(custom) = &req.custom_headers {
         for (k, v) in custom {
@@ -242,15 +278,29 @@ pub async fn send(
         .await
         .map_err(|e| AppError::Upstream(format!("HTTP 发送失败: {e}")))?;
 
+    // 对齐 .NET SendOnceAsync / SendBytesOnceAsync 的 EnsureSuccessStatusCode()
+    let status = resp.status();
+    ensure_success_status(status)?;
+
     let bytes = resp
         .bytes()
         .await
         .map_err(|e| AppError::Upstream(format!("读取响应失败: {e}")))?;
 
-    let root: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
-        use base64::Engine;
-        serde_json::json!({ "__raw_base64__": base64::engine::general_purpose::STANDARD.encode(&bytes) })
-    });
+    Ok(bytes.to_vec())
+}
+
+/// 发送一个 [`KgRequest`]，返回上游响应 JSON（已做 data 提升的透传语义）。
+///
+/// 对应 .NET 的 `KgHttpTransport.SendAsync`：原始字节由 [`send_bytes`] 取回，
+/// JSON 解析失败时按 `{"__raw_base64__": ...}` 包装，再走 `api_response::parse`。
+pub async fn send(
+    client: &Client,
+    session: &KgSession,
+    req: &KgRequest,
+) -> AppResult<serde_json::Value> {
+    let bytes = send_bytes(client, session, req).await?;
+    let root = crypto::parse_json_or_wrap_raw_response(&bytes);
 
     Ok(match api_response::parse(root) {
         api_response::ParsedResponse::Success(v) => v,
@@ -289,5 +339,95 @@ mod tests {
         m.insert("page".into(), "1".into());
         let q = build_query(&m);
         assert_eq!(q, "page=1&q=%E5%91%A8%E6%9D%B0%E4%BC%A6");
+    }
+
+    const DEFAULT_HEADERS: [&str; 9] = [
+        "User-Agent",
+        "dfid",
+        "mid",
+        "clienttime",
+        "kg-rc",
+        "kg-thash",
+        "kg-rec",
+        "kg-rf",
+        "Cookie",
+    ];
+
+    #[test]
+    fn clear_default_headers_disables_every_default_header() {
+        let req = KgRequest::get("/v3/search/song").clear_default_headers();
+        assert!(req.clear_default_headers);
+        for name in DEFAULT_HEADERS {
+            assert!(
+                !default_header_enabled(&req, name),
+                "{name} 在 clear_default_headers 下不应注入"
+            );
+        }
+    }
+
+    #[test]
+    fn default_headers_enabled_when_not_cleared() {
+        let req = KgRequest::get("/v3/search/song");
+        assert!(!req.clear_default_headers);
+        for name in DEFAULT_HEADERS {
+            assert!(default_header_enabled(&req, name), "{name} 应默认注入");
+        }
+    }
+
+    #[test]
+    fn custom_headers_override_defaults_case_insensitively() {
+        let req = KgRequest::get("/v3/search/song")
+            .custom_header("user-agent", "custom-ua")
+            .custom_header("DFID", "custom-dfid")
+            .custom_header("Kg-Rf", "custom-rf")
+            .custom_header("COOKIE", "custom-cookie");
+        // 被自定义头覆盖（大小写不敏感）的默认头不注入
+        assert!(!default_header_enabled(&req, "User-Agent"));
+        assert!(!default_header_enabled(&req, "dfid"));
+        assert!(!default_header_enabled(&req, "kg-rf"));
+        assert!(!default_header_enabled(&req, "Cookie"));
+        // 未被覆盖的默认头仍然注入
+        for name in ["mid", "clienttime", "kg-rc", "kg-thash", "kg-rec"] {
+            assert!(default_header_enabled(&req, name), "{name} 应仍注入");
+        }
+    }
+
+    #[test]
+    fn clear_default_headers_wins_over_custom_headers() {
+        let req = KgRequest::get("/x")
+            .custom_header("user-agent", "custom-ua")
+            .clear_default_headers();
+        for name in DEFAULT_HEADERS {
+            assert!(!default_header_enabled(&req, name));
+        }
+    }
+
+    #[test]
+    fn ensure_success_status_accepts_2xx_and_rejects_non_2xx() {
+        for status in [
+            StatusCode::OK,
+            StatusCode::CREATED,
+            StatusCode::NO_CONTENT,
+            StatusCode::from_u16(299).unwrap(),
+        ] {
+            assert!(ensure_success_status(status).is_ok(), "{status} 应视为成功");
+        }
+        for status in [
+            StatusCode::MOVED_PERMANENTLY,
+            StatusCode::BAD_REQUEST,
+            StatusCode::NOT_FOUND,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_GATEWAY,
+        ] {
+            let result = ensure_success_status(status);
+            let Err(err) = result else {
+                panic!("{status} 应返回 Err");
+            };
+            let msg = err.to_string();
+            assert!(
+                msg.contains(&status.as_u16().to_string()),
+                "错误文案应包含状态码，实际: {msg}"
+            );
+        }
     }
 }

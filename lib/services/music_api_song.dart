@@ -7,18 +7,244 @@ mixin _MusicApiSong on _MusicApiBase {
     int page = 1,
     int pageSize = 30,
   }) async {
-    final json = asMap(
-      await _client.get('/comment/music', {
+    final raw = await _client.get('/comment/music', {
+      'mixsongid': mixsongid,
+      'page': page,
+      'pagesize': pageSize,
+    });
+    return _parseCommentResponse(raw);
+  }
+
+  /// 歌曲评论主接口（含分类、热词等附加信息），返回原始响应。
+  Future<Map<String, dynamic>> musicMainComments(
+    String mixsongid, {
+    String? hash,
+    int page = 1,
+    int pageSize = 20,
+  }) async {
+    final raw = await _client.get('/comment/music/main', {
+      'mixsongid': mixsongid,
+      'page': page,
+      'pagesize': pageSize,
+      'show_classify': 1,
+      'show_hotword_list': 1,
+      if (hash != null && hash.isNotEmpty) 'hash': hash,
+    });
+    return asMap(raw);
+  }
+
+  /// 歌曲最热评论。
+  Future<MusicCommentResponse> musicTopLikedComments(
+    String mixsongid, {
+    String? hash,
+    int page = 1,
+    int pageSize = 20,
+  }) async {
+    final raw = await _client.get('/comment/music/topliked', {
+      'mixsongid': mixsongid,
+      'page': page,
+      'pagesize': pageSize,
+      if (hash != null && hash.isNotEmpty) 'hash': hash,
+    });
+    return _parseCommentResponse(raw);
+  }
+
+  /// 歌曲最新评论。
+  Future<MusicCommentResponse> musicNewestComments(
+    String mixsongid, {
+    String? hash,
+    int page = 1,
+    int pageSize = 20,
+  }) async {
+    final raw = await _client.get('/comment/music/newest', {
+      'mixsongid': mixsongid,
+      'page': page,
+      'pagesize': pageSize,
+      if (hash != null && hash.isNotEmpty) 'hash': hash,
+    });
+    return _parseCommentResponse(raw);
+  }
+
+  /// 发送歌曲评论。
+  Future<void> sendMusicComment({
+    required String mixsongid,
+    required String content,
+    String? name,
+  }) async {
+    final trimmedName = name?.trim();
+    final raw = await _client.postEnvelope(
+      '/comment/music/send',
+      query: {
         'mixsongid': mixsongid,
-        'page': page,
-        'pagesize': pageSize,
-      }),
+        'content': content,
+        if (trimmedName != null && trimmedName.isNotEmpty) 'name': trimmedName,
+      },
     );
+    _ensureWriteSuccess(raw, '发送评论');
+  }
+
+  /// 回复歌曲评论。
+  Future<void> replyMusicComment({
+    required String mixsongid,
+    required String tid,
+    required String content,
+    String? pid,
+    String? replyUserName,
+    String? replyContent,
+    String? name,
+  }) async {
+    final trimmedName = name?.trim();
+    final raw = await _client.postEnvelope(
+      '/comment/reply',
+      query: {
+        'mixsongid': mixsongid,
+        'tid': tid,
+        'content': content,
+        if (pid != null && pid.trim().isNotEmpty) 'pid': pid,
+        if (replyUserName != null && replyUserName.trim().isNotEmpty)
+          'reply_user_name': replyUserName,
+        if (replyContent != null && replyContent.trim().isNotEmpty)
+          'reply_content': replyContent,
+        if (trimmedName != null && trimmedName.isNotEmpty) 'name': trimmedName,
+      },
+    );
+    _ensureWriteSuccess(raw, '回复评论');
+  }
+
+  /// 删除歌曲评论。
+  Future<void> deleteMusicComment({
+    required String mixsongid,
+    required String commentId,
+    String? tid,
+  }) async {
+    final raw = await _client.postEnvelope(
+      '/comment/delete',
+      query: {
+        'mixsongid': mixsongid,
+        'cid': commentId,
+        if (tid != null && tid.trim().isNotEmpty) 'tid': tid,
+      },
+    );
+    _ensureWriteSuccess(raw, '删除评论');
+  }
+
+  /// 歌单评论（`GET /comment/playlist`）。
+  Future<Map<String, dynamic>> playlistComments(
+    String id, {
+    int page = 1,
+    int pageSize = 30,
+    int showClassify = 1,
+    int showHotwordList = 1,
+  }) async {
+    final raw = await _client.get('/comment/playlist', {
+      'id': id,
+      'page': page,
+      'pagesize': pageSize,
+      'show_classify': showClassify,
+      'show_hotword_list': showHotwordList,
+    });
+    return asMap(raw);
+  }
+
+  /// 专辑评论（`GET /comment/album`）。
+  Future<Map<String, dynamic>> albumComments(
+    String id, {
+    int page = 1,
+    int pageSize = 30,
+    int showClassify = 1,
+    int showHotwordList = 1,
+  }) async {
+    final raw = await _client.get('/comment/album', {
+      'id': id,
+      'page': page,
+      'pagesize': pageSize,
+      'show_classify': showClassify,
+      'show_hotword_list': showHotwordList,
+    });
+    return asMap(raw);
+  }
+
+  /// 评论数量（`GET /comment/count`）。
+  Future<Map<String, dynamic>> commentCount({
+    String? hash,
+    String? specialId,
+  }) async {
+    final raw = await _client.get('/comment/count', {
+      if (hash != null && hash.isNotEmpty) 'hash': hash,
+      if (specialId != null && specialId.isNotEmpty) 'special_id': specialId,
+    });
+    return asMap(raw);
+  }
+
+  /// 楼层评论（`GET /comment/floor`）。
+  Future<Map<String, dynamic>> commentFloor(
+    String tid, {
+    String? specialId,
+    String? mixsongid,
+    String resourceType = 'song',
+    int page = 1,
+    int pageSize = 30,
+    int showClassify = 1,
+    int showHotwordList = 1,
+    String? code,
+  }) async {
+    final raw = await _client.get('/comment/floor', {
+      if (specialId != null && specialId.isNotEmpty) 'special_id': specialId,
+      'tid': tid,
+      if (mixsongid != null && mixsongid.isNotEmpty) 'mixsongid': mixsongid,
+      'resource_type': resourceType,
+      'page': page,
+      'pagesize': pageSize,
+      'show_classify': showClassify,
+      'show_hotword_list': showHotwordList,
+      if (code != null && code.isNotEmpty) 'code': code,
+    });
+    return asMap(raw);
+  }
+
+  /// 歌曲评论分类（`GET /comment/music/classify`）。
+  Future<Map<String, dynamic>> musicCommentClassify(
+    String mixsongid, {
+    String? typeId,
+    int page = 1,
+    int pageSize = 30,
+    int sort = 1,
+  }) async {
+    final raw = await _client.get('/comment/music/classify', {
+      'mixsongid': mixsongid,
+      if (typeId != null && typeId.isNotEmpty) 'type_id': typeId,
+      'page': page,
+      'pagesize': pageSize,
+      'sort': sort,
+    });
+    return asMap(raw);
+  }
+
+  /// 歌曲评论热词（`GET /comment/music/hotword`）。
+  Future<Map<String, dynamic>> musicCommentHotword(
+    String mixsongid, {
+    String? hotWord,
+    int page = 1,
+    int pageSize = 30,
+  }) async {
+    final raw = await _client.get('/comment/music/hotword', {
+      'mixsongid': mixsongid,
+      if (hotWord != null && hotWord.isNotEmpty) 'hot_word': hotWord,
+      'page': page,
+      'pagesize': pageSize,
+    });
+    return asMap(raw);
+  }
+
+  /// 评论响应统一校验：保留既有 [musicComments] 行为（失败且无评论列表时
+  /// 抛 [ApiException]，有列表数据仍返回解析结果）。
+  MusicCommentResponse _parseCommentResponse(dynamic raw) {
+    final json = asMap(raw);
     final response = MusicCommentResponse.fromJson(json);
     // Rust 层失败时仍回传原始信封（status/error_code/msg）。list 为空
     // 且 status 非成功时必须抛错，否则 UI 会误显示「还没有人评论」。
     final status = response.status ?? asInt(json['status']);
-    final errorCode = response.errorCode ?? asInt(json['error_code']);
+    final errorCode = response.errorCode ?? asInt(_rawErrorCode(json));
     final ok =
         (status == null || status == 1 || status == 200) &&
         (errorCode == null || errorCode == 0);

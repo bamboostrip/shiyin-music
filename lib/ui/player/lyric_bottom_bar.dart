@@ -232,6 +232,7 @@ class LyricBottomBar extends StatelessWidget {
     required this.onLyricScaleChanged,
     this.showSkipButtons = false,
     this.onOpenComment,
+    this.currentUserId,
   });
 
   final PlayerController player;
@@ -246,6 +247,9 @@ class LyricBottomBar extends StatelessWidget {
   final ValueChanged<bool> onToggleRomanization;
   final ValueChanged<double> onLyricScaleChanged;
   final ValueChanged<String>? onOpenComment;
+
+  /// 当前登录用户 id（未登录/未知为 null），透传给评论按钮用于判断本人评论删除。
+  final int? currentUserId;
 
   void _showFontSizeSheet(BuildContext context) {
     showModalBottomSheet<void>(
@@ -340,6 +344,7 @@ class LyricBottomBar extends StatelessWidget {
                 iconSize: 22.0,
                 iconColor: Colors.white.withValues(alpha: 0.85),
                 onOpenComment: onOpenComment,
+                currentUserId: currentUserId,
               ),
               // 右侧：Expanded 把剩余空间全部给右对齐的控件组。
               // 极窄宽度（分屏/小窗/折叠屏/超大系统显示尺寸）下，即使三档
