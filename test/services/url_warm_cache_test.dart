@@ -80,6 +80,27 @@ void main() {
       expect(cache.take('H1', AudioQuality.high), isNull);
     });
 
+    test('discardSong 只丢弃指定歌曲的全部档位，不影响其它歌曲', () {
+      final cache = UrlWarmCache();
+      cache.store('H1', AudioQuality.high, urlOf('a.mp3'));
+      cache.store('H1', AudioQuality.lossless, urlOf('a.flac'));
+      cache.store('H10', AudioQuality.high, urlOf('b.mp3'));
+
+      cache.discardSong('H1');
+
+      expect(cache.take('H1', AudioQuality.high), isNull);
+      expect(cache.take('H1', AudioQuality.lossless), isNull);
+      expect(cache.take('H10', AudioQuality.high), isNotNull);
+      expect(cache.length, 0);
+    });
+
+    test('discardSong 空 hash 不误删任何条目', () {
+      final cache = UrlWarmCache();
+      cache.store('H1', AudioQuality.high, urlOf('a.mp3'));
+      cache.discardSong('');
+      expect(cache.take('H1', AudioQuality.high), isNotNull);
+    });
+
     test('clear 清空全部', () {
       final cache = UrlWarmCache();
       cache.store('H1', AudioQuality.high, urlOf('a.mp3'));

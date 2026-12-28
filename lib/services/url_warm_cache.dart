@@ -50,6 +50,16 @@ class UrlWarmCache {
     return entry.url;
   }
 
+  /// 丢弃某首歌的所有档位预热地址。
+  ///
+  /// 播放失败（网络/上游超时）后重试时调用：旧地址可能指向卡死的 CDN 节点
+  /// 或已失效签名，重试必须重新向接口解析，不能再次复用。
+  void discardSong(String hash) {
+    if (hash.isEmpty) return;
+    final prefix = '${hash}_';
+    _entries.removeWhere((key, _) => key.startsWith(prefix));
+  }
+
   void clear() => _entries.clear();
 }
 

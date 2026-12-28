@@ -100,11 +100,15 @@ class _EngineAudioHandler extends Fake implements MusicAudioHandler {
   /// 但引擎侧 playing 已为 true。
   bool hangPlayUntilCompleted = false;
 
+  /// 超时复核时引擎停留的状态（默认 ready 模拟已正常就绪、正在起播）。
+  ProcessingState hangState = ProcessingState.ready;
+
   /// 未来风险路径：`play()` 既不回执也不起播（会话被抢/未 ready 又不抛错），
   /// 引擎侧 playing 保持 false。
   bool hangPlaySilent = false;
 
   final List<Completer<void>> _playBlockers = [];
+  int playCalls = 0;
 
   @override
   AudioPlayer get audioPlayer => player;
@@ -154,6 +158,7 @@ class _EngineAudioHandler extends Fake implements MusicAudioHandler {
 
   @override
   Future<void> play({bool userInitiated = true}) async {
+    playCalls++;
     if (hangPlaySilent) {
       final blocker = Completer<void>();
       _playBlockers.add(blocker);
@@ -164,6 +169,9 @@ class _EngineAudioHandler extends Fake implements MusicAudioHandler {
     engine.playing = true;
     engine.emit();
     if (hangPlayUntilCompleted) {
+      if (engine.state != hangState) {
+        engine.setState(hangState);
+      }
       final blocker = Completer<void>();
       _playBlockers.add(blocker);
       await blocker.future;
@@ -268,5 +276,31 @@ void main() {
     // 不是失败，只是“未确认”：不落错误态，等后续真实错误接管。
     expect(controller.errorMessage, isNull);
     expect(controller.currentSong?.hash, song.hash);
+  });
+
+  test('超时且引擎 playing=true 但 processing=loading → 仍不按成功记账', () async {
+    final song = _song(3);
+    handler.hangPlayUntilCompleted = true;
+    handler.hangState = ProcessingState.loading;
+    await controller.playSong(song, queue: [song]);
+    await settle();
+    await settle();
+
+    final history = await PlaybackHistoryService().getHistory();
+    expect(
+      history.map((s) => s.hash),
+      isNot(contains(song.hash)),
+      reason: 'playing 在 loading 时也会为 true，必须同时要求 ready/buffering',
+    );
+    expect(controller.errorMessage, isNull);
+  });
+
+  test('加载中（processing=loading）点播放不提前发 play，不制造假播放', () async {
+    engine.setState(ProcessingState.loading);
+    await controller.togglePlay();
+    await settle();
+
+    expect(handler.playCalls, 0);
+    expect(controller.isPlaying, isFalse);
   });
 }

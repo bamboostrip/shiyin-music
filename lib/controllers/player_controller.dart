@@ -1680,9 +1680,10 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   ///
   /// 返回值区分四种结局：平台确认成功、超时但引擎已在播（等同成功）、
   /// 超时且引擎静默（调用方不应按成功记账）、被状态机拒绝（同上）。
-  /// 只读 `audioPlayer.playing` 做复核：just_audio 的 playing 含 buffering 为 true，
-  /// 慢网不会误判；本方法调用前刚 `loadSong` 成功，processingState 不可能是
-  /// completed，不用担心 EOF 陈旧 true。
+  /// 复核必须同时看 `playing` 和 `processingState`：just_audio 在调用 play()
+  /// 后立刻把 playing 置 true（loading/idle 也一样），只看 playing 会把
+  /// “还在加载”或“加载报错回到 idle”误判成已起播。只有 ready/buffering 且
+  /// playing=true 才算真正接受播放；缓冲中 playing 仍为 true，慢网不受影响。
   ///
   /// [expectedIntent]：调用方在**进入网络/音源加载之前**登记的企图代次。
   /// 加载期间用户可能暂停、切歌或断开蓝牙，那些操作都会推进
@@ -1761,10 +1762,14 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
     } on TimeoutException {
       // 读引擎侧真相，不读 controller 的 isPlaying（后者是 UI 真相源，
       // 见 togglePlay 注释；这里要判断的是引擎有没有接受播放）。
-      final enginePlaying = audioPlayer.playing;
+      final state = audioPlayer.processingState;
+      final enginePlaying =
+          audioPlayer.playing &&
+          (state == ProcessingState.ready ||
+              state == ProcessingState.buffering);
       _nextLog(
         '起播确认 ${_kPlayConfirmTimeout.inSeconds}s 内未回执 → '
-        'enginePlaying=$enginePlaying '
+        'enginePlaying=$enginePlaying state=${state.name} '
         '${enginePlaying ? '按已起播继续（Android play(Result) 拖到曲末才回执，属已知平台行为）' : '引擎静默，不按成功记账，起播异常'}',
       );
       // 超时但引擎确实在播（Android play(Result) 拖到曲末的已知行为）：

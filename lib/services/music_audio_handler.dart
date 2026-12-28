@@ -18,9 +18,21 @@ import 'system_media_art.dart';
 
 const _kgUserAgent = AppConfig.kugouUserAgent;
 
-/// 代理转发上游响应头的最长等待：超时按网关故障处理（502），不让引擎
-/// 在打开媒体源时无限悬挂（load 自身另有 15s 超时兜底，这里是源头）。
-const Duration _upstreamHeaderTimeout = Duration(seconds: 15);
+/// 代理向上游建连并拿到响应头的**总**时限：超时按网关故障处理（502），
+/// 不让引擎在打开媒体源时无限悬挂。
+///
+/// 必须明显短于外层 [_engineLoadTimeout]：这样超时路径是代理先回 502、
+/// ExoPlayer 把真实响应码交回播放器，而不是外层 Dart timeout 抢先把它
+/// 盖成笼统的“音频加载超时”。
+const Duration _upstreamHeaderTimeout = Duration(seconds: 12);
+
+/// 单次 `setUrl` 的外层兜底时限。正常情况下上游错误会在
+/// [_upstreamHeaderTimeout] 内由代理回传；这里只兜住事件循环/平台层异常挂死。
+const Duration _engineLoadTimeout = Duration(seconds: 18);
+
+/// 超时后停止原生加载的收尾时限：`stop()` 自身也可能被底层挂住，
+/// 不能反过来无限阻塞重试链。
+const Duration _engineStopTimeout = Duration(seconds: 2);
 
 /// 代理转发上游数据流的「空闲」超时：相邻数据块间隔超过它视为上游断供。
 ///
@@ -30,6 +42,19 @@ const Duration _upstreamHeaderTimeout = Duration(seconds: 15);
 /// 真断流超时后把错误注入响应，引擎收到的是截断错误而非无限等待，交给
 /// 上层曲末/中途错误链路处置。
 const Duration _upstreamIdleTimeout = Duration(seconds: 20);
+
+/// 代理失败日志只保留错误类型与安全消息，避免把带签名/令牌的 URL 写进日志。
+String _describeProxyError(Object error) {
+  if (error is TimeoutException) return 'TimeoutException(${error.message})';
+  if (error is SocketException) {
+    final os = error.osError;
+    return 'SocketException(${error.message}'
+        '${os == null ? '' : ', os=${os.errorCode}:${os.message}'})';
+  }
+  if (error is HttpException) return 'HttpException(${error.message})';
+  if (error is FormatException) return 'FormatException(${error.message})';
+  return error.runtimeType.toString();
+}
 
 /// 单次 load 的代理路由：远端 URL 或本地文件二选一。
 ///
@@ -618,19 +643,42 @@ class MusicAudioHandler extends BaseAudioHandler
       return;
     }
     final client = HttpClient();
+    final targetUri = Uri.tryParse(target);
+    final host = (targetUri != null && targetUri.host.isNotEmpty)
+        ? targetUri.host
+        : '<invalid>';
+    final stopwatch = Stopwatch()..start();
+    var stage = 'connect';
+    String? range;
     try {
+      range = req.headers.value(HttpHeaders.rangeHeader);
       client.connectionTimeout = const Duration(seconds: 10);
-      final targetUri = Uri.parse(target);
-      final upstream = await client.openUrl(req.method, targetUri);
-      upstream.headers.set(HttpHeaders.userAgentHeader, _kgUserAgent);
-      final range = req.headers.value(HttpHeaders.rangeHeader);
-      if (range != null) {
-        upstream.headers.set(HttpHeaders.rangeHeader, range);
+      if (targetUri == null) {
+        throw const FormatException('上游地址无法解析');
       }
-      final resp = await upstream.close().timeout(
+      // 建连 + 发请求 + 等响应头共用一个总时限：连接慢时不会再把响应头
+      // 等待时间额外叠加上去，整体最坏必然早于外层 _engineLoadTimeout。
+      final resp = await () async {
+        final upstream = await client.openUrl(req.method, targetUri);
+        upstream.headers.set(HttpHeaders.userAgentHeader, _kgUserAgent);
+        if (range != null) {
+          upstream.headers.set(HttpHeaders.rangeHeader, range);
+        }
+        stage = 'responseHeaders';
+        return upstream.close();
+      }().timeout(
         _upstreamHeaderTimeout,
-        onTimeout: () => throw Exception('上游响应头超 $_upstreamHeaderTimeout 未返回'),
+        onTimeout: () => throw TimeoutException(
+          '上游 ${_upstreamHeaderTimeout.inSeconds}s 内未返回响应头',
+          _upstreamHeaderTimeout,
+        ),
       );
+      stage = 'body';
+      if (resp.statusCode >= HttpStatus.badRequest) {
+        debugPrint('[AudioHandler] 代理上游响应异常: host=$host '
+            'status=${resp.statusCode} '
+            'elapsed=${stopwatch.elapsedMilliseconds}ms');
+      }
 
       req.response.statusCode = resp.statusCode;
       String? upstreamContentType;
@@ -728,6 +776,11 @@ class MusicAudioHandler extends BaseAudioHandler
       }
       await timedBody.pipe(req.response);
     } catch (e) {
+      // 只记录 host，不打印带签名/令牌的完整 URL。stage 能区分是建连卡死
+      // 还是已连上但响应头迟迟不回；elapsed 与代理超时阈值可直接对照。
+      debugPrint('[AudioHandler] 代理上游失败: stage=$stage host=$host '
+          'elapsed=${stopwatch.elapsedMilliseconds}ms '
+          'error=${_describeProxyError(e)}');
       try {
         req.response.statusCode = HttpStatus.badGateway;
         await req.response.close();
@@ -1075,12 +1128,23 @@ class MusicAudioHandler extends BaseAudioHandler
 
   Future<void> _performEngineLoad(int seq, String proxyUrl) async {
     if (seq != _loadSeq) return; // 已被更新的加载取代，跳过
-    await audioPlayer.setUrl(proxyUrl).timeout(
-      const Duration(seconds: 15),
-      onTimeout: () {
-        throw Exception('音频加载超时，请检查网络后重试');
-      },
-    );
+    try {
+      await audioPlayer.setUrl(proxyUrl).timeout(_engineLoadTimeout);
+    } on TimeoutException {
+      // Future.timeout 只结束 Dart 侧等待，不会取消原生 setUrl：旧加载仍可能
+      // 挂在 ExoPlayer 上，紧接着重试的新 load 会与它撞在同一个平台实例。
+      // 这里显式 stop 清掉旧加载，并给 stop 自身设独立上限，避免堵死重试链。
+      await _abortTimedOutNativeLoad();
+      throw Exception('音频加载超时，请检查网络后重试');
+    }
+  }
+
+  Future<void> _abortTimedOutNativeLoad() async {
+    try {
+      await audioPlayer.stop().timeout(_engineStopTimeout);
+    } catch (error) {
+      debugPrint('[AudioHandler] 超时后停止原生加载失败: $error');
+    }
   }
 
   @override

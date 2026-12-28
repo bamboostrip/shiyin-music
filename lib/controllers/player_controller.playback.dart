@@ -596,6 +596,9 @@ mixin _PlayerPlayback on _PlayerControllerBase {
           error is! VipRequiredException &&
           !noSource &&
           _autoSkippedInStreak == 0) {
+        // 失败可能来自过期/卡死的预热直链：重试前丢弃本曲所有档位的预热地址，
+        // 让下一轮必须重新调接口拿新签名/新节点，而不是复用刚失败的地址。
+        _warmCache.discardSong(_songCacheKey(song));
         // 等待期间用户可能已切歌：旧歌的自动重试不得抢回播放权。
         if (currentSong?.hash != song.hash) {
           debugPrint('[时音][player] 重试前歌曲已切换，放弃重试: ${song.title}');
@@ -1359,6 +1362,13 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       // 这里不 await —— prefs 写盘不该挡住 UI 的播放/暂停图标切换；退出路径
       // 另有 flushPlaybackState() 会 await 同一份进度。
       unawaited(_saveCurrentPosition());
+      return;
+    }
+    // 音源仍在加载：本次点按的“播放”意图由在途 playSong 在加载完成后
+    // 统一经 _requestPlayback 确认。这里直接发 play() 会让 just_audio
+    // 立刻置 playing=true（processing=loading），界面假显示在播，2s 后还会
+    // 被超时复核误判成已起播；等加载结果即可。
+    if (audioPlayer.processingState == ProcessingState.loading) {
       return;
     }
     // 只有 App 内用户点击（userTap）能解除断连保护；系统媒体键/深链等
