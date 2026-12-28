@@ -778,7 +778,7 @@ class DownloadController extends ChangeNotifier {
 
   /// 按档位降级解析下载地址。
   ///
-  /// 只在「服务端明确没有该档音源」时降档（空地址 / 需要 VIP）；
+  /// 只在「服务端明确没有该档音源」时降档（空地址 / 需要 VIP / 明确不放行）；
   /// 网络异常、超时等直接抛出，由调用方按原错误写失败条目——否则弱网
   /// 会被伪装成「这首歌只有低音质」，用户以为音源就这样而不再重试。
   Future<({AudioQuality quality, String url})> _resolveDownloadUrl(
@@ -805,6 +805,11 @@ class DownloadController extends ChangeNotifier {
         }
         lastError = Exception('这首歌暂时没有可播放地址');
       } on VipRequiredException catch (error) {
+        lastError = error;
+      } on NoPlayableSourceException catch (error) {
+        // 播放链路把服务端的确定性不放行折成 NoPlayableSourceException，
+        // 以便一次即跳；下载仍应像空地址一样继续尝试下一档，不能因为
+        // 首选无损被拒就跳过整条降级链。
         lastError = error;
       }
     }

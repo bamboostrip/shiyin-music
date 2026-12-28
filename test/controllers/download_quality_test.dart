@@ -196,6 +196,17 @@ void main() {
       expect(entry.filePath, endsWith('.mp3'));
     });
 
+    test('服务端明确不放行时仍继续降级，不把下载卡死在首选档', () async {
+      api.behavior[AudioQuality.lossless] = 'denied';
+      await controller.download(song(), AudioQuality.lossless);
+
+      expect(api.requested, [AudioQuality.lossless, AudioQuality.high]);
+      final entry = controller.entryFor(song())!;
+      expect(entry.status, DownloadStatus.downloaded);
+      expect(entry.quality, AudioQuality.high);
+      expect(entry.filePath, endsWith('.mp3'));
+    });
+
     test('无损地址为空时降级；320 也为空则降到 128', () async {
       api.behavior[AudioQuality.lossless] = 'empty';
       api.behavior[AudioQuality.high] = 'empty';
@@ -386,6 +397,8 @@ class _FakeApi implements MusicApi {
     switch (behavior[quality]) {
       case 'vip':
         throw const VipRequiredException();
+      case 'denied':
+        throw const NoPlayableSourceException('这首歌当前不可播放');
       case 'network':
         throw DioException(
           requestOptions: RequestOptions(path: '/song/url'),

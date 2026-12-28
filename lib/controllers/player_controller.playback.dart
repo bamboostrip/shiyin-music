@@ -897,7 +897,8 @@ mixin _PlayerPlayback on _PlayerControllerBase {
   /// 分两类，计数与预算都各自独立：
   ///
   /// - **确定性无音源**（`noSource`，见 [NoPlayableSourceException]）：服务端
-  ///   已明确回答没有地址，**一次即判跳过**。旧实现沿用「连续失败 3 次」阈值，
+  ///   已明确回答没有地址或当前请求不放行，**一次即判跳过**。旧实现沿用
+  ///   「连续失败 3 次」阈值，
   ///   而任何一首成功起播都会把 streak 清零——收藏列表里零散的无音源歌夹在
   ///   能播的歌之间，永远等不到第 3 次，只能用户手动点下一首（issue #25）。
   /// - **网络/解码类失败**：仍是连续 [_kAutoSkipFailureThreshold] 次才跳，
@@ -1139,55 +1140,74 @@ mixin _PlayerPlayback on _PlayerControllerBase {
       }
     }
 
-    try {
-      final playUrl = await _api.songUrl(
-        song,
-        quality: requestQuality,
-        hashOnly: _isPersonalFmQueue,
-      );
-      if (playUrl.url.isNotEmpty || !smartQualityEnabled) {
-        return (playUrl: playUrl, quality: requestQuality);
+    // 智能音质沿完整降级链逐档尝试；空地址、确定性无源、VIP 或临时
+    // 网络错误都不能只试一档就停（无损 → 320K → 标准）。
+    final candidates = <AudioQuality>[requestQuality];
+    if (smartQualityEnabled) {
+      var lower = PlayerQualityLogic.nextLowerQuality(requestQuality);
+      while (lower != null) {
+        candidates.add(lower);
+        lower = PlayerQualityLogic.nextLowerQuality(lower);
       }
-      // 返回空地址：按智能音质策略降级重试
-      final fallback = PlayerQualityLogic.nextLowerQuality(requestQuality);
-      if (fallback == null) return (playUrl: playUrl, quality: requestQuality);
-      final retryUrl = await _api.songUrl(
-        song,
-        quality: fallback,
-        hashOnly: _isPersonalFmQueue,
-      );
-      if (retryUrl.url.isNotEmpty) {
-        _effectiveQuality[songKey] = fallback;
-        debugPrint(
-          '[时音][smart-quality] ${requestQuality.badge} 空地址，'
-          '已降级为 ${fallback.badge}（记入本曲有效档位）',
-        );
-      }
-      return (playUrl: retryUrl, quality: fallback);
-    } catch (error) {
-      if (!smartQualityEnabled) rethrow;
-      // 网络请求失败：尝试降级重试
-      final fallback = PlayerQualityLogic.nextLowerQuality(requestQuality);
-      if (fallback == null) rethrow;
+    }
+    Object? transientError;
+    StackTrace? transientErrorStack;
+    Object? vipError;
+    StackTrace? vipErrorStack;
+    for (var i = 0; i < candidates.length; i++) {
+      final quality = candidates[i];
+      final isLast = i == candidates.length - 1;
       try {
-        final retryUrl = await _api.songUrl(
+        final playUrl = await _api.songUrl(
           song,
-          quality: fallback,
+          quality: quality,
           hashOnly: _isPersonalFmQueue,
         );
-        if (retryUrl.url.isNotEmpty) {
-          _effectiveQuality[songKey] = fallback;
-          debugPrint(
-            '[时音][smart-quality] ${requestQuality.badge} 失败，'
-            '已降级为 ${fallback.badge}（记入本曲有效档位）',
-          );
-          return (playUrl: retryUrl, quality: fallback);
+        if (playUrl.url.isNotEmpty) {
+          if (quality != requestQuality) {
+            _effectiveQuality[songKey] = quality;
+            debugPrint(
+              '[时音][smart-quality] ${requestQuality.badge} 无可用地址，'
+              '已降级为 ${quality.badge}（记入本曲有效档位）',
+            );
+          }
+          return (playUrl: playUrl, quality: quality);
         }
-      } catch (_) {
-        // 降级也失败，抛出原始错误
+        if (isLast) {
+          if (vipError != null || transientError != null) {
+            break;
+          }
+          return (playUrl: playUrl, quality: quality);
+        }
+      } catch (error, stackTrace) {
+        if (error is VipRequiredException) {
+          // VIP 可经领取/重试恢复，优先级高于普通超时与确定性无源；
+          // 任一档位明确要求 VIP，都应让上层进入领取流程。
+          vipError ??= error;
+          vipErrorStack ??= stackTrace;
+        } else if (transientError == null) {
+          transientError = error;
+          transientErrorStack = stackTrace;
+        } else if (transientError is NoPlayableSourceException &&
+            error is! NoPlayableSourceException) {
+          // 高档位只是「该档不放行」，低档位却可能是可恢复的 VIP/超时：
+          // 以后者为准，避免弱网或待领取 VIP 被误判成整首无源直接跳过。
+          transientError = error;
+          transientErrorStack = stackTrace;
+        }
+        if (isLast) {
+          break;
+        }
       }
-      rethrow;
     }
+    final selectedError = vipError ?? transientError;
+    if (selectedError != null) {
+      Error.throwWithStackTrace(
+        selectedError,
+        vipError != null ? vipErrorStack! : transientErrorStack!,
+      );
+    }
+    throw StateError('音质降级链为空');
   }
 
   /// 预取下一首的播放地址（音质策略 P2）。
@@ -1280,6 +1300,11 @@ mixin _PlayerPlayback on _PlayerControllerBase {
           return VipRetryOutcome.noSource;
         }
         rethrow;
+      } on NoPlayableSourceException {
+        // 领取成功后重试才得到「确定不可播」（如 status=3）：与空地址
+        // 同一语义，按确定性无源返回，避免继续累计普通失败并武装断网恢复。
+        debugPrint('[时音][player] VIP 已领取但仍无可播地址，按无音源处理: ${song.title}');
+        return VipRetryOutcome.noSource;
       }
       if (playUrl.url.isEmpty) {
         // 领取成功（或今日已领）却仍然没有地址：这不是「等 VIP 恢复」能解决的，

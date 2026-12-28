@@ -15,11 +15,13 @@ class _FakeMusicApi extends Fake implements MusicApi {
     this.response = const <String, dynamic>{},
     this.error,
     this.urlResponses,
+    this.urlErrors,
   });
 
   Map<String, dynamic> response;
   Object? error;
   Map<String, Map<String, dynamic>>? urlResponses;
+  Map<String, Object>? urlErrors;
   final List<List<int>> pcms = [];
   final List<String> probedHashes = [];
   int audioMatchCalls = 0;
@@ -40,6 +42,8 @@ class _FakeMusicApi extends Fake implements MusicApi {
     bool hashOnly = false,
   }) async {
     probedHashes.add(song.hash);
+    final probeError = urlErrors?[song.hash];
+    if (probeError != null) throw probeError;
     final resp = urlResponses?[song.hash];
     if (resp == null) throw Exception('探测失败(测试模拟)');
     return PlayUrl.fromJson(resp);
@@ -336,6 +340,28 @@ void main() {
         api.probedHashes.toSet(),
         {'dead', 'vip', 'ok', 'probe-error'},
       );
+    });
+
+    test('songUrl 抛确定性无源异常时按死链过滤，普通探测异常仍保留', () async {
+      final api = _FakeMusicApi(
+        response: <String, dynamic>{
+          'status': 1,
+          'data': <dynamic>[
+            <String, dynamic>{'hash': 'denied', 'songname': '不放行', 'dist': 0.1},
+            <String, dynamic>{'hash': 'probe-error', 'songname': '抖动', 'dist': 0.2},
+            <String, dynamic>{'hash': 'ok', 'songname': '可播', 'dist': 0.3},
+          ],
+        },
+        urlResponses: <String, Map<String, dynamic>>{
+          'ok': <String, dynamic>{'url': <String>['http://a/ok.mp3'], 'priv_status': 0},
+        },
+        urlErrors: <String, Object>{
+          'denied': const NoPlayableSourceException('这首歌当前不可播放'),
+        },
+      );
+
+      final matches = await IdentifyService.identifyWithApi(api, <int>[1]);
+      expect(matches.map((m) => m.song.hash).toList(), ['probe-error', 'ok']);
     });
 
     test('重复 hash 去重，保留置信度最高（dist 最小）的候选', () async {

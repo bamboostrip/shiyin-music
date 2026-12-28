@@ -184,14 +184,24 @@ class _MockMusicApi extends Fake implements MusicApi {
   /// 按 hash 指定「解析抛错」（模拟网络/服务端异常，非确定性失败）。
   final errorUrlHashes = <String, Object>{};
 
+  /// 按歌曲与档位指定异常（验证智能降级混合错误优先级）。
+  final qualityUrlErrors = <String, Map<AudioQuality, Object>>{};
+
+  /// 按歌曲与档位指定「成功响应但没有地址」。
+  final emptyUrlHashQualities = <String, Set<AudioQuality>>{};
+
   /// 按 hash 指定「首次解析要求 VIP、领取后重试仍无地址」（需购买专辑）。
   final vipThenEmptyHashes = <String>{};
+
+  /// 按 hash 指定「首次解析要求 VIP、领取后重试被确定性不放行」。
+  final vipThenDeniedHashes = <String>{};
 
   /// 按 hash 指定「每次解析都要求 VIP」（领了也不给，模拟档位不覆盖）。
   final vipAlwaysHashes = <String>{};
 
   /// 每首歌的地址解析请求次数：用于验证确定性无音源不再走 2s 重试。
   final songUrlCallsByHash = <String, int>{};
+  final songUrlQualityCalls = <({String hash, AudioQuality quality})>[];
 
   @override
   Future<PlayUrl> songUrl(
@@ -204,8 +214,15 @@ class _MockMusicApi extends Fake implements MusicApi {
       (value) => value + 1,
       ifAbsent: () => 1,
     );
+    songUrlQualityCalls.add((hash: song.hash, quality: quality));
+    final qualityError = qualityUrlErrors[song.hash]?[quality];
+    if (qualityError != null) throw qualityError;
     if (vipAlwaysHashes.contains(song.hash)) {
       throw const VipRequiredException();
+    }
+    if (vipThenDeniedHashes.contains(song.hash)) {
+      if (calls == 1) throw const VipRequiredException();
+      throw const NoPlayableSourceException('这首歌当前不可播放');
     }
     if (vipThenEmptyHashes.contains(song.hash)) {
       if (calls == 1) throw const VipRequiredException();
@@ -214,7 +231,9 @@ class _MockMusicApi extends Fake implements MusicApi {
     final perSongError = errorUrlHashes[song.hash];
     if (perSongError != null) throw perSongError;
     if (songUrlError != null) throw songUrlError!;
-    if (returnEmptyUrl || emptyUrlHashes.contains(song.hash)) {
+    if (returnEmptyUrl ||
+        emptyUrlHashes.contains(song.hash) ||
+        (emptyUrlHashQualities[song.hash]?.contains(quality) ?? false)) {
       return PlayUrl(url: '', hash: song.hash);
     }
     return PlayUrl(url: 'https://example.com/${song.hash}.mp3', hash: song.hash);
@@ -794,6 +813,192 @@ void main() {
         reason: '只应前进到第二首，第三首不得被跳过',
       );
       expect(controller.isPlaying, isTrue);
+
+      controller.dispose();
+      fakeAudioPlayer.disposeStreams();
+      await cleanUpToastAndSettle(tester);
+    });
+
+    testWidgets('服务端明确不放行的曲目一次即跳，不走网络重试与跳过阈值', (tester) async {
+      await pumpToastHost(tester);
+
+      final songs = [_song(1), _song(2), _song(3)];
+      // 默认开启智能音质：high 被明确不放行后仍会探测 standard，两次都拿到
+      // 确定性异常后，必须一次结束本曲并前进；不能等 2s 网络重试或累计 3 次。
+      controller.smartQualityEnabled = true;
+      controller.queue = [songs[0]];
+      await controller.playSong(songs[0]);
+      await tester.pump();
+      expect(controller.isPlaying, isTrue);
+
+      controller.queue = songs;
+      api.errorUrlHashes[songs[1].hash] = const NoPlayableSourceException(
+        '这首歌当前不可播放',
+      );
+      api.songUrlCallsByHash.clear();
+
+      await controller.playSong(songs[1]);
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+
+      expect(controller.currentSong?.hash, songs[2].hash);
+      expect(controller.isPlaying, isTrue);
+      expect(find.textContaining('暂无音源，已跳过'), findsOneWidget);
+      expect(
+        api.songUrlCallsByHash[songs[1].hash],
+        2,
+        reason: '只走智能音质的 high/standard 两次解析；不进入 2s 重试，也不累计到第 3 次',
+      );
+
+      controller.dispose();
+      fakeAudioPlayer.disposeStreams();
+      await cleanUpToastAndSettle(tester);
+    });
+
+    testWidgets('首选档无源但低档超时时保留超时错误，不误跳整首', (tester) async {
+      await pumpToastHost(tester);
+
+      final song = _song(2);
+      controller.smartQualityEnabled = true;
+      controller.queue = [song];
+      api.qualityUrlErrors[song.hash] = {
+        AudioQuality.high: const NoPlayableSourceException('高档当前不可播放'),
+        AudioQuality.standard: Exception('连接超时'),
+      };
+
+      await controller.playSong(song, isRetry: true);
+      await tester.pump();
+
+      expect(controller.currentSong?.hash, song.hash);
+      expect(controller.isPlaying, isFalse);
+      expect(controller.errorMessage, contains('连接超时'));
+      expect(
+        api.songUrlQualityCalls.map((call) => call.quality).toList(),
+        [AudioQuality.high, AudioQuality.standard],
+      );
+      expect(find.textContaining('已跳过'), findsNothing);
+
+      controller.dispose();
+      fakeAudioPlayer.disposeStreams();
+      await cleanUpToastAndSettle(tester);
+    });
+
+    testWidgets('首选档无源但低档要求 VIP 时仍进入领取流程', (tester) async {
+      await pumpToastHost(tester);
+
+      final song = _song(2);
+      final claim = _FakeVipClaim()
+        ..result = const VipClaimResult(VipClaimStatus.success, '领取成功');
+      controller
+        ..smartQualityEnabled = true
+        ..vipClaim = claim
+        ..queue = [song];
+      api.qualityUrlErrors[song.hash] = {
+        AudioQuality.high: const NoPlayableSourceException('高档当前不可播放'),
+        AudioQuality.standard: const VipRequiredException(),
+      };
+
+      await controller.playSong(song);
+      await tester.pump();
+
+      expect(claim.claimCalls, 1, reason: '低档的 VIP 异常不得被高档的无源异常吞掉');
+      expect(controller.currentSong?.hash, song.hash);
+      expect(controller.isPlaying, isFalse);
+      expect(find.textContaining('已跳过'), findsNothing);
+
+      controller.dispose();
+      fakeAudioPlayer.disposeStreams();
+      await cleanUpToastAndSettle(tester);
+    });
+
+    testWidgets('三档混合错误时 VIP 异常优先于超时，仍进入领取流程', (tester) async {
+      await pumpToastHost(tester);
+
+      final song = _song(2);
+      final claim = _FakeVipClaim()
+        ..result = const VipClaimResult(VipClaimStatus.success, '领取成功');
+      controller
+        ..audioQuality = AudioQuality.lossless
+        ..adaptiveQualityEnabled = false
+        ..smartQualityEnabled = true
+        ..vipClaim = claim
+        ..queue = [song];
+      api.qualityUrlErrors[song.hash] = {
+        AudioQuality.lossless: const NoPlayableSourceException('无损当前不可播放'),
+        AudioQuality.high: Exception('连接超时'),
+        AudioQuality.standard: const VipRequiredException(),
+      };
+
+      await controller.playSong(song);
+      await tester.pump();
+
+      expect(
+        claim.claimCalls,
+        1,
+        reason: '标准档的 VIP 异常不得被 320K 的超时覆盖',
+      );
+      expect(controller.currentSong?.hash, song.hash);
+      expect(controller.isPlaying, isFalse);
+      expect(find.textContaining('已跳过'), findsNothing);
+
+      controller.dispose();
+      fakeAudioPlayer.disposeStreams();
+      await cleanUpToastAndSettle(tester);
+    });
+
+    testWidgets('VIP 领取成功后重试返回确定性无源时仍一次即跳', (tester) async {
+      await pumpToastHost(tester);
+
+      final songs = [_song(1), _song(2)];
+      final claim = _FakeVipClaim()
+        ..result = const VipClaimResult(VipClaimStatus.success, '领取成功');
+      controller
+        ..vipClaim = claim
+        ..queue = songs;
+      api.vipThenDeniedHashes.add(songs[0].hash);
+
+      await controller.playSong(songs[0]);
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+
+      expect(claim.claimCalls, 1);
+      expect(controller.currentSong?.hash, songs[1].hash);
+      expect(controller.isPlaying, isTrue);
+      expect(find.textContaining('暂无音源，已跳过'), findsOneWidget);
+
+      controller.dispose();
+      fakeAudioPlayer.disposeStreams();
+      await cleanUpToastAndSettle(tester);
+    });
+
+    testWidgets('无损无源、320K 空地址时继续降级到标准档并成功起播', (tester) async {
+      await pumpToastHost(tester);
+
+      final song = _song(1);
+      controller
+        ..audioQuality = AudioQuality.lossless
+        ..adaptiveQualityEnabled = false
+        ..smartQualityEnabled = true
+        ..queue = [song];
+      api.qualityUrlErrors[song.hash] = {
+        AudioQuality.lossless: const NoPlayableSourceException('无损当前不可播放'),
+      };
+      api.emptyUrlHashQualities[song.hash] = {AudioQuality.high};
+
+      await controller.playSong(song);
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+
+      expect(controller.currentSong?.hash, song.hash);
+      expect(controller.isPlaying, isTrue);
+      expect(
+        api.songUrlQualityCalls.map((call) => call.quality).toList(),
+        [AudioQuality.lossless, AudioQuality.high, AudioQuality.standard],
+      );
+      expect(handler.callLogs, contains('loadSong:${song.hash}'));
 
       controller.dispose();
       fakeAudioPlayer.disposeStreams();

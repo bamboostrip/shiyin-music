@@ -7,7 +7,8 @@ import '../core/api_client.dart' show ApiException;
 import '../core/rust_api_client.dart';
 import '../models/model_parsing.dart'
     show asMap, asString, normalizeImageUrl;
-import '../models/song.dart' show ArtistRef, PlayUrl, Song;
+import '../models/song.dart'
+    show ArtistRef, NoPlayableSourceException, PlayUrl, Song;
 import 'music_api.dart' show MusicApi;
 import '../src/rust/api.dart' as rust;
 // api.dart 只 import 不 re-export IdentifyCandidate,需直接引入声明文件
@@ -510,6 +511,10 @@ class IdentifyService {
     try {
       final playUrl = await api.songUrl(song);
       return playUrl.url.isNotEmpty || playUrl.privStatus != 0;
+    } on NoPlayableSourceException {
+      // 与 _isPlayable 解析原始响应的口径一致：无地址且无 VIP/购买限制
+      // 的确定性无源结果是死链。只有真正的探测异常才保守保留候选。
+      return false;
     } catch (_) {
       return true;
     }

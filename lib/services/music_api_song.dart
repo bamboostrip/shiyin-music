@@ -297,9 +297,8 @@ mixin _MusicApiSong on _MusicApiBase {
       'free_part': false,
     });
     // Rust 层失败时会回传原始信封（status/error_code/msg；成功时通常已被
-    // unwrap 成 data 本身）。业务错误不能当成「空地址」——以前会一路落到
-    // NoPlayableSourceException，被播放器按确定性下架一次即跳；限流/会话
-    // 失效/200 错误体时会连续误跳。这里统一转成可重试的 ApiException。
+    // unwrap 成 data 本身）。业务错误不能当成「空地址」；限流/会话失效
+    // 仍转成可重试的 ApiException，避免连续误跳。
     if (raw == null) {
       throw ApiException('播放地址响应为空，请稍后重试');
     }
@@ -308,13 +307,49 @@ mixin _MusicApiSong on _MusicApiBase {
       throw ApiException('播放地址响应异常，请稍后重试');
     }
     final status = asInt(json['status']);
-    final errorCode = asInt(json['error_code']);
+    // 错误码字段存在多个别名，且缺省/空白/数值 0 都表示「没有错误码」；
+    // 只要任一别名非零或无法解析就保守按可重试错误处理，不能只读首个
+    // 非空字段而漏掉同时存在的其他错误码，误判为确定性无音源。
+    var hasNonZeroErrorCode = false;
+    for (final key in const [
+      'err_code',
+      'error_code',
+      'errcode',
+      'errorCode',
+      'errCode',
+    ]) {
+      final raw = json[key];
+      if (raw == null) continue;
+      final text = raw.toString().trim();
+      if (text.isEmpty) continue;
+      final asInteger = int.tryParse(text);
+      final isZero =
+          asInteger == 0 || (asInteger == null && double.tryParse(text) == 0);
+      if (!isZero) {
+        hasNonZeroErrorCode = true;
+        break;
+      }
+    }
     final ok =
         (status == null || status == 1 || status == 200) &&
-        (errorCode == null || errorCode == 0);
+        !hasNonZeroErrorCode;
     final playUrl = PlayUrl.fromJson(json);
     if (!ok) {
       if (playUrl.requiresVip) throw const VipRequiredException();
+      // 酷狗 /song/url 对部分受版权/播放策略限制的曲目返回
+      // `{"status":3,"priv_status":0}`，不带 error_code，也没有 url。
+      // 这是「当前客户端请求未被放行」的确定性结果，不是网络抖动：
+      // 若当成普通 ApiException，会走 2s 重试并按连续 3 次失败才跳；
+      // 正常歌单里夹一首时 streak 永远到不了阈值（issue #57）。
+      // 带非零/非法错误码的失败仍保留可重试分类（如限流/会话/上游故障）。
+      // priv_status=10（需购买专辑）的 status=3 组合尚未实测确认，这里不扩大
+      // 免重试范围，只处理已复现的「无错误码、无权限标记、无地址」形态。
+      if (status == 3 &&
+          !hasNonZeroErrorCode &&
+          playUrl.url.isEmpty &&
+          playUrl.privStatus == 0) {
+        throw const NoPlayableSourceException('这首歌当前不可播放');
+      }
       throw ApiException(
         asString(json['msg']) ?? asString(json['message']) ?? '播放地址获取失败',
       );

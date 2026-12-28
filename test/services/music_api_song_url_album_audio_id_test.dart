@@ -153,4 +153,87 @@ void main() {
       throwsA(isA<VipRequiredException>()),
     );
   });
+
+  test('status=3 且无地址、无 VIP/购买限制时按确定性无音源抛出', () async {
+    final api = MusicApi(
+      _RecordingApiClient(
+        responder: () => <String, dynamic>{
+          'status': 3,
+          'priv_status': 0,
+          'url': <String>[],
+        },
+      ),
+    );
+
+    await expectLater(
+      api.songUrl(_song()),
+      throwsA(isA<NoPlayableSourceException>()),
+    );
+  });
+
+  test('status=3 但带可重试错误码时仍按普通 ApiException 抛出', () async {
+    final api = MusicApi(
+      _RecordingApiClient(
+        responder: () => <String, dynamic>{
+          'status': 3,
+          'error_code': 20010,
+          'priv_status': 0,
+          'url': <String>[],
+        },
+      ),
+    );
+
+    await expectLater(api.songUrl(_song()), throwsA(isA<ApiException>()));
+  });
+
+  test('status=3 时缺省、空白与数值 0 错误码都视为无错误码', () async {
+    for (final Object? code in <Object?>[null, '', '  ', 0, 0.0, '0', ' 0 ', '0.0']) {
+      final api = MusicApi(
+        _RecordingApiClient(
+          responder: () => <String, dynamic>{
+            'status': '3',
+            'error_code': ?code,
+            'priv_status': 0,
+            'url': <String>[],
+          },
+        ),
+      );
+
+      await expectLater(
+        api.songUrl(_song()),
+        throwsA(isA<NoPlayableSourceException>()),
+        reason: 'error_code=$code 应等同于没有错误码',
+      );
+    }
+  });
+
+  test('status=3 时任一错误码别名非零或无法解析仍按可重试处理', () async {
+    for (final Map<String, Object?> error in <Map<String, Object?>>[
+      <String, Object?>{'err_code': 20010},
+      <String, Object?>{'errcode': ' 20010 '},
+      <String, Object?>{'errorCode': 40001},
+      <String, Object?>{'errCode': 'code-x'},
+      <String, Object?>{'err_code': 0, 'error_code': 20010},
+      <String, Object?>{'error_code': ' 0 ', 'errcode': '20010'},
+      <String, Object?>{'error_code': 0.0, 'errCode': 'code-x'},
+    ]) {
+      final api = MusicApi(
+        _RecordingApiClient(
+          responder: () => <String, dynamic>{
+            'status': 3,
+            'priv_status': 0,
+            'url': <String>[],
+            ...error,
+          },
+        ),
+      );
+
+      await expectLater(
+        api.songUrl(_song()),
+        throwsA(isA<ApiException>()),
+        reason: '错误码 $error 应保留可重试分类',
+      );
+    }
+  });
+
 }
