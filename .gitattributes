@@ -11,3 +11,8 @@
 # CRLF 会被原样提交进索引（曾把 main.dart 等文件整库污染成 CRLF）。
 # 显式声明后 add 自动归一化回 LF，不再依赖各人本地 autocrlf 配置。
 *.dart text eol=lf
+
+# 部分 Kotlin 源文件（如 MainActivity.kt）历史为 CRLF：保留其行尾格式，
+# 并把行尾 CR 视为换行符而非行尾空白，避免 git diff --check 误报。
+*.kt whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+.gitattributes whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

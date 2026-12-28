@@ -189,8 +189,12 @@ class _ArtworkState extends State<Artwork> {
         cacheWidth: decodeSizeFor(widget.size, highRes: widget.highRes),
         cacheHeight: decodeSizeFor(widget.size, highRes: widget.highRes),
         fit: BoxFit.cover,
-        errorBuilder: (context, error, stackTrace) =>
-            _Fallback(icon: widget.icon),
+        errorBuilder: (context, error, stackTrace) {
+          // 远端封面失败必须留痕：否则解析出空 URL / 网络错误只会静默退化成
+          // 占位图，设备诊断日志里完全看不到是哪张图、因为什么失败。
+          debugPrint('[时音][artwork] 网络封面加载失败: $imageUrl ($error)');
+          return _Fallback(icon: widget.icon);
+        },
         loadingBuilder: (context, child, progress) {
           if (progress == null) {
             return child;

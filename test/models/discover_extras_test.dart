@@ -435,4 +435,173 @@ void main() {
       expect(single.data!.single.artist, '歌手Y');
     });
   });
+
+  group('真实响应字段映射回归', () {
+    test('悦库 FM：电台封面取 imgUrl480，歌曲无封面时回退电台图标', () {
+      final result = parseDiscoverSongGroups({
+        'data': [
+          {
+            'fm_list': [
+              {
+                'fm_id': 223,
+                'fm_name': '轻松',
+                'banner': 'http://imge.kugou.com/fmbanner/480/b.jpg',
+                'imgUrl480': 'http://imge.kugou.com/fmlogov2/480/a.jpg',
+                'song_info': {
+                  'hash': 'HASH_FM',
+                  'songname': '电台曲',
+                  'author_name': '歌手',
+                },
+              },
+            ],
+          },
+        ],
+      });
+      expect(result.failed, isFalse);
+      final group = result.data!.single;
+      expect(group.title, '轻松');
+      expect(group.songs.single.hash, 'HASH_FM');
+      expect(group.coverUrl, 'http://imge.kugou.com/fmlogov2/480/a.jpg');
+    });
+
+    test('PC 电台：code 为图片地址时作封面，非地址的 code 不误当图片', () {
+      final result = parseDiscoverCards({
+        'status': 1,
+        'error_code': 0,
+        'data': [
+          {
+            'id': 1,
+            'title': '有图电台',
+            'code': 'http://mdpfilebssdlbig.kugou.com/a.jpg',
+            'url': 'https://wave.kugou.com/',
+          },
+          {'id': 2, 'title': '无图电台', 'code': 0},
+        ],
+      });
+      expect(result.failed, isFalse);
+      expect(result.data!.length, 2);
+      expect(
+        result.data!.first.coverUrl,
+        'http://mdpfilebssdlbig.kugou.com/a.jpg',
+      );
+      expect(result.data!.last.coverUrl, isNull);
+    });
+
+    test('青春卡片：ori_audio_name 作标题，嵌套专辑封面可解析', () {
+      final result = parseDiscoverSongGroups({
+        'status': 1,
+        'error_code': 0,
+        'card_info': {'card_id': 3005, 'card_title': '潮流尝鲜'},
+        'song_list': [
+          {
+            'ori_audio_name': '改变自己',
+            'author_name': '王力宏',
+            'hash': 'HASH_YOUTH',
+            'album_audio_id': '40289875',
+            'album_info': {
+              'album_name': '改变自己',
+              'sizable_cover':
+                  'https://youthimgbssdl.kugou.com/cover.jpg',
+            },
+          },
+        ],
+      });
+      expect(result.failed, isFalse);
+      final group = result.data!.single;
+      expect(group.title, '潮流尝鲜');
+      final song = group.songs.single;
+      expect(song.title, '改变自己');
+      expect(song.hash, 'HASH_YOUTH');
+      expect(song.coverUrl, 'https://youthimgbssdl.kugou.com/cover.jpg');
+    });
+
+    test('历史推荐：优先 history_title，不把内部 history_name 直接展示', () {
+      final result = parseDiscoverSongGroups({
+        'status': 1,
+        'error_code': 0,
+        'data': {
+          'lists': [
+            {
+              'history_name': 'RT_414439786_20261224',
+              'date': '20261224',
+              'history_title': '2026.12.24 推荐歌单',
+              'song_list': [
+                _song(
+                  songname: '你的酒馆对我打了烊',
+                  author: '陈雪凝',
+                  hash: 'H_HISTORY_1',
+                ),
+              ],
+            },
+            {
+              'history_name': 'RT_414439786_20261223',
+              'date': '20261223',
+              'history_title': '2026.12.23 推荐歌单',
+              'song_list': [
+                _song(songname: '明月', author: '关晓彤', hash: 'H_HISTORY_2'),
+              ],
+            },
+          ],
+        },
+      });
+      expect(result.failed, isFalse);
+      expect(result.data!.map((g) => g.title), [
+        '2026.12.24 推荐歌单',
+        '2026.12.23 推荐歌单',
+      ]);
+      expect(result.data!.first.subtitle, isNull);
+    });
+
+    test('历史推荐缺少 history_title 时，把 RT 名称还原为可读日期', () {
+      final result = parseDiscoverSongGroups({
+        'status': 1,
+        'error_code': 0,
+        'lists': [
+          {
+            'history_name': 'RT_414439786_20261224',
+            'date': '20261224',
+            'song_list': [
+              _song(songname: '历史歌', author: '歌手', hash: 'H_FALLBACK'),
+            ],
+          },
+        ],
+      });
+      expect(result.failed, isFalse);
+      expect(result.data!.single.title, '2026.12.24 推荐歌单');
+      expect(result.data!.single.title, isNot(contains('RT_')));
+    });
+
+    test('刷刷：hash/audio_info 位于 song_extra 下仍能解析', () {
+      final result = parseDiscoverSongGroups({
+        'status': 1,
+        'error_code': 0,
+        'list': [
+          {
+            'id': '1579248775',
+            'song': {
+              'songname': '去寻找',
+              'author_name': '牛奶咖啡',
+              'album_audio_id': 32107358,
+              'audio_id': 553710,
+              'album_cover':
+                  'http://imge.kugou.com/stdmusic/400/brush.jpg',
+            },
+            'song_extra': {
+              'audio_info': {'hash': 'HASH_BRUSH', 'timelength': 254615},
+              'base_info': {'album_name': 'Lost & Found去寻找'},
+            },
+          },
+        ],
+      });
+      expect(result.failed, isFalse);
+      final song = result.data!.single.songs.single;
+      expect(song.title, '去寻找');
+      expect(song.hash, 'HASH_BRUSH');
+      expect(song.duration, const Duration(milliseconds: 254615));
+      expect(
+        song.coverUrl,
+        'http://imge.kugou.com/stdmusic/400/brush.jpg',
+      );
+    });
+  });
 }

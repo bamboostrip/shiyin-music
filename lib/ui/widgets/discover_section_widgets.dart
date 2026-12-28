@@ -17,6 +17,7 @@ enum DiscoverSectionStatus {
   empty,
   loginRequired,
   guide,
+  unavailable,
 }
 
 /// 发现页板块外壳：统一分区标题 + 独立的加载占位 / 紧凑失败重试行 / 登录提示 /
@@ -121,7 +122,9 @@ class DiscoverSection extends StatelessWidget {
         );
       case DiscoverSectionStatus.loginRequired:
       case DiscoverSectionStatus.guide:
+      case DiscoverSectionStatus.unavailable:
         final isLogin = status == DiscoverSectionStatus.loginRequired;
+        final isGuide = status == DiscoverSectionStatus.guide;
         body = Padding(
           padding: const EdgeInsets.symmetric(horizontal: 18),
           child: Container(
@@ -139,7 +142,9 @@ class DiscoverSection extends StatelessWidget {
                 Icon(
                   isLogin
                       ? Icons.lock_outline_rounded
-                      : Icons.tips_and_updates_outlined,
+                      : isGuide
+                      ? Icons.tips_and_updates_outlined
+                      : Icons.info_outline_rounded,
                   size: 18,
                   color: colorScheme.onSurfaceVariant,
                 ),
@@ -147,7 +152,11 @@ class DiscoverSection extends StatelessWidget {
                 Expanded(
                   child: Text(
                     hintText ??
-                        (isLogin ? '登录后可查看该板块' : '暂无个性化推荐内容'),
+                        (isLogin
+                            ? '登录后可查看该板块'
+                            : isGuide
+                            ? '暂无个性化推荐内容'
+                            : '该板块暂不可用'),
                     style: textTheme.bodySmall?.copyWith(
                       color: colorScheme.onSurfaceVariant,
                     ),

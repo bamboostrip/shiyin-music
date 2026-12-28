@@ -1765,8 +1765,7 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
       _nextLog(
         '起播确认 ${_kPlayConfirmTimeout.inSeconds}s 内未回执 → '
         'enginePlaying=$enginePlaying '
-        '${enginePlaying ? '按已起播继续' : '引擎静默，不按成功记账'}'
-        '（Android play(Result) 拖到曲末才回执，属已知平台行为，非错误）',
+        '${enginePlaying ? '按已起播继续（Android play(Result) 拖到曲末才回执，属已知平台行为）' : '引擎静默，不按成功记账，起播异常'}',
       );
       // 超时但引擎确实在播（Android play(Result) 拖到曲末的已知行为）：
       // 等同起播成功，周期存进度照常启动。

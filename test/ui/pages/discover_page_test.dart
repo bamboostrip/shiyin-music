@@ -10,6 +10,7 @@ import 'package:shiyin_music/services/music_api.dart';
 import 'package:shiyin_music/ui/app_theme.dart';
 import 'package:shiyin_music/ui/form_factor.dart';
 import 'package:shiyin_music/ui/pages/discover_page.dart';
+import 'package:shiyin_music/ui/widgets/mini_player.dart';
 
 // ---------------------------------------------------------------------------
 // 测试数据：对齐真实解包后的形态
@@ -164,6 +165,7 @@ class _FakeDiscoverApi extends Fake implements MusicApi {
 
   Object? bannerError;
   Object? yuekuError;
+  Object? friendError;
 
   /// 设置后对应接口挂起直到 Completer 完成（用于验证在途请求 / 刷新守卫）。
   Completer<Map<String, dynamic>>? friendGate;
@@ -229,6 +231,8 @@ class _FakeDiscoverApi extends Fake implements MusicApi {
   @override
   Future<Map<String, dynamic>> everydayFriend() async {
     friendCalls++;
+    final error = friendError;
+    if (error != null) throw error;
     final gate = friendGate;
     if (gate != null) return gate.future;
     return friend;
@@ -439,6 +443,17 @@ class _FakePlayerController extends ChangeNotifier implements PlayerController {
 
   @override
   bool isPlaying = false;
+
+  @override
+  Duration duration = const Duration(minutes: 4);
+
+  @override
+  String? errorMessage;
+
+  @override
+  final ValueNotifier<Duration> positionListenable = ValueNotifier<Duration>(
+    Duration.zero,
+  );
 
   final List<Song> playedSongs = [];
   final List<List<Song>> playedQueues = [];
@@ -1132,6 +1147,114 @@ void main() {
       ]),
     );
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('历史推荐展示可读日期标题，不暴露 RT_ 内部名称', (tester) async {
+    api.history = {
+      'status': 1,
+      'error_code': 0,
+      'data': {
+        'lists': [
+          {
+            'history_name': 'RT_414439786_20261224',
+            'date': '20261224',
+            'history_title': '2026.12.24 推荐歌单',
+            'song_list': [_songJson('历史歌曲一')],
+          },
+          {
+            'history_name': 'RT_414439786_20261223',
+            'date': '20261223',
+            'history_title': '2026.12.23 推荐歌单',
+            'song_list': [_songJson('历史歌曲二')],
+          },
+        ],
+      },
+    };
+    await _pumpDiscover(tester, api: api, auth: auth, player: player);
+
+    final section = find.byKey(const Key('discover_section_history'));
+    expect(
+      find.descendant(of: section, matching: find.text('2026.12.24 推荐歌单')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: section, matching: find.text('2026.12.23 推荐歌单')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('RT_414439786'), findsNothing);
+  });
+
+  testWidgets('好友推荐 401 时显示不支持提示，而不是误导为网络失败', (tester) async {
+    api.friendError = Exception(
+      'ApiException(500): Upstream API error: 上游 HTTP 状态异常: 401',
+    );
+    await _pumpDiscover(tester, api: api, auth: auth, player: player);
+
+    final section = find.byKey(const Key('discover_section_friend'));
+    expect(
+      find.descendant(of: section, matching: find.textContaining('好友推荐暂不可用')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: section, matching: find.textContaining('网络连接失败')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: section, matching: find.text('重试')),
+      findsNothing,
+    );
+  });
+
+  testWidgets('好友推荐失败信封同样降级为不可用提示', (tester) async {
+    api.friend = {
+      'status': 0,
+      'error_code': 401,
+      'error': 'Upstream API error: 上游 HTTP 状态异常: 401',
+    };
+    await _pumpDiscover(tester, api: api, auth: auth, player: player);
+
+    final section = find.byKey(const Key('discover_section_friend'));
+    expect(
+      find.descendant(of: section, matching: find.textContaining('好友推荐暂不可用')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: section, matching: find.textContaining('网络连接失败')),
+      findsNothing,
+    );
+  });
+
+  testWidgets('移动端播放中在发现页底部悬浮 MiniPlayer，桌面形态隐藏', (tester) async {
+    await _pumpDiscover(tester, api: api, auth: auth, player: player);
+    expect(find.byType(MiniPlayer), findsOneWidget);
+
+    debugDesktopFormFactorOverride = true;
+    await _pumpDiscover(tester, api: api, auth: auth, player: player);
+    expect(find.byType(MiniPlayer), findsNothing);
+  });
+
+  testWidgets('发现页可垂直滚动，MiniPlayer 悬浮层不拦截内容滚动', (tester) async {
+    await _pumpDiscover(
+      tester,
+      api: api,
+      auth: auth,
+      player: player,
+      size: const Size(390, 800),
+    );
+    final scrollable = find
+        .descendant(
+          of: find.byKey(const Key('discover_scroll_view')),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    final before = tester.state<ScrollableState>(scrollable).position.pixels;
+    await tester.drag(
+      find.byKey(const Key('discover_scroll_view')),
+      const Offset(0, -500),
+    );
+    await tester.pumpAndSettle();
+    final after = tester.state<ScrollableState>(scrollable).position.pixels;
+    expect(after, greaterThan(before));
   });
 
   testWidgets('深色主题 + 1.3 倍字号窄屏渲染不溢出', (tester) async {

@@ -4,13 +4,16 @@ import 'package:flutter/material.dart';
 
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
+import '../../controllers/theme_controller.dart';
 import '../../models/discover_extras.dart';
 import '../../models/song.dart';
 import '../../services/music_api.dart';
 import '../design_tokens.dart';
+import '../form_factor.dart';
 import '../player/song_tap_handler.dart';
 import '../widgets/app_feedback.dart';
 import '../widgets/discover_section_widgets.dart';
+import '../widgets/mini_player.dart';
 import 'media_library_page.dart';
 import 'new_albums_page.dart';
 import 'playlist_square_page.dart';
@@ -94,6 +97,11 @@ class _SectionLoad<T> {
         data = null,
         message = null,
         hint = text;
+  const _SectionLoad.unavailable(String text)
+      : status = DiscoverSectionStatus.unavailable,
+        data = null,
+        message = null,
+        hint = text;
 
   final DiscoverSectionStatus status;
   final T? data;
@@ -103,6 +111,14 @@ class _SectionLoad<T> {
 
 bool _isHiddenSection(_SectionLoad<Object?> section) =>
     section.status == DiscoverSectionStatus.empty;
+
+/// 概念版登录态访问旧版「好友推荐」接口会固定得到上游 401；这不是用户网络
+/// 故障，页面应降级为明确的不可用提示，而不是误导性地要求检查网络。
+bool _isUpstreamUnauthorized(Object error) {
+  final text = error.toString();
+  return text.contains('HTTP 状态异常: 401') ||
+      text.contains('HTTP Status') && text.contains('401');
+}
 
 class _DiscoverPageState extends State<DiscoverPage> {
   _SectionLoad<List<DiscoverCardItem>> _banner =
@@ -302,14 +318,17 @@ class _DiscoverPageState extends State<DiscoverPage> {
     required Future<Map<String, dynamic>> Function() request,
     required DiscoverParseResult<T> Function(Map<String, dynamic>) parse,
     required bool Function(T data) isEmpty,
+    _SectionLoad<T>? Function(Object error)? mapError,
   }) async {
     try {
       final raw = await request();
       if (!mounted || gen != currentGen()) return;
       final parsed = parse(raw);
       if (parsed.failed) {
+        final parsedError = parsed.error ?? '加载失败';
+        final mapped = mapError?.call(parsedError);
         setState(() {
-          apply(_SectionLoad<T>.failed(parsed.error ?? '加载失败'));
+          apply(mapped ?? _SectionLoad<T>.failed(parsedError));
         });
         return;
       }
@@ -325,8 +344,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
       });
     } catch (error) {
       if (!mounted || gen != currentGen()) return;
+      final mapped = mapError?.call(error);
       setState(() {
-        apply(_SectionLoad<T>.failed(error.toString()));
+        apply(mapped ?? _SectionLoad<T>.failed(error.toString()));
       });
     }
   }
@@ -501,6 +521,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
       request: () => widget.api.everydayFriend(),
       parse: (raw) => _parseGroupContent(raw, fallbackTitle: '每日好友推荐'),
       isEmpty: (content) => content.isEmpty,
+      mapError: (error) => _isUpstreamUnauthorized(error)
+          ? const _SectionLoad<_GroupContent>.unavailable('好友推荐暂不可用')
+          : null,
     );
   }
 
@@ -943,6 +966,22 @@ class _DiscoverPageState extends State<DiscoverPage> {
     );
   }
 
+  Widget _buildBottomSpacer() {
+    return AnimatedBuilder(
+      animation: widget.player,
+      builder: (context, _) {
+        final isDesktop = isDesktopFormFactor;
+        final size = MediaQuery.sizeOf(context);
+        final isCarMode = !isDesktop &&
+            size.width > size.height &&
+            ThemeController.instance.carModeEnabled;
+        final visible =
+            !isDesktop && !isCarMode && widget.player.currentSong != null;
+        return SizedBox(height: visible ? 88 : 28);
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -1053,32 +1092,44 @@ class _DiscoverPageState extends State<DiscoverPage> {
           ),
         ],
       ),
-      body: RefreshIndicator(
-        color: colorScheme.primary,
-        backgroundColor: colorScheme.surfaceContainerHigh,
-        onRefresh: () => _refreshAll(),
-        child: CustomScrollView(
-          key: const Key('discover_scroll_view'),
-          physics: const AlwaysScrollableScrollPhysics(),
-          slivers: [
-            SliverToBoxAdapter(child: _buildFeatureEntries(context)),
-            if (allEmpty)
-              const SliverFillRemaining(
-                hasScrollBody: false,
-                child: AppEmptyState(
-                  icon: Icons.explore_off_rounded,
-                  title: '暂时没有发现内容',
-                  subtitle: '下拉刷新或稍后再试',
-                ),
-              )
-            else ...[
-              ...sections.map(
-                (section) => SliverToBoxAdapter(child: section),
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: RefreshIndicator(
+              color: colorScheme.primary,
+              backgroundColor: colorScheme.surfaceContainerHigh,
+              onRefresh: () => _refreshAll(),
+              child: CustomScrollView(
+                key: const Key('discover_scroll_view'),
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  SliverToBoxAdapter(child: _buildFeatureEntries(context)),
+                  if (allEmpty)
+                    const SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: AppEmptyState(
+                        icon: Icons.explore_off_rounded,
+                        title: '暂时没有发现内容',
+                        subtitle: '下拉刷新或稍后再试',
+                      ),
+                    )
+                  else ...[
+                    ...sections.map(
+                      (section) => SliverToBoxAdapter(child: section),
+                    ),
+                    SliverToBoxAdapter(child: _buildBottomSpacer()),
+                  ],
+                ],
               ),
-              const SliverToBoxAdapter(child: SizedBox(height: 28)),
-            ],
-          ],
-        ),
+            ),
+          ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: MediaQuery.paddingOf(context).bottom + 10,
+            child: MiniPlayerSlot(player: widget.player, auth: widget.auth),
+          ),
+        ],
       ),
     );
   }

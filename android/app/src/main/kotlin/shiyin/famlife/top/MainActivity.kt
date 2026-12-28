@@ -1383,11 +1383,20 @@ class MainActivity : AudioServiceActivity() {
             MediaStore.Audio.Media.ARTIST,
             MediaStore.Audio.Media.ALBUM,
             MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.SIZE,
             MediaStore.Audio.Media.DATA,
             MediaStore.Audio.Media.IS_MUSIC,
         )
 
-        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+        // 仅过滤 IS_MUSIC != 0 不够：部分 ROM（实测小米 14 / Android 17）会把
+        // 铃声缓存里的 3 字节 tone.mp3 占位文件也标成 is_music=1，且 DURATION
+        // 为 NULL。这类条目无法播放，封面解析也必抛 cover_failed，必须挡在
+        // 曲库之外。真实音频的时长与体积都远大于下面的下限。
+        val minAudioBytes = 1024L
+        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0" +
+            " AND ${MediaStore.Audio.Media.DURATION} IS NOT NULL" +
+            " AND ${MediaStore.Audio.Media.DURATION} > 0" +
+            " AND ${MediaStore.Audio.Media.SIZE} >= $minAudioBytes"
         val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
 
         var cursor: Cursor? = null
@@ -1406,14 +1415,21 @@ class MainActivity : AudioServiceActivity() {
                 val artistColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
                 val albumColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
                 val durationColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                val sizeColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
                 val dataColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
 
                 while (it.moveToNext()) {
+                    // 防御：个别 provider 可能忽略 selection，Cursor.getLong 对
+                    // NULL 会返回 0，这里显式再挡一次不可播放的占位条目。
+                    if (it.isNull(durationColumn) || it.isNull(sizeColumn)) continue
+                    val duration = it.getLong(durationColumn)
+                    val size = it.getLong(sizeColumn)
+                    if (duration <= 0 || size < minAudioBytes) continue
+
                     val id = it.getLong(idColumn)
                     val title = it.getString(titleColumn) ?: "未知歌曲"
                     val artist = it.getString(artistColumn) ?: "未知艺人"
                     val album = it.getString(albumColumn) ?: ""
-                    val duration = it.getLong(durationColumn)
                     val filePath = it.getString(dataColumn) ?: ""
 
                     // 不再返回 albumArtUri：`content://media/external/audio/
@@ -1427,6 +1443,7 @@ class MainActivity : AudioServiceActivity() {
                                 "artist" to artist,
                                 "album" to album,
                                 "duration" to duration,
+                                "size" to size,
                                 "filePath" to filePath,
                                 // 这一首在媒体库里的正式地址。分区存储下裸路径
                                 // 不一定可读（Android 10 直接拒绝读其它应用的

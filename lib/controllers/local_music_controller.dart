@@ -240,6 +240,11 @@ class LocalMusicController extends ChangeNotifier {
           final durationMs = item['duration'] as int?;
           final cleanedTitle = cleanSongTitle(rawTitle, artist: artist);
 
+          // 防御：MediaStore 的 DURATION 可能为 NULL（原生 getLong 会读成 0），
+          // 个别 ROM 还会把铃声占位文件标成 IS_MUSIC。时长非正的条目不可播放，
+          // 不进曲库——否则列表里会出现大量 "tone" 幽灵条目，封面解析必失败。
+          if (durationMs == null || durationMs <= 0) continue;
+
           if (filePath.isNotEmpty) {
             list.add(
               Song(
@@ -256,9 +261,7 @@ class LocalMusicController extends ChangeNotifier {
                 coverUrl: LocalArtworkService.artworkUrlFor(
                   contentUri.isNotEmpty ? contentUri : filePath,
                 ),
-                duration: durationMs != null
-                    ? Duration(milliseconds: durationMs)
-                    : null,
+                duration: Duration(milliseconds: durationMs),
                 source: SongSource.local,
                 localContentUri: contentUri.isEmpty ? null : contentUri,
               ),

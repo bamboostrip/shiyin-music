@@ -52,6 +52,8 @@ const _songTitleKeys = [
   'songName',
   'audio_name',
   'audioName',
+  'ori_audio_name',
+  'oriAudioName',
   'filename',
   'fileName',
   'name',
@@ -87,6 +89,16 @@ const _songIdKeys = [
 ];
 
 const _cardImageKeys = [
+  // 悦库 FM：电台图标（方图）与横幅。实测 /yueku/fm 的 fm_list 条目只带这些字段，
+  // 没有通用的 cover/img；同时它的 song_info 不含任何封面字段，团体封面必须
+  // 从电台条目自身取，否则整条 FM 轨道全部退化成渐变占位。
+  'imgUrl480',
+  'imgUrl100',
+  'imgUrl80',
+  'imgUrl24',
+  'imgUrl32',
+  'cover_pic',
+  'coverPic',
   'image',
   'image_url',
   'imageUrl',
@@ -131,6 +143,8 @@ const _cardImageKeys = [
 
 const _cardTitleKeys = [
   'title',
+  'card_title',
+  'cardTitle',
   'banner_title',
   'bannerTitle',
   'ad_name',
@@ -143,6 +157,8 @@ const _cardTitleKeys = [
   'styleName',
   'fm_name',
   'fmName',
+  'history_title',
+  'historyTitle',
   'history_name',
   'historyName',
   'card_name',
@@ -215,6 +231,8 @@ const _directoryContainerKeys = [
 
 const _groupTitleKeys = [
   'title',
+  'card_title',
+  'cardTitle',
   'module_name',
   'moduleName',
   'tag_name',
@@ -223,6 +241,8 @@ const _groupTitleKeys = [
   'styleName',
   'fm_name',
   'fmName',
+  'history_title',
+  'historyTitle',
   'history_name',
   'historyName',
   'playlist_name',
@@ -256,7 +276,6 @@ const _groupSubtitleKeys = [
   'intro',
   'summary',
   'tag',
-  'date',
   'publish_time',
   'publishTime',
   'update_time',
@@ -483,6 +502,8 @@ bool _looksLikeSong(Map<String, dynamic> map) {
       'songName',
       'audio_name',
       'audioName',
+      'ori_audio_name',
+      'oriAudioName',
       'filename',
       'fileName',
     ],
@@ -506,8 +527,20 @@ List<Song> _dedupeSongs(Iterable<Song> songs) {
 
 Song? _parseDiscoverSong(Map<String, dynamic> json) {
   try {
-    final base = asMap(json['base']);
-    final audio = asMap(json['audio_info'] ?? json['audioInfo']);
+    // 「刷刷」把音频信息放在 song_extra.audio_info / song_extra.base_info 下，
+    // 顶层（或 song 合并后的顶层）没有 audio_info；不回退到这里会因拿不到 hash
+    // 而整条丢弃。
+    final songExtra = asMap(json['song_extra'] ?? json['songExtra']);
+    final rawBase = asMap(json['base']);
+    final extraBase = asMap(
+      songExtra['base_info'] ?? songExtra['baseInfo'],
+    );
+    final base = rawBase.isNotEmpty ? rawBase : extraBase;
+    final rawAudio = asMap(json['audio_info'] ?? json['audioInfo']);
+    final extraAudio = asMap(
+      songExtra['audio_info'] ?? songExtra['audioInfo'],
+    );
+    final audio = rawAudio.isNotEmpty ? rawAudio : extraAudio;
     final album = asMap(json['album_info'] ?? json['albumInfo']);
     final trans = asMap(json['trans_param'] ?? json['transParam']);
     final extra = asMap(json['extra'] ?? json['ext']);
@@ -527,9 +560,15 @@ Song? _parseDiscoverSong(Map<String, dynamic> json) {
       'sizableCover',
       'album_sizable_cover',
       'albumSizableCover',
+      'album_cover',
+      'albumCover',
+      'cover_pic',
+      'coverPic',
       'cover',
       'cover_url',
       'coverUrl',
+      'imgurl',
+      'imgUrl',
       'img',
       'image',
       'pic',
@@ -781,8 +820,17 @@ DiscoverCardItem? _parseCard(Map<String, dynamic> map) {
       title = subtitle;
       subtitle = null;
     }
-    final coverUrl =
-        normalizeImageUrl(_firstString(sources, _cardImageKeys));
+    var coverUrl = normalizeImageUrl(_firstString(sources, _cardImageKeys));
+    if (coverUrl == null) {
+      // PC 电台卡片把封面图地址放在 `code` 字段（同对象里的 `url` 是点击跳转
+      // 网页，不是图片）。`code` 在别的接口里常是数字状态码，故只在本处兜底
+      // 且要求确实是 http(s) 地址，不放进全局图片字段表。
+      final code = _firstString(sources, const ['code']);
+      if (code != null &&
+          (code.startsWith('http://') || code.startsWith('https://'))) {
+        coverUrl = normalizeImageUrl(code);
+      }
+    }
     final songs = _extractSongsFromCard(map);
     final id = _firstString(sources, const [
           'id',
@@ -868,6 +916,31 @@ class _CollectedGroup {
   final List<Song> songs;
 }
 
+/// 历史推荐接口把内部记录键放在 `history_name`（`RT_<uid>_<yyyymmdd>`），
+/// 直接展示对用户不可读。新响应带 `history_title`；旧响应只有 `history_name`
+/// 时，用键尾或同条 `date` 还原为「YYYY.MM.DD 推荐歌单」。
+String? _normalizeHistoryGroupTitle(
+  String? rawTitle,
+  List<Map<String, dynamic>> sources,
+) {
+  final title = rawTitle?.trim();
+  if (title == null || title.isEmpty) return null;
+  if (!title.startsWith('RT_')) return title;
+
+  final compact =
+      RegExp(r'_(\d{8})$').firstMatch(title)?.group(1) ??
+      _firstString(sources, const ['date']);
+  if (compact == null || compact.length != 8) return null;
+  final year = int.tryParse(compact.substring(0, 4));
+  final month = int.tryParse(compact.substring(4, 6));
+  final day = int.tryParse(compact.substring(6, 8));
+  if (year == null || month == null || day == null) return null;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return '${year.toString().padLeft(4, '0')}.'
+      '${month.toString().padLeft(2, '0')}.'
+      '${day.toString().padLeft(2, '0')} 推荐歌单';
+}
+
 List<_CollectedGroup> _collectGroups(
   Object? node,
   int depth, {
@@ -926,7 +999,10 @@ List<_CollectedGroup> _collectGroups(
     final map = asMap(node);
     if (map.isEmpty || _looksLikeSong(map)) return const [];
     final sources = _fieldSources(map);
-    final localTitle = _firstString(sources, _groupTitleKeys);
+    final localTitle = _normalizeHistoryGroupTitle(
+      _firstString(sources, _groupTitleKeys),
+      sources,
+    );
     final localSubtitle = _firstString(sources, _groupSubtitleKeys);
     final localCover =
         normalizeImageUrl(_firstString(sources, _cardImageKeys));

@@ -1641,9 +1641,12 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         _isHandlingCompletion = false;
         _handlingCompletedHash = null;
       }
+      // 注意级别由 AppLogService 按关键词推断：正常结束不能再出现 "error"
+      // 字样，否则每次自然播完都会被记成 ERROR（errorMessage=- 也一样）。
+      final failure = errorMessage;
       _nextLog(
         '完成处理结束: ${song.title} → now=${currentSong?.title ?? '-'} '
-        'errorMessage=${errorMessage ?? '-'}',
+        '${failure == null ? 'result=ok' : 'errorMessage=$failure'}',
       );
     }
   }
