@@ -37,6 +37,7 @@ mixin _MusicApiSong on _MusicApiBase {
   Future<MusicCommentResponse> musicTopLikedComments(
     String mixsongid, {
     String? hash,
+    String? childrenId,
     int page = 1,
     int pageSize = 20,
   }) async {
@@ -45,6 +46,8 @@ mixin _MusicApiSong on _MusicApiBase {
       'page': page,
       'pagesize': pageSize,
       if (hash != null && hash.isNotEmpty) 'hash': hash,
+      if (childrenId != null && childrenId.trim().isNotEmpty)
+        'childrenid': childrenId.trim(),
     });
     return _parseCommentResponse(raw);
   }
@@ -53,6 +56,7 @@ mixin _MusicApiSong on _MusicApiBase {
   Future<MusicCommentResponse> musicNewestComments(
     String mixsongid, {
     String? hash,
+    String? childrenId,
     int page = 1,
     int pageSize = 20,
   }) async {
@@ -61,6 +65,8 @@ mixin _MusicApiSong on _MusicApiBase {
       'page': page,
       'pagesize': pageSize,
       if (hash != null && hash.isNotEmpty) 'hash': hash,
+      if (childrenId != null && childrenId.trim().isNotEmpty)
+        'childrenid': childrenId.trim(),
     });
     return _parseCommentResponse(raw);
   }

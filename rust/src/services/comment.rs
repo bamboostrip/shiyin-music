@@ -306,19 +306,24 @@ pub async fn music_main_comments(
 }
 
 /// 歌曲评论点赞排行（热度，对应 .NET `GetMusicTopLikedCommentsAsync`）。
+#[allow(clippy::too_many_arguments)]
 pub async fn music_topliked_comments(
     client: &reqwest::Client,
     session: &KgSession,
     mixsongid: &str,
+    childrenid: Option<&str>,
     hash: Option<&str>,
     page: i64,
     pagesize: i64,
     code: Option<&str>,
 ) -> AppResult<Value> {
+    let resolved_childrenid =
+        resolve_music_rank_childrenid(client, session, mixsongid, childrenid).await?;
     let req = build_music_rank_request(
         "/r/v1/rank/topliked",
         session,
         mixsongid,
+        Some(resolved_childrenid.as_str()),
         hash,
         page,
         pagesize,
@@ -328,19 +333,24 @@ pub async fn music_topliked_comments(
 }
 
 /// 歌曲最新评论（时间排序，对应 .NET `GetMusicNewestCommentsAsync`）。
+#[allow(clippy::too_many_arguments)]
 pub async fn music_newest_comments(
     client: &reqwest::Client,
     session: &KgSession,
     mixsongid: &str,
+    childrenid: Option<&str>,
     hash: Option<&str>,
     page: i64,
     pagesize: i64,
     code: Option<&str>,
 ) -> AppResult<Value> {
+    let resolved_childrenid =
+        resolve_music_rank_childrenid(client, session, mixsongid, childrenid).await?;
     let req = build_music_rank_request(
         "/r/v1/rank/newest",
         session,
         mixsongid,
+        Some(resolved_childrenid.as_str()),
         hash,
         page,
         pagesize,
@@ -391,11 +401,38 @@ fn build_music_main_comments_request(
     append_read_identity_params(req, session)
 }
 
+/// 排行接口必须携带评论池 `childrenid`，否则上游返回 10002「参数错误」。
+/// 调用方已带则直接使用；缺失时复用旧版歌曲评论接口（page=1, pageSize=1）
+/// 解析一次评论池标识（与发送/删除评论的兜底解析同一来源）。
+/// 读路径不吞异常：解析失败直接报错，既不丢失网络/超时原因，也不继续发送
+/// 缺少必填参数的排行请求。
+async fn resolve_music_rank_childrenid(
+    client: &reqwest::Client,
+    session: &KgSession,
+    mixsongid: &str,
+    childrenid: Option<&str>,
+) -> AppResult<String> {
+    if let Some(id) = opt_trim_non_empty(childrenid) {
+        return Ok(id.to_string());
+    }
+    let Some(mix_id) = trim_non_empty(mixsongid) else {
+        return Err(AppError::Validation(
+            "无法解析该歌曲的评论池标识，暂时无法加载评论排行。".into(),
+        ));
+    };
+    let value = music_comments(client, session, mix_id, 1, 1, 1, 1).await?;
+    extract_comment_pool(&value).0.ok_or_else(|| {
+        AppError::Validation("无法解析该歌曲的评论池标识，暂时无法加载评论排行。".into())
+    })
+}
+
 /// 构造热度/最新排行请求（对齐 .NET `SendMusicCommentRankAsync`）。
+#[allow(clippy::too_many_arguments)]
 fn build_music_rank_request(
     path: &str,
     session: &KgSession,
     mixsongid: &str,
+    childrenid: Option<&str>,
     hash: Option<&str>,
     page: i64,
     pagesize: i64,
@@ -413,6 +450,9 @@ fn build_music_rank_request(
         .param("ret_images", "1")
         .param("hidden_cmt", "1")
         .param("reply_version", "3");
+    if let Some(trimmed_childrenid) = opt_trim_non_empty(childrenid) {
+        req = req.param("childrenid", trimmed_childrenid);
+    }
     if let Some(trimmed_hash) = opt_trim_non_empty(hash) {
         req = req
             .param("extdata", trimmed_hash)
@@ -920,6 +960,39 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn resolve_music_rank_childrenid_uses_provided_value_without_lookup() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let resolved = runtime
+            .block_on(async {
+                let client = reqwest::Client::new();
+                let session = KgSession::default();
+                resolve_music_rank_childrenid(&client, &session, "   ", Some("  pool-240542217  "))
+                    .await
+            })
+            .unwrap();
+        assert_eq!(resolved, "pool-240542217");
+    }
+
+    #[test]
+    fn resolve_music_rank_childrenid_rejects_missing_identifiers() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        for (mixsongid, childrenid) in [("   ", None), ("", Some("  "))] {
+            let err = runtime
+                .block_on(async {
+                    let client = reqwest::Client::new();
+                    let session = KgSession::default();
+                    resolve_music_rank_childrenid(&client, &session, mixsongid, childrenid).await
+                })
+                .unwrap_err();
+            assert!(matches!(err, AppError::Validation(_)));
+        }
+    }
+
     fn logged_in_session() -> KgSession {
         KgSession {
             userid: " 10086 ".into(),
@@ -1376,6 +1449,7 @@ mod tests {
             &session,
             "mix-100",
             None,
+            None,
             -5,
             0,
             None,
@@ -1404,6 +1478,7 @@ mod tests {
             ("reply_version".to_string(), "3".to_string()),
         ]);
         assert_eq!(req.params, expected);
+        assert!(!req.params.contains_key("childrenid"));
     }
 
     #[test]
@@ -1414,12 +1489,14 @@ mod tests {
                 path,
                 &session,
                 "mix-100",
+                Some("  pool-240542217  "),
                 Some("  hash-xyz  "),
                 3,
                 100,
                 Some("pool-code"),
             );
             assert_eq!(req.path, path);
+            assert_eq!(req.params["childrenid"], "pool-240542217");
             assert_eq!(req.params["extdata"], "hash-xyz");
             assert_eq!(req.params["schash"], "hash-xyz");
             assert_eq!(req.params["clienttoken"], "token-abc");
@@ -1440,12 +1517,14 @@ mod tests {
             &zero_user,
             "mix-100",
             Some("   "),
+            Some("   "),
             1,
             20,
             None,
         );
         assert_eq!(req.params["clienttoken"], "tk");
         assert!(!req.params.contains_key("kugouid"));
+        assert!(!req.params.contains_key("childrenid"));
         assert!(!req.params.contains_key("extdata"));
         assert!(!req.params.contains_key("schash"));
     }

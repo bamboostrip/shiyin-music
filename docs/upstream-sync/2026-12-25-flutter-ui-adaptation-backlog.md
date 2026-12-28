@@ -178,8 +178,8 @@
 
 ### `music_api_song.dart`
 - `musicMainComments(mixsongid, {hash, page, pageSize})` → GET `/comment/music/main`
-- `musicTopLikedComments(mixsongid, {hash, page, pageSize})` → GET `/comment/music/topliked`
-- `musicNewestComments(mixsongid, {hash, page, pageSize})` → GET `/comment/music/newest`
+- `musicTopLikedComments(mixsongid, {hash, childrenId, page, pageSize})` → GET `/comment/music/topliked`（`childrenId` 对应上游排行接口必填的评论池 `childrenid`；未传时由 Rust 复用旧版评论列表接口兜底解析）
+- `musicNewestComments(mixsongid, {hash, childrenId, page, pageSize})` → GET `/comment/music/newest`（`childrenId` 同上）
 - `sendMusicComment({mixsongid, content, name})` → POST `/comment/music/send`
 - `replyMusicComment({mixsongid, tid, content, pid, replyUserName, replyContent, name})` → POST `/comment/reply`
 - `deleteMusicComment({mixsongid, commentId, tid})` → POST `/comment/delete`

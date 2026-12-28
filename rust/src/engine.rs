@@ -1383,23 +1383,25 @@ impl KugouEngine {
             }
             ("GET", "/comment/music/topliked") => {
                 let mixsongid = param_str(params, &["mixsongid"], "");
+                let childrenid = param_opt_non_empty(params, &["childrenid", "special_id"]);
                 let hash = param_opt_str(params, &["hash"]);
                 let page = param_i64(params, &["page"], 1);
                 let pagesize = param_i64(params, &["pagesize"], 20);
                 let code = param_opt_str(params, &["code"]);
                 comment::music_topliked_comments(
-                    client, session, mixsongid, hash, page, pagesize, code,
+                    client, session, mixsongid, childrenid, hash, page, pagesize, code,
                 )
                 .await
             }
             ("GET", "/comment/music/newest") => {
                 let mixsongid = param_str(params, &["mixsongid"], "");
+                let childrenid = param_opt_non_empty(params, &["childrenid", "special_id"]);
                 let hash = param_opt_str(params, &["hash"]);
                 let page = param_i64(params, &["page"], 1);
                 let pagesize = param_i64(params, &["pagesize"], 20);
                 let code = param_opt_str(params, &["code"]);
                 comment::music_newest_comments(
-                    client, session, mixsongid, hash, page, pagesize, code,
+                    client, session, mixsongid, childrenid, hash, page, pagesize, code,
                 )
                 .await
             }
@@ -1616,6 +1618,14 @@ fn param_opt_str<'a>(params: &'a HashMap<String, String>, keys: &[&str]) -> Opti
         .filter(|s| !s.is_empty())
 }
 
+/// 读取可选的非空白字符串参数，按 keys 顺序取第一个 trim 后非空的键。
+fn param_opt_non_empty<'a>(params: &'a HashMap<String, String>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .filter_map(|key| params.get(*key))
+        .map(String::as_str)
+        .find(|s| !s.trim().is_empty())
+}
+
 /// 读取整数参数，按 keys 顺序取第一个可解析的键；缺省或解析失败返回 `default`。
 fn param_i64(params: &HashMap<String, String>, keys: &[&str], default: i64) -> i64 {
     param_opt_i64(params, keys).unwrap_or(default)
@@ -1777,6 +1787,33 @@ fn value_to_string(v: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn param_opt_non_empty_skips_blank_aliases() {
+        let empty_first = HashMap::from([
+            ("childrenid".to_string(), String::new()),
+            ("special_id".to_string(), "  POOL-42  ".to_string()),
+        ]);
+        assert_eq!(
+            param_opt_non_empty(&empty_first, &["childrenid", "special_id"]),
+            Some("  POOL-42  ")
+        );
+
+        let blank_first = HashMap::from([
+            ("childrenid".to_string(), "   ".to_string()),
+            ("special_id".to_string(), "POOL-7".to_string()),
+        ]);
+        assert_eq!(
+            param_opt_non_empty(&blank_first, &["childrenid", "special_id"]),
+            Some("POOL-7")
+        );
+
+        let all_blank = HashMap::from([("childrenid".to_string(), "  ".to_string())]);
+        assert_eq!(
+            param_opt_non_empty(&all_blank, &["childrenid", "special_id"]),
+            None
+        );
+    }
 
     #[test]
     fn session_invalid_detection() {

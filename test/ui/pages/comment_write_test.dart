@@ -10,12 +10,14 @@ class _CommentQuery {
   const _CommentQuery({
     required this.kind,
     required this.mixsongid,
+    required this.childrenId,
     required this.page,
     required this.pageSize,
   });
 
   final String kind;
   final String mixsongid;
+  final String? childrenId;
   final int page;
   final int pageSize;
 }
@@ -37,6 +39,7 @@ class _FakeCommentApi extends Fake implements MusicApi {
   /// 最热排序第 2 页及以后返回的列表（用于翻页测试）。
   final List<MusicCommentItem> topLikedMoreItems;
   final List<MusicCommentItem> newestItems;
+  final String childrenid = 'pool-123';
   final Object? sendError;
   final Object? replyError;
   final Object? deleteError;
@@ -46,8 +49,12 @@ class _FakeCommentApi extends Fake implements MusicApi {
   final replyCalls = <Map<String, Object?>>[];
   final deleteCalls = <Map<String, Object?>>[];
 
-  static MusicCommentResponse _response(List<MusicCommentItem> items) {
-    return MusicCommentResponse(count: items.length, list: items);
+  MusicCommentResponse _response(List<MusicCommentItem> items) {
+    return MusicCommentResponse(
+      count: items.length,
+      childrenid: childrenid,
+      list: items,
+    );
   }
 
   @override
@@ -60,6 +67,7 @@ class _FakeCommentApi extends Fake implements MusicApi {
       _CommentQuery(
         kind: 'default',
         mixsongid: mixsongid,
+        childrenId: null,
         page: page,
         pageSize: pageSize,
       ),
@@ -71,6 +79,7 @@ class _FakeCommentApi extends Fake implements MusicApi {
   Future<MusicCommentResponse> musicTopLikedComments(
     String mixsongid, {
     String? hash,
+    String? childrenId,
     int page = 1,
     int pageSize = 20,
   }) async {
@@ -78,6 +87,7 @@ class _FakeCommentApi extends Fake implements MusicApi {
       _CommentQuery(
         kind: 'topLiked',
         mixsongid: mixsongid,
+        childrenId: childrenId,
         page: page,
         pageSize: pageSize,
       ),
@@ -89,6 +99,7 @@ class _FakeCommentApi extends Fake implements MusicApi {
   Future<MusicCommentResponse> musicNewestComments(
     String mixsongid, {
     String? hash,
+    String? childrenId,
     int page = 1,
     int pageSize = 20,
   }) async {
@@ -96,6 +107,7 @@ class _FakeCommentApi extends Fake implements MusicApi {
       _CommentQuery(
         kind: 'newest',
         mixsongid: mixsongid,
+        childrenId: childrenId,
         page: page,
         pageSize: pageSize,
       ),
@@ -210,6 +222,7 @@ void main() {
 
       expect(api.queries.last.kind, 'topLiked');
       expect(api.queries.last.mixsongid, '123');
+      expect(api.queries.last.childrenId, 'pool-123');
       expect(api.queries.last.page, 1);
       expect(api.queries.last.pageSize, 30);
       expect(find.text('最热排序评论'), findsOneWidget);
@@ -219,6 +232,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(api.queries.last.kind, 'newest');
+      expect(api.queries.last.childrenId, 'pool-123');
       expect(api.queries.last.page, 1);
       expect(api.queries.last.pageSize, 30);
       expect(find.text('最新排序评论'), findsOneWidget);
@@ -259,6 +273,7 @@ void main() {
           .where((q) => q.kind == 'topLiked' && q.page == 2)
           .toList();
       expect(pageTwo, hasLength(1));
+      expect(pageTwo.single.childrenId, 'pool-123');
       expect(pageTwo.single.pageSize, 30);
       expect(find.text('最热第二页评论'), findsOneWidget);
     });

@@ -287,6 +287,7 @@ class _CommentListViewState extends State<CommentListView>
         return _CommentPageData.fromResponse(
           await widget.api.musicTopLikedComments(
             widget.mixsongid,
+            childrenId: _effectiveSpecialId,
             page: page,
             pageSize: _pageSize,
           ),
@@ -295,6 +296,7 @@ class _CommentListViewState extends State<CommentListView>
         return _CommentPageData.fromResponse(
           await widget.api.musicNewestComments(
             widget.mixsongid,
+            childrenId: _effectiveSpecialId,
             page: page,
             pageSize: _pageSize,
           ),

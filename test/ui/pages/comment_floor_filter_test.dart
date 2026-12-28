@@ -89,12 +89,14 @@ class _FakeCommentExtraApi extends Fake implements MusicApi {
   Future<MusicCommentResponse> musicTopLikedComments(
     String mixsongid, {
     String? hash,
+    String? childrenId,
     int page = 1,
     int pageSize = 20,
   }) {
     queries.add({
       'kind': 'topLiked',
       'mixsongid': mixsongid,
+      'childrenId': childrenId,
       'page': page,
       'pageSize': pageSize,
       'hash': hash,
@@ -108,12 +110,14 @@ class _FakeCommentExtraApi extends Fake implements MusicApi {
   Future<MusicCommentResponse> musicNewestComments(
     String mixsongid, {
     String? hash,
+    String? childrenId,
     int page = 1,
     int pageSize = 20,
   }) {
     queries.add({
       'kind': 'newest',
       'mixsongid': mixsongid,
+      'childrenId': childrenId,
       'page': page,
       'pageSize': pageSize,
       'hash': hash,
@@ -919,6 +923,7 @@ void main() {
       final api = _FakeCommentExtraApi(
         defaultItems: const [parent],
         newestItems: const [parent],
+        childrenid: 'POOL-42',
         floorHandler: (tid, page, pageSize) async => {
           'status': 1,
           'error_code': 0,
@@ -953,6 +958,7 @@ void main() {
       expect(find.text('回复 @小红'), findsNothing);
       expect(find.text('楼层原回复'), findsNothing);
       expect(api.queries.last['kind'], 'newest');
+      expect(api.queries.last['childrenId'], 'POOL-42');
       final field = tester.widget<TextField>(find.byType(TextField));
       expect(field.decoration?.hintText, '说点什么…');
       expect(field.controller!.text, '切换排序后的评论');

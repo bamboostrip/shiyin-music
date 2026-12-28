@@ -165,6 +165,7 @@ void main() {
         final top = await api.musicTopLikedComments(
           '9002',
           hash: 'H2',
+          childrenId: ' 240542217 ',
           page: 3,
           pageSize: 15,
         );
@@ -175,22 +176,42 @@ void main() {
           'page': 3,
           'pagesize': 15,
           'hash': 'H2',
+          'childrenid': '240542217',
         });
         expect(top.list!.single.content, '最热');
         expect(top.count, 1);
         expect(top.currentPage, 1);
         expect(top.maxPage, 2);
 
+        await api.musicTopLikedComments('9002', childrenId: '   ');
+        expect(client.calls.last.query, {
+          'mixsongid': '9002',
+          'page': 1,
+          'pagesize': 20,
+        });
+
         client.response = _commentResponse('最新');
-        final newest = await api.musicNewestComments('9003');
+        final newest = await api.musicNewestComments(
+          '9003',
+          childrenId: '240542218',
+        );
         expect(client.calls.last.method, 'GET');
         expect(client.calls.last.path, '/comment/music/newest');
         expect(client.calls.last.query, {
           'mixsongid': '9003',
           'page': 1,
           'pagesize': 20,
+          'childrenid': '240542218',
         });
         expect(newest.list!.single.content, '最新');
+
+        // 空白 childrenId 不注入 query。
+        await api.musicNewestComments('9003', childrenId: '   ');
+        expect(client.calls.last.query, {
+          'mixsongid': '9003',
+          'page': 1,
+          'pagesize': 20,
+        });
       },
     );
 
