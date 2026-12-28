@@ -369,8 +369,9 @@ void main() {
     LibraryPageState libState() =>
         tester.state<LibraryPageState>(find.byType(LibraryPage));
 
-    // 下滑我的页面
-    await tester.drag(find.text('我创建的歌单'), const Offset(0, -500));
+    // 下滑我的页面（从首屏可见的快捷卡片起拖：快捷区新增入口后，「我创建的
+    // 歌单」标题可能位于视口/缓存之外，不能再作为拖拽锚点）。
+    await tester.drag(find.text('已下载'), const Offset(0, -500));
     await tester.pumpAndSettle();
     expect(libState().isScrolled, isTrue);
 

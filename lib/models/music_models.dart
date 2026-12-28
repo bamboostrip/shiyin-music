@@ -6,6 +6,7 @@ export 'cloud_history.dart';
 export 'comment.dart';
 export 'fm.dart';
 export 'home_identify_icon.dart';
+export 'listen_rank.dart';
 export 'lyric_appearance.dart';
 export 'lyric_motion_style.dart';
 export 'model_parsing.dart';

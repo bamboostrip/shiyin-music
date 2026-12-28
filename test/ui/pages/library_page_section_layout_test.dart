@@ -119,8 +119,9 @@ Future<void> _pumpLibrary(
   WidgetTester tester, {
   MusicApi? api,
   _FakeAuthController? auth,
+  ThemeController? theme,
 }) async {
-  final theme = ThemeController();
+  final themeController = theme ?? ThemeController();
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
@@ -129,12 +130,55 @@ Future<void> _pumpLibrary(
           auth: auth ?? _FakeAuthController(),
           player: _FakePlayerController(),
           downloads: _FakeDownloadController(),
-          theme: theme,
+          theme: themeController,
           localMusic: _FakeLocalMusicController(),
         ),
       ),
     ),
   );
+}
+
+/// 快捷区里所有可能出现的入口（顺序即页面中的排列顺序）。
+const List<String> _quickTileKeys = [
+  'library-quick-tile-favorite',
+  'library-quick-tile-recent',
+  'library-quick-tile-local',
+  'library-quick-tile-downloads',
+  'library-quick-tile-follow-messages',
+  'library-quick-tile-videos',
+  'library-quick-tile-cloud',
+  'library-quick-tile-time-machine',
+];
+
+/// 当前页面上出现的快捷卡片：key → 尺寸 / 位置。
+Map<String, Rect> _presentQuickTiles(WidgetTester tester) {
+  final result = <String, Rect>{};
+  for (final key in _quickTileKeys) {
+    final finder = find.byKey(ValueKey(key));
+    if (finder.evaluate().isNotEmpty) {
+      result[key] = tester.getRect(finder);
+    }
+  }
+  return result;
+}
+
+/// 断言：快捷区所有出现过的卡片严格等宽等高。
+void _expectUniformQuickTiles(WidgetTester tester, {required int count}) {
+  final tiles = _presentQuickTiles(tester);
+  expect(tiles.length, count, reason: '快捷区卡片数量应为 $count：${tiles.keys}');
+  final first = tiles.values.first;
+  for (final entry in tiles.entries) {
+    expect(
+      entry.value.size.width,
+      closeTo(first.width, 0.01),
+      reason: '${entry.key} 宽度应与 ${tiles.keys.first} 一致',
+    );
+    expect(
+      entry.value.size.height,
+      closeTo(first.height, 0.01),
+      reason: '${entry.key} 高度应与 ${tiles.keys.first} 一致',
+    );
+  }
 }
 
 double _titleTop(WidgetTester tester, String title) =>
@@ -401,6 +445,205 @@ void main() {
       expect(find.text('99 首'), findsOneWidget);
       expect(find.text('关注消息'), findsOneWidget);
       expect(find.text('视频收藏'), findsOneWidget);
+    });
+  });
+
+  group('快捷区卡片尺寸统一（关注消息 / 视频收藏 / 云盘并入 / 听歌时光机）', () {
+    void usePhoneSize(WidgetTester tester) {
+      tester.view.physicalSize = const Size(400, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+    }
+
+    testWidgets('手机宽度：云盘并入后 8 张卡片等宽等高，末行为「云盘 + 听歌时光机」', (
+      tester,
+    ) async {
+      usePhoneSize(tester);
+      final theme = ThemeController();
+      await theme.load();
+      await theme.setLibraryCloudInQuickGrid(true);
+
+      await _pumpLibrary(tester, theme: theme);
+      await tester.pumpAndSettle();
+
+      _expectUniformQuickTiles(tester, count: 8);
+      final tiles = _presentQuickTiles(tester);
+      // 默认字号下沿用原横排卡片尺寸：半宽（(400 - 18*2 - 12) / 2）、高 68。
+      expect(tiles['library-quick-tile-favorite']!.size, const Size(176, 68));
+
+      // 两列：每行两张，同一行的卡片顶边对齐，行内间距 12。
+      const rowPairs = [
+        ('library-quick-tile-favorite', 'library-quick-tile-recent'),
+        ('library-quick-tile-local', 'library-quick-tile-downloads'),
+        ('library-quick-tile-follow-messages', 'library-quick-tile-videos'),
+        ('library-quick-tile-cloud', 'library-quick-tile-time-machine'),
+      ];
+      for (final (left, right) in rowPairs) {
+        expect(tiles[left]!.top, closeTo(tiles[right]!.top, 0.01));
+        expect(tiles[right]!.left - tiles[left]!.right, closeTo(12, 0.01));
+      }
+      // 听歌时光机补在云盘右侧的空位：第 4 行左右两格都被填满，与上方
+      // 两列严格对齐（云盘在左列、听歌时光机在右列）。
+      expect(
+        tiles['library-quick-tile-cloud']!.left,
+        closeTo(tiles['library-quick-tile-favorite']!.left, 0.01),
+      );
+      expect(
+        tiles['library-quick-tile-time-machine']!.left,
+        closeTo(tiles['library-quick-tile-recent']!.left, 0.01),
+      );
+      expect(
+        tiles['library-quick-tile-time-machine']!.size,
+        const Size(176, 68),
+      );
+      // 云盘已在快捷区，底部不再出现「我的云盘」折叠分组。
+      expect(find.text('我的云盘'), findsNothing);
+      expect(find.text('本地'), findsOneWidget);
+      expect(find.text('已下载'), findsOneWidget);
+      expect(find.text('听歌时光机'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('切换云盘入口开关：云盘与听歌时光机在末行成对 / 撤回后时光机上移，尺寸不变', (
+      tester,
+    ) async {
+      usePhoneSize(tester);
+      // 歌单分组全部收起，保证页面底部的「我的云盘」折叠分组在当前视口内
+      // 被构建（默认展开时被 4 行快捷卡片推出了缓存区）。
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        kLibrarySectionExpandedPrefKey: _allCollapsed,
+      });
+      await LibrarySectionController.prime();
+      final theme = ThemeController();
+      await theme.load();
+
+      await _pumpLibrary(tester, theme: theme);
+      await tester.pumpAndSettle();
+      // 默认关闭：7 张卡片（含听歌时光机，末行单独半格）+ 底部「我的云盘」。
+      _expectUniformQuickTiles(tester, count: 7);
+      expect(find.text('我的云盘'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('library-quick-tile-cloud')),
+        findsNothing,
+      );
+
+      await theme.setLibraryCloudInQuickGrid(true);
+      await tester.pumpAndSettle();
+      _expectUniformQuickTiles(tester, count: 8);
+      expect(
+        _presentQuickTiles(tester)['library-quick-tile-cloud']!.size,
+        const Size(176, 68),
+      );
+      expect(find.text('我的云盘'), findsNothing);
+      // 云盘追加在登录后两个入口之后，不拆散它们的成对排布。
+      final cloudTop = _presentQuickTiles(
+        tester,
+      )['library-quick-tile-cloud']!.top;
+      expect(
+        cloudTop,
+        greaterThan(
+          _presentQuickTiles(tester)['library-quick-tile-videos']!.top,
+        ),
+      );
+      // 云盘在左列，听歌时光机补在右侧空位，同一行成对。
+      final tiles = _presentQuickTiles(tester);
+      expect(
+        tiles['library-quick-tile-time-machine']!.top,
+        closeTo(cloudTop, 0.01),
+      );
+      expect(
+        tiles['library-quick-tile-time-machine']!.left -
+            tiles['library-quick-tile-cloud']!.right,
+        closeTo(12, 0.01),
+      );
+
+      await theme.setLibraryCloudInQuickGrid(false);
+      await tester.pumpAndSettle();
+      _expectUniformQuickTiles(tester, count: 7);
+      expect(
+        find.byKey(const ValueKey('library-quick-tile-cloud')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('library-quick-tile-time-machine')),
+        findsOneWidget,
+      );
+      expect(find.text('我的云盘'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('未登录 + 云盘并入：5 张卡片等宽等高，关注消息 / 视频收藏 / 听歌时光机保持隐藏', (
+      tester,
+    ) async {
+      usePhoneSize(tester);
+      final theme = ThemeController();
+      await theme.load();
+      await theme.setLibraryCloudInQuickGrid(true);
+      final auth = _FakeAuthController(
+        loggedIn: false,
+        userId: null,
+        likedCountValue: 1,
+      );
+
+      await _pumpLibrary(tester, theme: theme, auth: auth);
+      await tester.pumpAndSettle();
+
+      _expectUniformQuickTiles(tester, count: 5);
+      final tiles = _presentQuickTiles(tester);
+      expect(tiles['library-quick-tile-cloud']!.size, const Size(176, 68));
+      expect(find.text('关注消息'), findsNothing);
+      expect(find.text('视频收藏'), findsNothing);
+      expect(find.text('听歌时光机'), findsNothing);
+      expect(find.text('我的云盘'), findsNothing);
+      // 奇数张时最后一张仍为半宽半行，与上方卡片左对齐。
+      expect(
+        tiles['library-quick-tile-cloud']!.left,
+        closeTo(tiles['library-quick-tile-favorite']!.left, 0.01),
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('宽屏：云盘并入后所有 8 张卡片同样等宽等高（横排形态）', (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final theme = ThemeController();
+      await theme.load();
+      await theme.setLibraryCloudInQuickGrid(true);
+
+      await _pumpLibrary(tester, theme: theme);
+      await tester.pumpAndSettle();
+
+      _expectUniformQuickTiles(tester, count: 8);
+      final tiles = _presentQuickTiles(tester);
+      // 宽窗也保持两列：半宽 = (1200 - 18*2 - 12) / 2，高仍为 68。
+      expect(tiles['library-quick-tile-cloud']!.size, const Size(576, 68));
+      expect(
+        tiles['library-quick-tile-time-machine']!.size,
+        const Size(576, 68),
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('点击听歌时光机进入新页面：展示双榜切换（替身未实现接口时落到失败态）', (
+      tester,
+    ) async {
+      usePhoneSize(tester);
+      await _pumpLibrary(tester);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('听歌时光机'));
+      await tester.pumpAndSettle();
+
+      // 新页面标题与两个榜单切换都在；旧入口「云端播放记录」不在本页。
+      expect(find.text('听歌时光机'), findsOneWidget);
+      expect(find.text('最近 7 天'), findsOneWidget);
+      expect(find.text('全部时间'), findsOneWidget);
+      expect(find.text('加载失败'), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 }

@@ -96,7 +96,7 @@ class ThemeController extends ChangeNotifier {
 
   /// 「我的」页云盘入口位置（issue #45 那次布局改动的可选项）：
   /// false = 页面底部独立折叠分组（默认，改动前的原形态）；
-  /// true = 并入顶部快捷网格（本地 / 已下载 / 云盘一排）。
+  /// true = 并入顶部快捷网格（与其他入口同宽同高，追加在两列网格末尾）。
   static const _libraryCloudInQuickGridKey = 'theme.library_cloud_in_quick_grid';
 
   /// 用户**显式**选择的车机模式（设置页开关写入；键不存在 = 用户从未选择）。

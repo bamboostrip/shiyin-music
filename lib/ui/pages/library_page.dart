@@ -23,6 +23,7 @@ import 'playback_history_page.dart';
 import 'playlist_detail_page.dart';
 import 'settings_page.dart';
 import 'local_songs_page.dart';
+import 'time_machine_page.dart';
 import 'video_collection_page.dart';
 import '../../controllers/local_music_controller.dart';
 import '../../core/pinyin_utils.dart';
@@ -194,6 +195,19 @@ class LibraryPageState extends State<LibraryPage> {
         builder: (_) => VideoCollectionPage(
           api: widget.api,
           auth: widget.auth,
+        ),
+      ),
+    );
+  }
+
+  /// 打开听歌时光机（概念版同款听歌排行，登录后可用）。
+  void _openTimeMachine() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => TimeMachinePage(
+          api: widget.api,
+          auth: widget.auth,
+          player: widget.player,
         ),
       ),
     );
@@ -431,6 +445,7 @@ class LibraryPageState extends State<LibraryPage> {
             animation: Listenable.merge([
               widget.auth,
               widget.downloads,
+              widget.theme,
               widget.localMusic,
             ]),
             builder: (context, _) {
@@ -510,7 +525,8 @@ class LibraryPageState extends State<LibraryPage> {
                     ),
                   ),
 
-                  // 3. 同款 2x2 核心功能卡片网格（我喜欢、最近播放、本地音乐、已下载）
+                  // 3. 统一两列快捷卡片网格（收藏、最近、本地、已下载；登录后追加
+                  //    关注消息 / 视频收藏 / 听歌时光机，设置开启云盘并入后再追加云盘）。
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(18, 16, 18, 0),
@@ -522,6 +538,7 @@ class LibraryPageState extends State<LibraryPage> {
                             ? _openFollowMessages
                             : null,
                         onOpenVideos: loggedIn ? _openVideoCollection : null,
+                        onOpenTimeMachine: loggedIn ? _openTimeMachine : null,
                         onOpenLiked: widget.auth.likedPlaylist == null
                             ? null
                             : () => _openPlaylist(widget.auth.likedPlaylist!),
@@ -555,7 +572,7 @@ class LibraryPageState extends State<LibraryPage> {
                         ),
                         // 云盘入口位置（设置-外观与个性化-字体与布局可切）：
                         // 默认留在页面底部的「我的云盘」折叠分组（issue #45
-                        // 之前的原形态）；打开开关后才前移到这一排快捷网格。
+                        // 之前的原形态）；打开开关后才前移到快捷网格。
                         onOpenCloud: widget.theme.libraryCloudInQuickGrid
                             ? _openCloudDrive
                             : null,
@@ -896,7 +913,10 @@ class _VipBadge extends StatelessWidget {
   }
 }
 
-// --- 2. 同款 2x2 核心功能卡片网格 (2x2 Quick Grid) ---
+// --- 2. 统一两列快捷卡片网格 ---
+
+/// 快捷区卡片之间的横向 / 纵向间距。
+const double _kQuickGridGap = 12;
 
 class _LibraryQuickGrid extends StatelessWidget {
   const _LibraryQuickGrid({
@@ -905,6 +925,7 @@ class _LibraryQuickGrid extends StatelessWidget {
     required this.localMusic,
     required this.onOpenFollowMessages,
     required this.onOpenVideos,
+    required this.onOpenTimeMachine,
     required this.onOpenLiked,
     required this.onOpenRecent,
     required this.onOpenLocal,
@@ -919,6 +940,9 @@ class _LibraryQuickGrid extends StatelessWidget {
   /// null = 未登录，隐藏入口。
   final VoidCallback? onOpenFollowMessages;
   final VoidCallback? onOpenVideos;
+
+  /// null = 未登录，隐藏「听歌时光机」入口。
+  final VoidCallback? onOpenTimeMachine;
   final VoidCallback? onOpenLiked;
   final VoidCallback onOpenRecent;
   final VoidCallback onOpenLocal;
@@ -930,133 +954,132 @@ class _LibraryQuickGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return Column(
-      children: [
+    // 所有入口都用同一款卡片（两列、等宽、等高、横排布局）。开关只改变
+    // 入口是否出现及排列顺序，不再让某一行挤成三列紧凑卡，避免同一区域
+    // 出现两种尺寸。
+    final tiles = <Widget>[
+      _QuickHubTile(
+        key: const ValueKey('library-quick-tile-favorite'),
+        icon: Icons.favorite_rounded,
+        // 注意：`/favorite/count` 的 mixsongids 必填非空且语义是按歌曲
+        // 取收藏数，不能无参取用户收藏总数；这里直接展示账号的喜欢数量。
+        title: '收藏',
+        subtitle: '${auth.likedCount} 首',
+        gradientColors: const [Color(0xFFFF85A1), Color(0xFFFF3366)],
+        onTap: onOpenLiked,
+      ),
+      _QuickHubTile(
+        key: const ValueKey('library-quick-tile-recent'),
+        icon: Icons.access_time_filled_rounded,
+        title: '最近',
+        subtitle: '播放历史',
+        gradientColors: const [Color(0xFF70B9FE), Color(0xFF2C7BF6)],
+        onTap: onOpenRecent,
+      ),
+      AnimatedBuilder(
+        animation: localMusic,
+        builder: (context, _) => _QuickHubTile(
+          key: const ValueKey('library-quick-tile-local'),
+          icon: Icons.computer_rounded,
+          title: '本地',
+          subtitle: '${localMusic.songs.length} 首',
+          gradientColors: const [Color(0xFF67E3C8), Color(0xFF00BFA5)],
+          onTap: onOpenLocal,
+        ),
+      ),
+      AnimatedBuilder(
+        animation: downloads,
+        builder: (context, _) => _QuickHubTile(
+          key: const ValueKey('library-quick-tile-downloads'),
+          icon: Icons.download_done_rounded,
+          title: '已下载',
+          subtitle: '${downloads.downloadedSongs.length} 首',
+          gradientColors: const [Color(0xFF81D4FA), Color(0xFF0288D1)],
+          onTap: onOpenDownloads,
+        ),
+      ),
+      // 登录后追加「关注消息 / 视频收藏」入口；未登录时隐藏。
+      if (onOpenFollowMessages != null)
+        _QuickHubTile(
+          key: const ValueKey('library-quick-tile-follow-messages'),
+          icon: Icons.notifications_active_rounded,
+          title: '关注消息',
+          subtitle: '歌手新歌动态',
+          gradientColors: [
+            colorScheme.primary.withValues(alpha: .78),
+            colorScheme.primary,
+          ],
+          onTap: onOpenFollowMessages,
+        ),
+      if (onOpenVideos != null)
+        _QuickHubTile(
+          key: const ValueKey('library-quick-tile-videos'),
+          icon: Icons.video_collection_rounded,
+          title: '视频收藏',
+          subtitle: '收藏与喜欢',
+          gradientColors: [
+            colorScheme.tertiary.withValues(alpha: .78),
+            colorScheme.tertiary,
+          ],
+          onTap: onOpenVideos,
+        ),
+      // 云盘入口位置（设置-外观与个性化-字体与布局可切）：默认留在页面
+      // 底部的「我的云盘」折叠分组；打开开关后作为普通卡片追加到快捷区，
+      // 与其他入口同宽同高，不打乱登录后「关注消息 / 视频收藏」的成对排布。
+      if (onOpenCloud != null)
+        _QuickHubTile(
+          key: const ValueKey('library-quick-tile-cloud'),
+          icon: Icons.cloud_rounded,
+          title: '云盘',
+          subtitle: '云端音乐',
+          gradientColors: const [Color(0xFF68B0FB), Color(0xFF3378FF)],
+          onTap: onOpenCloud,
+        ),
+      // 听歌时光机（概念版同款听歌排行）：放在云盘之后，云盘并入快捷区时
+      // 正好补上末行右半格；仅登录后显示（数据依赖酷狗账号）。
+      if (onOpenTimeMachine != null)
+        _QuickHubTile(
+          key: const ValueKey('library-quick-tile-time-machine'),
+          icon: Icons.hourglass_top_rounded,
+          title: '听歌时光机',
+          subtitle: '听歌排行',
+          gradientColors: const [Color(0xFFB39DDB), Color(0xFF7C4DFF)],
+          onTap: onOpenTimeMachine,
+        ),
+    ];
+
+    // 每行两张等宽卡片。总数为奇数时，末行右侧用空占位撑住列宽，
+    // 最后一张卡片不会被拉成整行宽，仍然与其他卡片一样大。
+    final rows = <Widget>[];
+    for (var i = 0; i < tiles.length; i += 2) {
+      if (i > 0) rows.add(const SizedBox(height: _kQuickGridGap));
+      rows.add(
         Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Expanded(child: tiles[i]),
+            const SizedBox(width: _kQuickGridGap),
             Expanded(
-              child: _QuickHubTile(
-                icon: Icons.favorite_rounded,
-                // 注意：`/favorite/count` 的 mixsongids 必填非空且语义是按歌曲
-                // 取收藏数，不能无参取用户收藏总数；这里直接展示账号的喜欢数量。
-                title: '收藏',
-                subtitle: '${auth.likedCount} 首',
-                gradientColors: const [Color(0xFFFF85A1), Color(0xFFFF3366)],
-                onTap: onOpenLiked,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _QuickHubTile(
-                icon: Icons.access_time_filled_rounded,
-                title: '最近',
-                subtitle: '播放历史',
-                gradientColors: const [Color(0xFF70B9FE), Color(0xFF2C7BF6)],
-                onTap: onOpenRecent,
-              ),
+              child: i + 1 < tiles.length
+                  ? tiles[i + 1]
+                  : const SizedBox.shrink(),
             ),
           ],
         ),
-        const SizedBox(height: 12),
-        // 本地 / 下载（/ 云盘）一排。
-        //
-        // 云盘入口在这里时才是三列：手机宽度下横排 44px 图标 + 文字每格只剩
-        // 约 30px，必溢出，所以三列改用 compact 竖排卡片（issue #45 口径）；
-        // 云盘不在快捷区（默认）时回到改动前的两列横排卡片，间距也从 10 还原
-        // 成 12——「默认还是原来的样子」不只是位置，还有这张卡片的形态。
-        Row(
-          children: [
-            Expanded(
-              child: AnimatedBuilder(
-                animation: localMusic,
-                builder: (context, _) => _QuickHubTile(
-                  compact: onOpenCloud != null,
-                  icon: Icons.computer_rounded,
-                  title: '本地',
-                  subtitle: '${localMusic.songs.length} 首',
-                  gradientColors: const [Color(0xFF67E3C8), Color(0xFF00BFA5)],
-                  onTap: onOpenLocal,
-                ),
-              ),
-            ),
-            SizedBox(width: onOpenCloud != null ? 10 : 12),
-            Expanded(
-              child: AnimatedBuilder(
-                animation: downloads,
-                builder: (context, _) => _QuickHubTile(
-                  compact: onOpenCloud != null,
-                  icon: Icons.download_done_rounded,
-                  title: '已下载',
-                  subtitle: '${downloads.downloadedSongs.length} 首',
-                  gradientColors: const [Color(0xFF81D4FA), Color(0xFF0288D1)],
-                  onTap: onOpenDownloads,
-                ),
-              ),
-            ),
-            if (onOpenCloud != null) ...[
-              const SizedBox(width: 10),
-              Expanded(
-                child: _QuickHubTile(
-                  compact: true,
-                  icon: Icons.cloud_rounded,
-                  title: '云盘',
-                  subtitle: '云端音乐',
-                  gradientColors: const [Color(0xFF68B0FB), Color(0xFF3378FF)],
-                  onTap: onOpenCloud,
-                ),
-              ),
-            ],
-          ],
-        ),
-        // 登录后追加「关注消息 / 视频收藏」入口；未登录时隐藏。
-        if (onOpenFollowMessages != null || onOpenVideos != null) ...[
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              if (onOpenFollowMessages != null)
-                Expanded(
-                  child: _QuickHubTile(
-                    icon: Icons.notifications_active_rounded,
-                    title: '关注消息',
-                    subtitle: '歌手新歌动态',
-                    gradientColors: [
-                      colorScheme.primary.withValues(alpha: .78),
-                      colorScheme.primary,
-                    ],
-                    onTap: onOpenFollowMessages,
-                  ),
-                ),
-              if (onOpenFollowMessages != null && onOpenVideos != null)
-                const SizedBox(width: 12),
-              if (onOpenVideos != null)
-                Expanded(
-                  child: _QuickHubTile(
-                    icon: Icons.video_collection_rounded,
-                    title: '视频收藏',
-                    subtitle: '收藏与喜欢',
-                    gradientColors: [
-                      colorScheme.tertiary.withValues(alpha: .78),
-                      colorScheme.tertiary,
-                    ],
-                    onTap: onOpenVideos,
-                  ),
-                ),
-            ],
-          ),
-        ],
-      ],
-    );
+      );
+    }
+    return Column(children: rows);
   }
 }
 
 class _QuickHubTile extends StatefulWidget {
   const _QuickHubTile({
+    super.key,
     required this.icon,
     required this.title,
     required this.subtitle,
     required this.gradientColors,
     required this.onTap,
-    this.compact = false,
   });
 
   final IconData icon;
@@ -1064,10 +1087,6 @@ class _QuickHubTile extends StatefulWidget {
   final String subtitle;
   final List<Color> gradientColors;
   final VoidCallback? onTap;
-
-  /// 三列紧凑形态（issue #45）：图标在上、文字在下。
-  /// 默认的横向形态在 1/3 屏宽下放不下 44px 图标 + 标题 + 副标题。
-  final bool compact;
 
   @override
   State<_QuickHubTile> createState() => _QuickHubTileState();
@@ -1112,68 +1131,59 @@ class _QuickHubTileState extends State<_QuickHubTile> {
           scale: _isPressed ? 0.95 : (_isHovered ? 1.015 : 1.0),
           duration: const Duration(milliseconds: 140),
           curve: Curves.easeOutCubic,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              // 紧凑三列只在小宽度下竖排；宽窗（桌面「我的」页）每格仍有
-              // 200px+，继续竖排会显得空，回退横向布局。
-              final useCompactLayout =
-                  widget.compact && constraints.maxWidth < 200;
-              final textScale = MediaQuery.textScalerOf(context).scale(1.0);
-              return AnimatedContainer(
-                duration: const Duration(milliseconds: 160),
-                curve: Curves.easeOutCubic,
-                // 两行文字（标题 15 + 副标题 11.5）在大字号下会超过写死的 68：
-                // 「特大」(1.2) 实测溢出 3.2px，车机模式补档后同样会撞上。
-                // 42 × 字号 + 20 内边距在 1.0 时仍取 68，字号变大才真正长高。
-                // 紧凑形态多一个图标行，基准高度另算（同理随字号增长）。
-                height: useCompactLayout
-                    ? math.max(96.0, 52.0 * textScale + 44.0)
-                    : math.max(68.0, 42.0 * textScale + 20.0),
-                padding: useCompactLayout
-                    ? const EdgeInsets.symmetric(horizontal: 10, vertical: 8)
-                    : const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                decoration: BoxDecoration(
-                  color: cardBgColor,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: cardBorderColor,
-                    width: _isHovered ? 1.3 : 1.1,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: isDark
-                          ? Colors.black.withValues(
-                              alpha: _isHovered ? .35 : .20,
-                            )
-                          : (_isHovered
-                              ? const Color(0x18000000)
-                              : const Color(0x0C000000)),
-                      blurRadius: _isHovered ? 14 : 10,
-                      offset: Offset(0, _isHovered ? 4 : 3),
-                    ),
-                  ],
-                ),
-                child: useCompactLayout
-                    ? _buildCompactContent(
-                        theme,
-                        colorScheme,
-                        isDark,
-                        primaryColor,
-                      )
-                    : _buildWideContent(
-                        theme,
-                        colorScheme,
-                        isDark,
-                        primaryColor,
-                      ),
-              );
-            },
+          child: _buildCard(
+            theme,
+            colorScheme,
+            isDark,
+            primaryColor,
+            cardBgColor,
+            cardBorderColor,
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildCard(
+    ThemeData theme,
+    ColorScheme colorScheme,
+    bool isDark,
+    Color primaryColor,
+    Color cardBgColor,
+    Color cardBorderColor,
+  ) {
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 160),
+      curve: Curves.easeOutCubic,
+      // 两行文字（标题 15 + 副标题 11.5）在大字号下会超过写死的 68：
+      // 「特大」(1.2) 实测溢出 3.2px，车机模式补档后同样会撞上。
+      // 42 × 字号 + 20 内边距在 1.0 时仍取 68，字号变大才真正长高。
+      // 快捷区所有卡片共用这一个高度公式，同一字号下严格等高。
+      height: math.max(68.0, 42.0 * textScale + 20.0),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: cardBgColor,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: cardBorderColor,
+          width: _isHovered ? 1.3 : 1.1,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: isDark
+                ? Colors.black.withValues(
+                    alpha: _isHovered ? .35 : .20,
+                  )
+                : (_isHovered
+                    ? const Color(0x18000000)
+                    : const Color(0x0C000000)),
+            blurRadius: _isHovered ? 14 : 10,
+            offset: Offset(0, _isHovered ? 4 : 3),
+          ),
+        ],
+      ),
+      child: _buildContent(theme, colorScheme, isDark, primaryColor),
     );
   }
 
@@ -1210,7 +1220,7 @@ class _QuickHubTileState extends State<_QuickHubTile> {
     );
   }
 
-  Widget _buildWideContent(
+  Widget _buildContent(
     ThemeData theme,
     ColorScheme colorScheme,
     bool isDark,
@@ -1254,49 +1264,6 @@ class _QuickHubTileState extends State<_QuickHubTile> {
               ),
             ],
           ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildCompactContent(
-    ThemeData theme,
-    ColorScheme colorScheme,
-    bool isDark,
-    Color primaryColor,
-  ) {
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildIcon(
-          size: 34,
-          radius: 11,
-          iconSize: 18,
-          isDark: isDark,
-          primaryColor: primaryColor,
-        ),
-        const SizedBox(height: 6),
-        Text(
-          widget.title,
-          style: theme.textTheme.titleSmall?.copyWith(
-            fontWeight: FontWeight.w900,
-            fontSize: 13,
-            letterSpacing: -0.2,
-          ),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        const SizedBox(height: 1),
-        Text(
-          widget.subtitle,
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: colorScheme.onSurfaceVariant,
-            fontSize: 10.5,
-            fontWeight: FontWeight.w500,
-          ),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
         ),
       ],
     );
