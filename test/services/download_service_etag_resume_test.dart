@@ -6,6 +6,7 @@
 // - CDN 忽略 If-Range 仍回 206 且 ETag 变了 → 取消流并从头重下；
 // - 416 删 part + sidecar 重下；取消清理 part + sidecar；
 // - 播放缓存清理与清理路径一并回收 `.etag`。
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -492,6 +493,7 @@ void main() {
     final audio = buildMp3(audioLength: 256 * 1024);
     var cancelRequested = false;
     var sidecarSeenDuringTransfer = false;
+    final cancelGate = Completer<void>();
     final server = _StubServer((req) async {
       final res = req.response;
       res.statusCode = HttpStatus.ok;
@@ -500,7 +502,12 @@ void main() {
       res.headers.contentLength = audio.length;
       res.add(audio.sublist(0, 8192));
       await res.flush();
-      await Future<void>.delayed(const Duration(milliseconds: 120));
+      // 等客户端收到首块并触发取消后再发剩余字节，避免慢机/并发测试时
+      // 服务端先把整包发完、取消晚于流结束导致用例偶发失败。
+      await cancelGate.future.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () {},
+      );
       try {
         res.add(audio.sublist(8192));
         await res.close();
@@ -522,6 +529,7 @@ void main() {
               .whereType<File>()
               .any((f) => f.path.endsWith('.part.etag'));
           service.cancel(service.cacheKeyFor(_song, _quality));
+          if (!cancelGate.isCompleted) cancelGate.complete();
         },
       ),
       throwsA(anything),
