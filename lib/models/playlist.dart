@@ -46,10 +46,12 @@ class PlaylistSummary {
   /// Album id for collected albums from `/user/playlist`
   final String? musiclibId;
 
-  bool get isLikedPlaylist => isDefault == 2 || title.trim() == '我喜欢';
+  bool get isLikedPlaylist =>
+      isDefault != null ? isDefault == 2 : title.trim() == '我喜欢';
 
   /// 酷狗系统「默认收藏」歌单（is_def=1），不可删除，一般不展示。
-  bool get isSystemDefaultCollect => isDefault == 1 || title.trim() == '默认收藏';
+  bool get isSystemDefaultCollect =>
+      isDefault != null ? isDefault == 1 : title.trim() == '默认收藏';
 
   /// `musiclib_id` 是否是可用的专辑 id。
   ///

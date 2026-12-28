@@ -141,6 +141,38 @@ void main() {
     expect(auth.playlists.where((p) => p.isCollectedAlbum), hasLength(1));
   });
 
+  test('翻页中途返回业务失败信封时保留旧列表，不把残缺结果当成功', () async {
+    final client = _FakeAlbumClient()
+      ..playlistHandler = (page, pageSize) {
+        if (page == 1) {
+          return {
+            'userid': 'u1',
+            'status': 1,
+            'error_code': 0,
+            'list_count': 132,
+            'info': [
+              for (var i = 0; i < 100; i++)
+                {
+                  'name': '旧歌单$i',
+                  'global_collection_id': 'gid-$i',
+                  'listid': 'list-$i',
+                  'type': 0,
+                },
+            ],
+          };
+        }
+        return {'status': 0, 'error_code': 20017, 'msg': '登录态已失效'};
+      };
+    final auth = _buildAuth(client)
+      ..playlists = [const PlaylistSummary(id: 'keep', title: '已保存歌单')];
+
+    await auth.collectAlbum(name: '叶惠美', albumId: '2997052', singerId: '3520');
+
+    expect(auth.errorMessage, contains('登录态已失效'));
+    expect(client.playlistCalls, 2);
+    expect(auth.playlists.single.id, 'keep', reason: '残缺页不得覆盖旧列表');
+  });
+
   test('刷新列表为空：保留旧列表，不误报收藏失败', () async {
     final client = _FakeAlbumClient(userPlaylists: const []);
     final auth = _buildAuth(client)

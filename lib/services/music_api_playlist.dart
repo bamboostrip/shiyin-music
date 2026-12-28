@@ -75,6 +75,9 @@ mixin _MusicApiPlaylist on _MusicApiBase {
     final json = asMap(
       await _client.get('/user/playlist', {'page': page, 'pagesize': pageSize}),
     );
+    // Rust 传输层不抛业务失败信封：若某一页 status/error_code 失败却被当成
+    // 正常空页，翻页会提前结束并把前几页残缺列表写进缓存（issue #56 同类）。
+    _ensureWriteSuccess(json, '获取歌单');
     final currentUserId = asString(json['userid']);
     final rawItems = asList(json['info']).whereType<Map<String, dynamic>>();
     final items = rawItems
@@ -385,20 +388,22 @@ mixin _MusicApiPlaylist on _MusicApiBase {
   }
 
   Future<void> createPlaylist(String name, {bool private = false}) async {
-    await _client.post(
+    final raw = await _client.post(
       '/playlist/create',
       query: {'name': name, 'type': private ? 1 : 0},
     );
+    _ensurePlaylistOpSuccess(_asRawMap(raw), '创建');
   }
 
   Future<void> collectPlaylist({
     required String name,
     required String globalCollectionId,
   }) async {
-    await _client.post(
+    final raw = await _client.post(
       '/playlist/add',
       query: {'name': name, 'list_create_gid': globalCollectionId},
     );
+    _ensurePlaylistOpSuccess(_asRawMap(raw), '收藏');
   }
 
   /// 收藏专辑（issue #47）：与收藏歌单同一上游端点，靠
@@ -422,7 +427,8 @@ mixin _MusicApiPlaylist on _MusicApiBase {
   }
 
   Future<void> deletePlaylist(String listId) async {
-    await _client.post('/playlist/del', query: {'listid': listId});
+    final raw = await _client.post('/playlist/del', query: {'listid': listId});
+    _ensurePlaylistOpSuccess(_asRawMap(raw), '删除');
   }
 
   Future<Map<String, dynamic>?> addToPlaylist(String listId, Song song) {
@@ -548,18 +554,7 @@ mixin _MusicApiPlaylist on _MusicApiBase {
   /// 失败时抛错（含服务端 message），调用方回滚乐观状态并提示。
   void _ensurePlaylistOpSuccess(Map<String, dynamic>? resp, String action) {
     if (resp == null) return;
-    final status = resp['status'];
-    final errorCode = resp['error_code'] ?? resp['errcode'];
-    final okStatus = status == null || status == 1 || status == 200;
-    final okCode = errorCode == null || errorCode == 0;
-    if (okStatus && okCode) return;
-    final msg = resp['error'] ?? resp['err'] ?? resp['msg'] ?? resp['message'];
-    final detail = msg is String && msg.trim().isNotEmpty
-        ? '：$msg'
-        : errorCode != null
-        ? '（错误码 $errorCode）'
-        : '';
-    throw ApiException('$action失败$detail');
+    _ensureWriteSuccess(resp, action);
   }
 
   Map<String, Object?> _songAddPayload(Song song) {

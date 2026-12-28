@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shiyin_music/core/api_client.dart' show ApiException;
 import 'package:shiyin_music/core/api_client_interface.dart';
 import 'package:shiyin_music/services/music_api.dart';
 
@@ -179,6 +180,37 @@ void main() {
 
     expect(client.calls.length, 2);
     expect(playlists.length, 100);
+  });
+
+  test('后续页返回业务失败信封时抛错，不把前几页当完整列表返回', () async {
+    final client = _PagedPlaylistClient((page, pageSize) {
+      if (page == 1) {
+        return {
+          'userid': '1',
+          'status': 1,
+          'error_code': 0,
+          'list_count': 132,
+          'info': [for (var i = 0; i < 100; i++) _item(i)],
+        };
+      }
+      return {
+        'status': 0,
+        'error_code': 20017,
+        'msg': '登录态已失效',
+      };
+    });
+
+    await expectLater(
+      MusicApi(client).userPlaylistsAll(),
+      throwsA(
+        isA<ApiException>().having(
+          (error) => error.message,
+          'message',
+          contains('登录态已失效'),
+        ),
+      ),
+    );
+    expect(client.calls.length, 2, reason: '失败页必须立即中止，不能返回前 100 条残缺结果');
   });
 
   test('userPlaylists 单页接口保持只请求一次', () async {

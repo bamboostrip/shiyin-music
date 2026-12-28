@@ -374,4 +374,63 @@ void main() {
       expect(playlist.albumId, '2997052');
     });
   });
+
+  group('系统歌单识别优先权威字段，标题仅作旧数据兜底', () {
+    test('自建歌单命名为“我喜欢”且 is_def=0 时仍属于自建歌单', () {
+      final playlist = PlaylistSummary.fromUser({
+        'name': '我喜欢',
+        'listid': '21',
+        'global_collection_id': 'collection_3_1_21_0',
+        'list_create_gid': 'collection_3_1_21_0',
+        'musiclib_id': 0,
+        'type': 0,
+        'is_def': 0,
+      }, currentUserId: '1');
+
+      expect(playlist.isLikedPlaylist, isFalse);
+      expect(playlist.isCreatedPlaylist, isTrue);
+      expect(playlist.canEditTracks, isTrue);
+    });
+
+    test('自建歌单命名为“默认收藏”且 is_def=0 时不被当作系统收藏', () {
+      final playlist = PlaylistSummary.fromUser({
+        'name': '默认收藏',
+        'listid': '22',
+        'global_collection_id': 'collection_3_1_22_0',
+        'list_create_gid': 'collection_3_1_22_0',
+        'musiclib_id': 0,
+        'type': 0,
+        'is_def': 0,
+      }, currentUserId: '1');
+
+      expect(playlist.isSystemDefaultCollect, isFalse);
+      expect(playlist.isLikedPlaylist, isFalse);
+      expect(playlist.isCreatedPlaylist, isTrue);
+    });
+
+    test('真正的系统歌单以 is_def 为准，不依赖标题', () {
+      const liked = PlaylistSummary(
+        id: 'liked',
+        title: '红心收藏',
+        isDefault: 2,
+      );
+      const defaultCollect = PlaylistSummary(
+        id: 'collect',
+        title: '默认',
+        isDefault: 1,
+      );
+
+      expect(liked.isLikedPlaylist, isTrue);
+      expect(liked.isCreatedPlaylist, isFalse);
+      expect(defaultCollect.isSystemDefaultCollect, isTrue);
+    });
+
+    test('旧缓存缺少 is_default 时仍按标题兜底', () {
+      const legacyLiked = PlaylistSummary(id: 'old_liked', title: '我喜欢');
+      const legacyCollect = PlaylistSummary(id: 'old_collect', title: '默认收藏');
+
+      expect(legacyLiked.isLikedPlaylist, isTrue);
+      expect(legacyCollect.isSystemDefaultCollect, isTrue);
+    });
+  });
 }
