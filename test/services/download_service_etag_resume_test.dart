@@ -491,9 +491,8 @@ void main() {
 
   test('取消下载：清理 .part 与 .etag sidecar', () async {
     final audio = buildMp3(audioLength: 256 * 1024);
-    var cancelRequested = false;
-    var sidecarSeenDuringTransfer = false;
-    final cancelGate = Completer<void>();
+    final requestReceived = Completer<void>();
+    final releaseServer = Completer<void>();
     final server = _StubServer((req) async {
       final res = req.response;
       res.statusCode = HttpStatus.ok;
@@ -502,9 +501,10 @@ void main() {
       res.headers.contentLength = audio.length;
       res.add(audio.sublist(0, 8192));
       await res.flush();
-      // 等客户端收到首块并触发取消后再发剩余字节，避免慢机/并发测试时
-      // 服务端先把整包发完、取消晚于流结束导致用例偶发失败。
-      await cancelGate.future.timeout(
+      if (!requestReceived.isCompleted) requestReceived.complete();
+      // 保持响应不结束，确保取消发生在传输途中；不依赖首块何时送达
+      // onProgress（它们可能被缓冲到服务端关闭响应之后才派发）。
+      await releaseServer.future.timeout(
         const Duration(seconds: 5),
         onTimeout: () {},
       );
@@ -516,34 +516,30 @@ void main() {
     final url = await server.start();
     addTearDown(server.stop);
 
-    await expectLater(
-      service.download(
-        song: _song,
-        quality: _quality,
-        url: url,
-        onProgress: (received, total) {
-          if (cancelRequested) return;
-          cancelRequested = true;
-          sidecarSeenDuringTransfer = downloadDir
-              .listSync()
-              .whereType<File>()
-              .any((f) => f.path.endsWith('.part.etag'));
-          service.cancel(service.cacheKeyFor(_song, _quality));
-          if (!cancelGate.isCompleted) cancelGate.complete();
-        },
-      ),
-      throwsA(anything),
+    // 预置续传断点：取消后 .part 与 .etag 都应被清理，也不应留下成品文件。
+    final partPath = partPathFor(_song, _quality);
+    seedPart(
+      partPath: partPath,
+      bytes: audio.sublist(0, 200),
+      fingerprint: fingerprintFor(url),
+      etag: '"v1"',
     );
+    final future = service.download(
+      song: _song,
+      quality: _quality,
+      url: url,
+      onProgress: (_, _) {},
+    );
+
+    await requestReceived.future.timeout(const Duration(seconds: 5));
+    await service.cancel(service.cacheKeyFor(_song, _quality));
+    if (!releaseServer.isCompleted) releaseServer.complete();
+    await expectLater(future, throwsA(anything));
     // 等桩服务器把剩余分支跑完，避免跨用例悬空写句柄。
     await Future<void>.delayed(const Duration(milliseconds: 180));
 
-    expect(cancelRequested, isTrue);
-    expect(
-      sidecarSeenDuringTransfer,
-      isTrue,
-      reason: '取消前 sidecar 应已随 part 写入',
-    );
     expect(_fileNames(downloadDir), isEmpty);
+    expect(_leftoverTempNames(downloadDir), isEmpty);
   });
 
   test('clearPlayCacheDir：清理过期 part 时一并删 .etag，保留新鲜 part 的 sidecar', () async {
