@@ -170,6 +170,30 @@ double _commentImageAspect(CommentImage image) {
   return (width / height).clamp(0.6, 1.8);
 }
 
+/// 缩略图等比解码框：保证短边不小于 [shortSide]（长边封顶 1024 控制内存）。
+///
+/// 方形缩略图用 BoxFit.cover 展示时，若只按正方形上限 fit，横图/竖图的短边
+/// 会被压得很小（例如 16:9 横图短边只剩约一半），放大回填格子后发糊。
+({int width, int height}) _commentImageDecodeBox(
+  CommentImage image,
+  int shortSide,
+) {
+  final width = image.width ?? 0;
+  final height = image.height ?? 0;
+  if (width <= 0 || height <= 0) {
+    return (width: shortSide, height: shortSide);
+  }
+  final aspect = (width / height).clamp(0.2, 5.0);
+  final longRatio = aspect >= 1 ? aspect : 1 / aspect;
+  final longSide = (shortSide * longRatio)
+      .round()
+      .clamp(shortSide, 1024)
+      .toInt();
+  return aspect >= 1
+      ? (width: longSide, height: shortSide)
+      : (width: shortSide, height: longSide);
+}
+
 typedef _OpenCommentImages =
     void Function(List<CommentImage> images, int initialIndex);
 
@@ -1817,7 +1841,10 @@ class _CommentImageThumb extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final decode = decodeSizeFor(width > height ? width : height);
+    final decodeBox = _commentImageDecodeBox(
+      image,
+      decodeSizeFor(width > height ? width : height),
+    );
     return Semantics(
       button: true,
       container: true,
@@ -1835,8 +1862,8 @@ class _CommentImageThumb extends StatelessWidget {
               child: RetryableNetworkImage(
                 url: image.url!.trim(),
                 fit: BoxFit.cover,
-                cacheWidth: decode,
-                cacheHeight: decode,
+                cacheWidth: decodeBox.width,
+                cacheHeight: decodeBox.height,
                 cachePolicy: ResizeImagePolicy.fit,
                 useDiskCache: false,
                 errorBuilder: (_, error, _) {
@@ -1924,6 +1951,33 @@ class _CommentImageViewerState extends State<_CommentImageViewer> {
     initialPage: widget.initialIndex,
   );
   late int _index = widget.initialIndex;
+  int? _decode;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _decode ??= _resolveDecode(MediaQuery.of(context));
+  }
+
+  /// 全屏预览按屏幕物理像素解码（上限 2048 控制内存），且只在进入时算一次：
+  /// 桌面拖拽改窗/系统栏变化若每帧改变解码尺寸，会不断换 provider 重新下载
+  /// 图片（评论图不走磁盘缓存）。
+  int _resolveDecode(MediaQueryData media) {
+    final physicalLongestSide =
+        math.max(media.size.width, media.size.height) * media.devicePixelRatio;
+    return physicalLongestSide.round().clamp(600, 2048).toInt();
+  }
+
+  void _goToPage(int target) {
+    if (target < 0 || target >= widget.images.length) return;
+    setState(() => _index = target);
+    if (!_pageController.hasClients) return;
+    _pageController.animateToPage(
+      target,
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
+    );
+  }
 
   @override
   void dispose() {
@@ -1933,16 +1987,15 @@ class _CommentImageViewerState extends State<_CommentImageViewer> {
 
   @override
   Widget build(BuildContext context) {
-    final media = MediaQuery.of(context);
-    final physicalLongestSide =
-        math.max(media.size.width, media.size.height) * media.devicePixelRatio;
-    // 全屏预览按屏幕物理像素解码（上限 2048 控制内存），而不是复用封面
-    // 的 600 档位——否则在大屏上放大后明显发糊。
-    final decode = physicalLongestSide.round().clamp(600, 2048).toInt();
+    final decode = _decode ?? _resolveDecode(MediaQuery.of(context));
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): () =>
             Navigator.of(context).maybePop(),
+        const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+            _goToPage(_index - 1),
+        const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+            _goToPage(_index + 1),
       },
       child: Focus(
         autofocus: true,

@@ -121,6 +121,10 @@ void main() {
       thumbResizes.every((resize) => resize.policy == ResizeImagePolicy.fit),
       isTrue,
     );
+    expect(thumbResizes.length, 2);
+    // 竖图解码框高大于宽、横图宽大于高，保证 cover 裁剪时短边分辨率充足。
+    expect(thumbResizes[0].height!, greaterThan(thumbResizes[0].width!));
+    expect(thumbResizes[1].width!, greaterThan(thumbResizes[1].height!));
     expect(_thumbLabel('查看评论图片 1/2'), findsOneWidget);
     expect(_thumbLabel('查看评论图片 2/2'), findsOneWidget);
 
@@ -140,6 +144,23 @@ void main() {
       ),
       isTrue,
     );
+
+    // 方向键翻页，不被全局快进/切歌快捷键抢占。
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(find.text('2/2'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('1/2'), findsOneWidget);
+
+    // 窗口尺寸变化不应改变已打开预览的解码尺寸（避免反复重新下载）。
+    final decodeBeforeResize = viewerResizes.first.width;
+    tester.view.physicalSize = const Size(1600, 1200);
+    addTearDown(tester.view.reset);
+    await tester.pumpAndSettle();
+    final resizedViewerImages = _resizeImages(tester);
+    expect(resizedViewerImages, isNotEmpty);
+    expect(resizedViewerImages.first.width, decodeBeforeResize);
 
     // 未放大时水平滑动应交给 PageView 翻页。
     await tester.drag(find.byType(PageView), const Offset(-400, 0));
