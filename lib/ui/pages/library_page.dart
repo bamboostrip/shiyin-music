@@ -9,6 +9,7 @@ import '../../controllers/auth_controller.dart';
 import '../../controllers/download_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
+import '../../models/library_layout.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
 import '../widgets/app_dialog.dart';
@@ -17,14 +18,12 @@ import '../widgets/artwork.dart';
 import '../widgets/toast.dart';
 import 'cloud_drive_page.dart';
 import 'downloaded_songs_page.dart';
-import 'follow_message_page.dart';
 import 'library_section_controller.dart';
 import 'playback_history_page.dart';
 import 'playlist_detail_page.dart';
 import 'settings_page.dart';
 import 'local_songs_page.dart';
 import 'time_machine_page.dart';
-import 'video_collection_page.dart';
 import '../../controllers/local_music_controller.dart';
 import '../../core/pinyin_utils.dart';
 
@@ -140,6 +139,7 @@ class LibraryPageState extends State<LibraryPage> {
     }
     _exitMultiSelect();
   }
+
   // 歌单排序模式
   _PlaylistSortMode _sortMode = _PlaylistSortMode.defaultOrder;
 
@@ -170,31 +170,6 @@ class LibraryPageState extends State<LibraryPage> {
           api: widget.api,
           auth: widget.auth,
           player: widget.player,
-        ),
-      ),
-    );
-  }
-
-  /// 打开关注消息页（登录后可用）。
-  void _openFollowMessages() {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => FollowMessagePage(
-          api: widget.api,
-          auth: widget.auth,
-          player: widget.player,
-        ),
-      ),
-    );
-  }
-
-  /// 打开视频收藏 / 喜欢页（登录后可用）。
-  void _openVideoCollection() {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => VideoCollectionPage(
-          api: widget.api,
-          auth: widget.auth,
         ),
       ),
     );
@@ -304,9 +279,9 @@ class LibraryPageState extends State<LibraryPage> {
               children: [
                 Text(
                   '排序方式',
-                  style: Theme.of(sheetContext).textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w900,
-                      ),
+                  style: Theme.of(
+                    sheetContext,
+                  ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w900),
                 ),
                 const SizedBox(height: 12),
                 Material(
@@ -326,8 +301,9 @@ class LibraryPageState extends State<LibraryPage> {
                           Divider(
                             height: 1,
                             indent: 16,
-                            color: colorScheme.outlineVariant
-                                .withValues(alpha: .3),
+                            color: colorScheme.outlineVariant.withValues(
+                              alpha: .3,
+                            ),
                           ),
                       ],
                     ],
@@ -450,6 +426,10 @@ class LibraryPageState extends State<LibraryPage> {
             ]),
             builder: (context, _) {
               final loggedIn = _authIsLoggedIn();
+              // 「我的」页布局：概念版分组（云盘、时光机做成可折叠分组）
+              // 或顶部卡片（云盘、时光机并入快捷卡片网格）。
+              final conceptLayout =
+                  widget.theme.libraryLayout == LibraryLayout.concept;
               final created = widget.auth.createdPlaylists;
               final collected = widget.auth.collectedPlaylists;
               final albums = widget.auth.collectedAlbums;
@@ -476,14 +456,17 @@ class LibraryPageState extends State<LibraryPage> {
                                   ),
                             ),
                           ),
-                          if (!(_isLandscape(context) && widget.theme.carModeEnabled))
+                          if (!(_isLandscape(context) &&
+                              widget.theme.carModeEnabled))
                             IconButton(
                               tooltip: '设置',
                               mouseCursor: SystemMouseCursors.click,
                               onPressed: _openSettings,
                               icon: const Icon(Icons.settings_rounded),
                               iconSize: 22,
-                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.onSurfaceVariant,
                               visualDensity: VisualDensity.compact,
                             ),
                         ],
@@ -525,8 +508,8 @@ class LibraryPageState extends State<LibraryPage> {
                     ),
                   ),
 
-                  // 3. 统一两列快捷卡片网格（收藏、最近、本地、已下载；登录后追加
-                  //    关注消息 / 视频收藏 / 听歌时光机，设置开启云盘并入后再追加云盘）。
+                  // 3. 统一两列快捷卡片网格：固定四张（收藏、最近、本地、已下载）；
+                  //    卡片布局下再追加云盘与听歌时光机（后者仅登录后显示）。
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(18, 16, 18, 0),
@@ -534,11 +517,9 @@ class LibraryPageState extends State<LibraryPage> {
                         auth: widget.auth,
                         downloads: widget.downloads,
                         localMusic: widget.localMusic,
-                        onOpenFollowMessages: loggedIn
-                            ? _openFollowMessages
+                        onOpenTimeMachine: loggedIn && !conceptLayout
+                            ? _openTimeMachine
                             : null,
-                        onOpenVideos: loggedIn ? _openVideoCollection : null,
-                        onOpenTimeMachine: loggedIn ? _openTimeMachine : null,
                         onOpenLiked: widget.auth.likedPlaylist == null
                             ? null
                             : () => _openPlaylist(widget.auth.likedPlaylist!),
@@ -570,17 +551,45 @@ class LibraryPageState extends State<LibraryPage> {
                             ),
                           ),
                         ),
-                        // 云盘入口位置（设置-外观与个性化-字体与布局可切）：
-                        // 默认留在页面底部的「我的云盘」折叠分组（issue #45
-                        // 之前的原形态）；打开开关后才前移到快捷网格。
-                        onOpenCloud: widget.theme.libraryCloudInQuickGrid
-                            ? _openCloudDrive
-                            : null,
+                        // 云盘入口：概念版布局在下方独立折叠分组，卡片布局
+                        // 才并入顶部快捷网格。
+                        onOpenCloud: conceptLayout ? null : _openCloudDrive,
                       ),
                     ),
                   ),
 
                   const SliverToBoxAdapter(child: SizedBox(height: 20)),
+
+                  // 概念版布局：听歌时光机做成与歌单分组同款的可折叠分组
+                  // （仅登录后显示；卡片布局下它在顶部快捷网格里）。
+                  if (conceptLayout && loggedIn) ...[
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        child: _CollapsibleSection(
+                          title: '听歌时光机',
+                          isExpanded: _sections.timeMachineExpanded,
+                          onToggle: () => _sections.setTimeMachineExpanded(
+                            !_sections.timeMachineExpanded,
+                          ),
+                          child: _LibraryEntrySectionCard(
+                            key: const ValueKey('library-section-time-machine'),
+                            icon: Icons.hourglass_top_rounded,
+                            title: '听歌时光机',
+                            subtitle: '我的听歌排行',
+                            gradientColors: const [
+                              Color(0xFFB39DDB),
+                              Color(0xFF7C4DFF),
+                            ],
+                            onTap: _openTimeMachine,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SliverToBoxAdapter(
+                      child: SizedBox(height: _kSectionGap),
+                    ),
+                  ],
 
                   // 4. 折叠分组 1：我创建的歌单
                   SliverToBoxAdapter(
@@ -591,7 +600,8 @@ class LibraryPageState extends State<LibraryPage> {
                         count: created.length,
                         isExpanded: _sections.createdExpanded,
                         onToggle: () => _sections.setCreatedExpanded(
-                            !_sections.createdExpanded),
+                          !_sections.createdExpanded,
+                        ),
                         trailingActions: [
                           IconButton(
                             icon: const Icon(Icons.add_rounded, size: 20),
@@ -616,7 +626,8 @@ class LibraryPageState extends State<LibraryPage> {
                                   _MultiSelectBar(
                                     selectedCount: _selectedIds.length,
                                     onCancel: _exitMultiSelect,
-                                    onDelete: () => _deleteSelected(sortedCreated),
+                                    onDelete: () =>
+                                        _deleteSelected(sortedCreated),
                                   ),
                                   _PlaylistGroup(
                                     playlists: sortedCreated,
@@ -628,18 +639,23 @@ class LibraryPageState extends State<LibraryPage> {
                                 ],
                               )
                             : (sortedCreated.isEmpty
-                                ? const _EmptyGroup()
-                                : _PlaylistGroup(
-                                    playlists: sortedCreated,
-                                    onOpen: _openPlaylist,
-                                    onLongPress: (playlist) =>
-                                        _enterMultiSelect('created', playlist),
-                                  )),
+                                  ? const _EmptyGroup()
+                                  : _PlaylistGroup(
+                                      playlists: sortedCreated,
+                                      onOpen: _openPlaylist,
+                                      onLongPress: (playlist) =>
+                                          _enterMultiSelect(
+                                            'created',
+                                            playlist,
+                                          ),
+                                    )),
                       ),
                     ),
                   ),
 
-                  const SliverToBoxAdapter(child: SizedBox(height: _kSectionGap)),
+                  const SliverToBoxAdapter(
+                    child: SizedBox(height: _kSectionGap),
+                  ),
 
                   // 5. 折叠分组 2：我收藏的歌单
                   SliverToBoxAdapter(
@@ -650,7 +666,8 @@ class LibraryPageState extends State<LibraryPage> {
                         count: collected.length,
                         isExpanded: _sections.collectedExpanded,
                         onToggle: () => _sections.setCollectedExpanded(
-                            !_sections.collectedExpanded),
+                          !_sections.collectedExpanded,
+                        ),
                         child: sortedCollected.isEmpty
                             ? const _EmptyGroup()
                             : _PlaylistGroup(
@@ -663,7 +680,9 @@ class LibraryPageState extends State<LibraryPage> {
 
                   // 6. 折叠分组 3：收藏的专辑（若有或需要展示）
                   if (albums.isNotEmpty) ...[
-                    const SliverToBoxAdapter(child: SizedBox(height: _kSectionGap)),
+                    const SliverToBoxAdapter(
+                      child: SizedBox(height: _kSectionGap),
+                    ),
                     SliverToBoxAdapter(
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 18),
@@ -672,7 +691,8 @@ class LibraryPageState extends State<LibraryPage> {
                           count: albums.length,
                           isExpanded: _sections.albumsExpanded,
                           onToggle: () => _sections.setAlbumsExpanded(
-                              !_sections.albumsExpanded),
+                            !_sections.albumsExpanded,
+                          ),
                           child: sortedAlbums.isEmpty
                               ? const _EmptyGroup()
                               : _PlaylistGroup(
@@ -684,20 +704,29 @@ class LibraryPageState extends State<LibraryPage> {
                     ),
                   ],
 
-                  // 7. 折叠分组 4：我的云盘。
-                  // 默认位置（issue #45 把它前移到快捷网格，这里做成可选：
-                  // 关掉开关就回到改动前的底部折叠分组）。
-                  if (!widget.theme.libraryCloudInQuickGrid) ...[
-                    const SliverToBoxAdapter(child: SizedBox(height: _kSectionGap)),
+                  // 7. 折叠分组：我的云盘（概念版布局；卡片布局下在快捷网格）。
+                  if (conceptLayout) ...[
+                    const SliverToBoxAdapter(
+                      child: SizedBox(height: _kSectionGap),
+                    ),
                     SliverToBoxAdapter(
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 18),
                         child: _CollapsibleSection(
                           title: '我的云盘',
                           isExpanded: _sections.cloudExpanded,
-                          onToggle: () => _sections
-                              .setCloudExpanded(!_sections.cloudExpanded),
-                          child: _CloudDriveSectionItem(
+                          onToggle: () => _sections.setCloudExpanded(
+                            !_sections.cloudExpanded,
+                          ),
+                          child: _LibraryEntrySectionCard(
+                            key: const ValueKey('library-section-cloud'),
+                            icon: Icons.cloud_rounded,
+                            title: '云盘音乐',
+                            subtitle: '随时随地，同步云端音乐资产',
+                            gradientColors: const [
+                              Color(0xFF68B0FB),
+                              Color(0xFF3378FF),
+                            ],
                             onTap: _openCloudDrive,
                           ),
                         ),
@@ -749,7 +778,9 @@ class _UserProfileHeader extends StatelessWidget {
                     shape: BoxShape.circle,
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withValues(alpha: isDark ? .35 : .08),
+                        color: Colors.black.withValues(
+                          alpha: isDark ? .35 : .08,
+                        ),
                         blurRadius: 10,
                         offset: const Offset(0, 3),
                       ),
@@ -834,13 +865,17 @@ class _UserProfileHeader extends StatelessWidget {
                         shape: BoxShape.circle,
                         color: auth.isLoggedIn
                             ? const Color(0xFF4CAF50)
-                            : colorScheme.onSurfaceVariant.withValues(alpha: .45),
+                            : colorScheme.onSurfaceVariant.withValues(
+                                alpha: .45,
+                              ),
                       ),
                     ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        hasVip && expiry != null ? expiry : (auth.isLoggedIn ? '已登录' : '未登录'),
+                        hasVip && expiry != null
+                            ? expiry
+                            : (auth.isLoggedIn ? '已登录' : '未登录'),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall?.copyWith(
@@ -881,8 +916,12 @@ class _VipBadge extends StatelessWidget {
     final borderColor = isDark
         ? const Color(0xFFFFE2A6).withValues(alpha: .32)
         : const Color(0xFFEAD9AE);
-    final textColor = isDark ? const Color(0xFFFFE2A6) : const Color(0xFF7A5D2E);
-    final iconColor = isDark ? const Color(0xFFFFD68A) : const Color(0xFFC2984A);
+    final textColor = isDark
+        ? const Color(0xFFFFE2A6)
+        : const Color(0xFF7A5D2E);
+    final iconColor = isDark
+        ? const Color(0xFFFFD68A)
+        : const Color(0xFFC2984A);
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
@@ -923,8 +962,6 @@ class _LibraryQuickGrid extends StatelessWidget {
     required this.auth,
     required this.downloads,
     required this.localMusic,
-    required this.onOpenFollowMessages,
-    required this.onOpenVideos,
     required this.onOpenTimeMachine,
     required this.onOpenLiked,
     required this.onOpenRecent,
@@ -937,26 +974,20 @@ class _LibraryQuickGrid extends StatelessWidget {
   final DownloadController downloads;
   final LocalMusicController localMusic;
 
-  /// null = 未登录，隐藏入口。
-  final VoidCallback? onOpenFollowMessages;
-  final VoidCallback? onOpenVideos;
-
-  /// null = 未登录，隐藏「听歌时光机」入口。
+  /// null = 不显示「听歌时光机」入口（未登录，或概念版分组布局）。
   final VoidCallback? onOpenTimeMachine;
   final VoidCallback? onOpenLiked;
   final VoidCallback onOpenRecent;
   final VoidCallback onOpenLocal;
   final VoidCallback onOpenDownloads;
 
-  /// null = 云盘入口不在快捷网格（默认，留在页面底部的折叠分组里）。
+  /// null = 云盘入口不在快捷网格（概念版分组布局，在下方独立分组里）。
   final VoidCallback? onOpenCloud;
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    // 所有入口都用同一款卡片（两列、等宽、等高、横排布局）。开关只改变
-    // 入口是否出现及排列顺序，不再让某一行挤成三列紧凑卡，避免同一区域
-    // 出现两种尺寸。
+    // 所有入口都用同一款卡片（两列、等宽、等高、横排布局）。布局设置只
+    // 改变入口是否出现及排列顺序，避免同一区域出现两种尺寸。
     final tiles = <Widget>[
       _QuickHubTile(
         key: const ValueKey('library-quick-tile-favorite'),
@@ -998,34 +1029,8 @@ class _LibraryQuickGrid extends StatelessWidget {
           onTap: onOpenDownloads,
         ),
       ),
-      // 登录后追加「关注消息 / 视频收藏」入口；未登录时隐藏。
-      if (onOpenFollowMessages != null)
-        _QuickHubTile(
-          key: const ValueKey('library-quick-tile-follow-messages'),
-          icon: Icons.notifications_active_rounded,
-          title: '关注消息',
-          subtitle: '歌手新歌动态',
-          gradientColors: [
-            colorScheme.primary.withValues(alpha: .78),
-            colorScheme.primary,
-          ],
-          onTap: onOpenFollowMessages,
-        ),
-      if (onOpenVideos != null)
-        _QuickHubTile(
-          key: const ValueKey('library-quick-tile-videos'),
-          icon: Icons.video_collection_rounded,
-          title: '视频收藏',
-          subtitle: '收藏与喜欢',
-          gradientColors: [
-            colorScheme.tertiary.withValues(alpha: .78),
-            colorScheme.tertiary,
-          ],
-          onTap: onOpenVideos,
-        ),
-      // 云盘入口位置（设置-外观与个性化-字体与布局可切）：默认留在页面
-      // 底部的「我的云盘」折叠分组；打开开关后作为普通卡片追加到快捷区，
-      // 与其他入口同宽同高，不打乱登录后「关注消息 / 视频收藏」的成对排布。
+      // 顶部卡片布局：云盘与听歌时光机作为普通卡片追加到快捷区，与其他
+      // 入口同宽同高；两者在末行成对（未登录时只有云盘，末行右半格留空）。
       if (onOpenCloud != null)
         _QuickHubTile(
           key: const ValueKey('library-quick-tile-cloud'),
@@ -1035,8 +1040,7 @@ class _LibraryQuickGrid extends StatelessWidget {
           gradientColors: const [Color(0xFF68B0FB), Color(0xFF3378FF)],
           onTap: onOpenCloud,
         ),
-      // 听歌时光机（概念版同款听歌排行）：放在云盘之后，云盘并入快捷区时
-      // 正好补上末行右半格；仅登录后显示（数据依赖酷狗账号）。
+      // 听歌时光机（概念版同款听歌排行）：仅登录后显示（数据依赖酷狗账号）。
       if (onOpenTimeMachine != null)
         _QuickHubTile(
           key: const ValueKey('library-quick-tile-time-machine'),
@@ -1105,18 +1109,16 @@ class _QuickHubTileState extends State<_QuickHubTile> {
     final primaryColor = widget.gradientColors.last;
     final cardBgColor = isDark
         ? (_isHovered
-            ? Colors.white.withValues(alpha: .10)
-            : Colors.white.withValues(alpha: .06))
-        : (_isHovered
-            ? Colors.white
-            : Colors.white.withValues(alpha: .85));
+              ? Colors.white.withValues(alpha: .10)
+              : Colors.white.withValues(alpha: .06))
+        : (_isHovered ? Colors.white : Colors.white.withValues(alpha: .85));
     final cardBorderColor = isDark
         ? (_isHovered
-            ? Colors.white.withValues(alpha: .24)
-            : Colors.white.withValues(alpha: .12))
+              ? Colors.white.withValues(alpha: .24)
+              : Colors.white.withValues(alpha: .12))
         : (_isHovered
-            ? primaryColor.withValues(alpha: .35)
-            : Colors.white.withValues(alpha: .92));
+              ? primaryColor.withValues(alpha: .35)
+              : Colors.white.withValues(alpha: .92));
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -1172,12 +1174,10 @@ class _QuickHubTileState extends State<_QuickHubTile> {
         boxShadow: [
           BoxShadow(
             color: isDark
-                ? Colors.black.withValues(
-                    alpha: _isHovered ? .35 : .20,
-                  )
+                ? Colors.black.withValues(alpha: _isHovered ? .35 : .20)
                 : (_isHovered
-                    ? const Color(0x18000000)
-                    : const Color(0x0C000000)),
+                      ? const Color(0x18000000)
+                      : const Color(0x0C000000)),
             blurRadius: _isHovered ? 14 : 10,
             offset: Offset(0, _isHovered ? 4 : 3),
           ),
@@ -1207,9 +1207,7 @@ class _QuickHubTileState extends State<_QuickHubTile> {
         boxShadow: [
           BoxShadow(
             color: primaryColor.withValues(
-              alpha: _isHovered
-                  ? (isDark ? .55 : .40)
-                  : (isDark ? .40 : .30),
+              alpha: _isHovered ? (isDark ? .55 : .40) : (isDark ? .40 : .30),
             ),
             blurRadius: _isHovered ? 10 : 8,
             offset: const Offset(0, 3),
@@ -1429,17 +1427,13 @@ class _SortOptionTile extends StatelessWidget {
               child: Text(
                 label,
                 style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                      color: selected ? colorScheme.primary : null,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    ),
+                  color: selected ? colorScheme.primary : null,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                ),
               ),
             ),
             if (selected)
-              Icon(
-                Icons.check_rounded,
-                size: 20,
-                color: colorScheme.primary,
-              ),
+              Icon(Icons.check_rounded, size: 20, color: colorScheme.primary),
           ],
         ),
       ),
@@ -1447,15 +1441,24 @@ class _SortOptionTile extends StatelessWidget {
   }
 }
 
-// --- 5. 云盘独立列表项组件 (Cloud Drive Section Item) ---
+// --- 5. 分组入口卡片（云盘 / 听歌时光机）---
 
-/// 「我的云盘」折叠分组里的入口卡片（云盘入口的默认位置）。
-///
-/// issue #45 曾把这个入口前移到顶部快捷网格；现在改为设置项
-/// （`ThemeController.libraryCloudInQuickGrid`），默认仍回到这里。
-class _CloudDriveSectionItem extends StatelessWidget {
-  const _CloudDriveSectionItem({required this.onTap});
+/// 折叠分组里的入口卡片：与歌单行同款的玻璃底、左侧渐变图标、标题副标题
+/// 与右箭头。概念版布局下「我的云盘」与「听歌时光机」共用这款样式。
+class _LibraryEntrySectionCard extends StatelessWidget {
+  const _LibraryEntrySectionCard({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.gradientColors,
+    required this.onTap,
+  });
 
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final List<Color> gradientColors;
   final VoidCallback onTap;
 
   @override
@@ -1482,26 +1485,23 @@ class _CloudDriveSectionItem extends StatelessWidget {
                   width: 44,
                   height: 44,
                   decoration: BoxDecoration(
-                    gradient: const LinearGradient(
+                    gradient: LinearGradient(
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
-                      colors: [Color(0xFF68B0FB), Color(0xFF3378FF)],
+                      colors: gradientColors,
                     ),
                     borderRadius: BorderRadius.circular(12),
                     boxShadow: [
                       BoxShadow(
-                        color: const Color(0xFF3378FF)
-                            .withValues(alpha: isDark ? .40 : .30),
+                        color: gradientColors.last.withValues(
+                          alpha: isDark ? .40 : .30,
+                        ),
                         blurRadius: 8,
                         offset: const Offset(0, 3),
                       ),
                     ],
                   ),
-                  child: const Icon(
-                    Icons.cloud_rounded,
-                    color: Colors.white,
-                    size: 22,
-                  ),
+                  child: Icon(icon, color: Colors.white, size: 22),
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -1509,7 +1509,7 @@ class _CloudDriveSectionItem extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '云盘音乐',
+                        title,
                         style: theme.textTheme.titleSmall?.copyWith(
                           fontWeight: FontWeight.w800,
                           fontSize: 15,
@@ -1517,7 +1517,9 @@ class _CloudDriveSectionItem extends StatelessWidget {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '随时随地，同步云端音乐资产',
+                        subtitle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodyMedium?.copyWith(
                           color: colorScheme.onSurfaceVariant,
                           fontSize: 12,
@@ -1568,18 +1570,16 @@ class _MultiSelectBar extends StatelessWidget {
           Expanded(
             child: Text(
               '已选中 $selectedCount 项',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
+              style: Theme.of(
+                context,
+              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
             ),
           ),
           FilledButton.tonalIcon(
             onPressed: selectedCount > 0 ? onDelete : null,
             icon: const Icon(Icons.delete_outline_rounded, size: 18),
             label: const Text('删除'),
-            style: FilledButton.styleFrom(
-              foregroundColor: colorScheme.error,
-            ),
+            style: FilledButton.styleFrom(foregroundColor: colorScheme.error),
           ),
         ],
       ),
@@ -1664,7 +1664,8 @@ class _PlaylistGroup extends StatelessWidget {
             child: _PlaylistRow(
               borderRadius: BorderRadius.circular(AppRadius.lg),
               playlist: playlists[i],
-              selected: multiSelectMode && selectedIds.contains(playlists[i].id),
+              selected:
+                  multiSelectMode && selectedIds.contains(playlists[i].id),
               multiSelectMode: multiSelectMode,
               onTap: multiSelectMode
                   ? () => onTapInMultiSelect?.call(playlists[i])
@@ -1686,7 +1687,8 @@ class _PlaylistGroup extends StatelessWidget {
             _PlaylistRow(
               borderRadius: BorderRadius.circular(AppRadius.md),
               playlist: playlists[i],
-              selected: multiSelectMode && selectedIds.contains(playlists[i].id),
+              selected:
+                  multiSelectMode && selectedIds.contains(playlists[i].id),
               multiSelectMode: multiSelectMode,
               onTap: multiSelectMode
                   ? () => onTapInMultiSelect?.call(playlists[i])
@@ -1919,8 +1921,8 @@ class _CreatePlaylistDialogState extends State<_CreatePlaylistDialog> {
                 color: _focused
                     ? colorScheme.primary.withValues(alpha: 0.6)
                     : (isDark
-                        ? colorScheme.outlineVariant.withValues(alpha: 0.5)
-                        : const Color(0xFFE2E5EA)),
+                          ? colorScheme.outlineVariant.withValues(alpha: 0.5)
+                          : const Color(0xFFE2E5EA)),
                 width: _focused ? 1.4 : 1,
               ),
             ),
@@ -1932,9 +1934,9 @@ class _CreatePlaylistDialogState extends State<_CreatePlaylistDialog> {
               textInputAction: TextInputAction.done,
               textAlignVertical: TextAlignVertical.center,
               style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w500,
-                  ),
+                fontSize: 15,
+                fontWeight: FontWeight.w500,
+              ),
               decoration: InputDecoration(
                 hintText: '请输入歌单名称',
                 hintStyle: TextStyle(

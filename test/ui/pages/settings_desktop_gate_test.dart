@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shiyin_music/controllers/auth_controller.dart';
 import 'package:shiyin_music/controllers/player_controller.dart';
 import 'package:shiyin_music/controllers/theme_controller.dart';
+import 'package:shiyin_music/models/library_layout.dart';
 import 'package:shiyin_music/models/music_models.dart' hide formatDuration;
 import 'package:shiyin_music/services/desktop_system_integration.dart';
 import 'package:shiyin_music/services/music_api.dart';
@@ -509,6 +510,7 @@ class _FakePlayer extends ChangeNotifier implements PlayerController {
   /// 车机播放页版式（issue #42）：本文件用例不验证版式，用默认沉浸即可。
   @override
   CarPlayerLayout carPlayerLayout = CarPlayerLayout.immersive;
+
   /// 歌词样式设置（issue #42）：本文件用例不验证样式，用默认值即可。
   @override
   LyricAppearance lyricAppearance = LyricAppearance.defaults;
@@ -661,12 +663,12 @@ class _FakeTheme extends ChangeNotifier implements ThemeController {
   @override
   StartupPage startupPage = StartupPage.recommended;
 
-  // 「云盘入口并入快捷区」开关读取该 getter（默认关闭 = 底部折叠分组）。
+  // 「我的」页布局设置项读取该 getter（默认概念版分组）。
   @override
-  bool get libraryCloudInQuickGrid => false;
+  LibraryLayout get libraryLayout => LibraryLayout.concept;
 
   @override
-  Future<void> setLibraryCloudInQuickGrid(bool enabled) async {}
+  Future<void> setLibraryLayout(LibraryLayout layout) async {}
 
   @override
   Color get seedColor => const Color(0xFF5B6CF9);

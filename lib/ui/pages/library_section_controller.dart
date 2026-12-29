@@ -5,7 +5,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../services/prefs_write.dart';
 
-/// 「我的」页四个歌单分组折叠状态的持久化键。
+/// 「我的」页各分组（听歌时光机 / 歌单 / 收藏的专辑 / 我的云盘）折叠状态的
+/// 持久化键。
 ///
 /// **设备级、不按账号隔离**（issue #43 的多账号评估结论）：
 /// 折叠状态是「我怎么看这个页面」的布局习惯，与 `playback_state`、
@@ -30,7 +31,8 @@ Map<String, bool>? _cachedState;
 
 /// 「我的」页分组折叠状态的记忆控制器（issue #43）。
 ///
-/// 四个分组（我创建的歌单 / 我收藏的歌单 / 收藏的专辑 / 我的云盘）的
+/// 五个分组（听歌时光机 / 我创建的歌单 / 我收藏的歌单 / 收藏的专辑 /
+/// 我的云盘）的
 /// 展开状态原先写死在页面字段里，每次冷启动都会回到默认值。本控制器：
 /// - 冷启动 [load] 读回上次状态；
 /// - 每次切换 [setXxxExpanded] 立即落盘（一次一个 JSON 值，避免
@@ -40,6 +42,7 @@ class LibrarySectionController extends ChangeNotifier {
   bool _collectedExpanded = true;
   bool _albumsExpanded = false;
   bool _cloudExpanded = true;
+  bool _timeMachineExpanded = true;
 
   /// 页面可能在 [load] 的 prefs future 完成前就销毁：迟到的读盘结果
   /// 不能再改状态或 notifyListeners（会命中 used-after-disposed 断言）。
@@ -55,6 +58,7 @@ class LibrarySectionController extends ChangeNotifier {
   bool get collectedExpanded => _collectedExpanded;
   bool get albumsExpanded => _albumsExpanded;
   bool get cloudExpanded => _cloudExpanded;
+  bool get timeMachineExpanded => _timeMachineExpanded;
 
   /// 启动阶段（runApp 之前）预读一次折叠状态，填进进程级缓存。
   ///
@@ -130,6 +134,8 @@ class LibrarySectionController extends ChangeNotifier {
     _collectedExpanded = readField('collected', _collectedExpanded);
     _albumsExpanded = readField('albums', _albumsExpanded);
     _cloudExpanded = readField('cloud', _cloudExpanded);
+    // 旧版持久化 JSON 没有该键：缺省保持展开（与新增分组前的可见性一致）。
+    _timeMachineExpanded = readField('timeMachine', _timeMachineExpanded);
     return changed;
   }
 
@@ -144,6 +150,9 @@ class LibrarySectionController extends ChangeNotifier {
 
   Future<void> setCloudExpanded(bool value) =>
       _set(value, (v) => _cloudExpanded = v, _cloudExpanded);
+
+  Future<void> setTimeMachineExpanded(bool value) =>
+      _set(value, (v) => _timeMachineExpanded = v, _timeMachineExpanded);
 
   /// 同值幂等：不通知、不写盘，避免连点造成空重建与无谓写盘。
   Future<void> _set(bool value, void Function(bool) apply, bool current) async {
@@ -161,6 +170,7 @@ class LibrarySectionController extends ChangeNotifier {
       'collected': _collectedExpanded,
       'albums': _albumsExpanded,
       'cloud': _cloudExpanded,
+      'timeMachine': _timeMachineExpanded,
     };
     // 缓存先同步：写盘失败也不该让后续重建拿到旧状态（会话内真相优先）。
     _cachedState = snapshot;

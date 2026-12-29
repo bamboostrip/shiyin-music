@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
+import '../../models/library_layout.dart';
 import '../../models/music_models.dart';
 import '../../services/search_ui_settings.dart';
 import '../adaptive_layout.dart';
@@ -211,15 +212,14 @@ class _PersonalizationSettingsPageState
                     onTap: () => _selectStartupPage(context),
                   ),
                   const SettingsDivider(),
-                  // 云盘入口位置（issue #45 的布局改动做成可选项）：默认回到
-                  // 改动前的「我的页底部折叠分组」，喜欢的用户可在这里打开。
-                  SettingsSwitchTile(
-                    icon: Icons.cloud_rounded,
+                  // 「我的」页布局：概念版分组（默认，云盘与听歌时光机做成
+                  // 可折叠分组）或顶部卡片（两者并入顶部快捷网格）。
+                  SettingsTile(
+                    icon: Icons.dashboard_customize_rounded,
                     iconColor: const Color(0xFF3378FF),
-                    title: '云盘入口并入快捷区',
-                    subtitle: '关闭时在「我的」页底部单独显示（默认）；打开后并入顶部快捷区',
-                    value: tc.libraryCloudInQuickGrid,
-                    onChanged: (value) => tc.setLibraryCloudInQuickGrid(value),
+                    title: '「我的」页布局',
+                    subtitle: tc.libraryLayout.label,
+                    onTap: () => _selectLibraryLayout(context),
                   ),
                   if (!isDesktopFormFactor) ...[
                     const SettingsDivider(),
@@ -283,8 +283,8 @@ class _PersonalizationSettingsPageState
                     title: '显示热搜',
                     subtitle: '关闭后搜索页不请求热搜，仅显示搜索历史',
                     value: showHotSearch,
-                    onChanged: (value) => SearchUiSettings.instance
-                        .setShowHotSearch(value),
+                    onChanged: (value) =>
+                        SearchUiSettings.instance.setShowHotSearch(value),
                   ),
                 ],
               ),
@@ -305,7 +305,6 @@ class _PersonalizationSettingsPageState
       ),
     );
   }
-
 
   /// 选择首页识曲入口图标：波形（默认，与搜索页统一）或品牌 Logo。
   Future<void> _selectIdentifyIconStyle(BuildContext context) async {
@@ -340,9 +339,7 @@ class _PersonalizationSettingsPageState
                           Text(
                             style.description,
                             style: Theme.of(dialogContext).textTheme.bodySmall
-                                ?.copyWith(
-                                  color: colorScheme.onSurfaceVariant,
-                                ),
+                                ?.copyWith(color: colorScheme.onSurfaceVariant),
                           ),
                         ],
                       ),
@@ -392,9 +389,7 @@ class _PersonalizationSettingsPageState
                           Text(
                             page.description,
                             style: Theme.of(dialogContext).textTheme.bodySmall
-                                ?.copyWith(
-                                  color: colorScheme.onSurfaceVariant,
-                                ),
+                                ?.copyWith(color: colorScheme.onSurfaceVariant),
                           ),
                         ],
                       ),
@@ -408,6 +403,56 @@ class _PersonalizationSettingsPageState
     );
     if (selected != null) {
       await tc.setStartupPage(selected);
+    }
+  }
+
+  /// 选择「我的」页布局：概念版分组 / 顶部卡片。
+  Future<void> _selectLibraryLayout(BuildContext context) async {
+    final tc = widget.themeController;
+    final selected = await showDialog<LibraryLayout>(
+      context: context,
+      builder: (dialogContext) {
+        final colorScheme = Theme.of(dialogContext).colorScheme;
+        return SimpleDialog(
+          title: const Text('「我的」页布局'),
+          children: [
+            for (final layout in LibraryLayout.values)
+              SimpleDialogOption(
+                onPressed: () => Navigator.of(dialogContext).pop(layout),
+                child: Row(
+                  children: [
+                    Icon(
+                      layout == tc.libraryLayout
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_off,
+                      size: 20,
+                      color: layout == tc.libraryLayout
+                          ? colorScheme.primary
+                          : colorScheme.outline,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(layout.label),
+                          Text(
+                            layout.description,
+                            style: Theme.of(dialogContext).textTheme.bodySmall
+                                ?.copyWith(color: colorScheme.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        );
+      },
+    );
+    if (selected != null) {
+      await tc.setLibraryLayout(selected);
     }
   }
 
@@ -1008,4 +1053,3 @@ class _FullBackgroundPreview extends StatelessWidget {
     );
   }
 }
-

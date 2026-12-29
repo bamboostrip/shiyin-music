@@ -8,6 +8,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/home_identify_icon.dart';
+import '../models/library_layout.dart';
 import '../models/startup_page.dart';
 import '../services/device_info_service.dart';
 import '../ui/adaptive_layout.dart';
@@ -94,10 +95,14 @@ class ThemeController extends ChangeNotifier {
   static const _homeIdentifyIconKey = 'theme.home_identify_icon';
   static const _startupPageKey = 'theme.startup_page';
 
-  /// 「我的」页云盘入口位置（issue #45 那次布局改动的可选项）：
-  /// false = 页面底部独立折叠分组（默认，改动前的原形态）；
-  /// true = 并入顶部快捷网格（与其他入口同宽同高，追加在两列网格末尾）。
-  static const _libraryCloudInQuickGridKey = 'theme.library_cloud_in_quick_grid';
+  /// 「我的」页布局：`concept` = 概念版分组，`cards` = 顶部卡片。
+  static const _libraryLayoutKey = 'theme.library_layout';
+
+  /// 旧版「我的」页云盘位置开关（issue #45 留下的产物）：只用于读取存量
+  /// 配置，并在写入新布局时同步一份，方便回退到旧版本后仍能读懂。
+  /// true 等价于 [LibraryLayout.cards]，false 等价于 [LibraryLayout.concept]。
+  static const _libraryCloudInQuickGridKey =
+      'theme.library_cloud_in_quick_grid';
 
   /// 用户**显式**选择的车机模式（设置页开关写入；键不存在 = 用户从未选择）。
   static const _carModeEnabledKey = 'theme.car_mode_enabled';
@@ -175,12 +180,8 @@ class ThemeController extends ChangeNotifier {
   /// 启动打开页面：默认推荐，保持升级前行为（issue #45）。
   StartupPage _startupPage = StartupPage.recommended;
 
-  /// 「我的」页云盘入口是否并入顶部快捷网格。
-  ///
-  /// 默认 false：云盘留在页面底部的「我的云盘」折叠分组里——这是 issue #45
-  /// 把入口前移到快捷网格之前的位置，多数用户更习惯；喜欢快捷网格的可以在
-  /// 设置-外观与个性化-字体与布局里打开。
-  bool _libraryCloudInQuickGrid = false;
+  /// 「我的」页布局，默认 [LibraryLayout.concept]（概念版分组）。
+  LibraryLayout _libraryLayout = LibraryLayout.concept;
 
   /// 用户显式选择的车机模式；null 表示从未手动选择过（走自动判定）。
   bool? _carModeExplicit;
@@ -236,8 +237,12 @@ class ThemeController extends ChangeNotifier {
 
   StartupPage get startupPage => _startupPage;
 
-  /// 「我的」页云盘入口位置：true = 顶部快捷网格，false = 底部折叠分组。
-  bool get libraryCloudInQuickGrid => _libraryCloudInQuickGrid;
+  /// 「我的」页布局：概念版分组 / 顶部卡片。
+  LibraryLayout get libraryLayout => _libraryLayout;
+
+  /// 旧版云盘入口位置开关（兼容旧调用点）：
+  /// true = 顶部卡片布局，false = 概念版分组布局。
+  bool get libraryCloudInQuickGrid => _libraryLayout == LibraryLayout.cards;
 
   /// 车机模式开关（仅移动形态生效：桌面恒 false）。
   ///
@@ -281,8 +286,7 @@ class ThemeController extends ChangeNotifier {
   ///
   /// 由 SystemUiModeController 消费：开启且车机模式生效时整个 App 切到
   /// `immersiveSticky`，系统栏不再压住界面。
-  bool get carHideSystemBar =>
-      isDesktopFormFactor ? false : _carHideSystemBar;
+  bool get carHideSystemBar => isDesktopFormFactor ? false : _carHideSystemBar;
 
   /// 车机显示是否偏离默认值（用于设置页「恢复默认」置灰与副标题）。
   bool get hasCustomCarDisplay =>
@@ -443,13 +447,29 @@ class ThemeController extends ChangeNotifier {
       // 同上：坏类型只丢这一项，默认打开推荐。
       _startupPage = StartupPage.recommended;
     }
-    // 云盘入口位置（issue #45 的布局改动做成可选项）：缺省、手改坏类型都回到
-    // 底部折叠分组的原形态，老用户升级后视觉不变。
+    // 「我的」页布局：优先读新键；没有新键（或值非法）时迁移旧版云盘位置
+    // 开关（true = 顶部卡片，false/缺省 = 概念版分组）。读盘失败一律回落
+    // 默认布局，绝不中断其余设置的恢复。
     try {
-      _libraryCloudInQuickGrid =
-          prefs.getBool(_libraryCloudInQuickGridKey) ?? false;
+      final storedLayout = LibraryLayout.tryParse(
+        prefs.getString(_libraryLayoutKey),
+      );
+      if (storedLayout != null) {
+        _libraryLayout = storedLayout;
+      } else {
+        var legacyInQuickGrid = false;
+        try {
+          legacyInQuickGrid =
+              prefs.getBool(_libraryCloudInQuickGridKey) ?? false;
+        } catch (_) {
+          // 旧键被写成非布尔值：按未设置处理。
+        }
+        _libraryLayout = legacyInQuickGrid
+            ? LibraryLayout.cards
+            : LibraryLayout.concept;
+      }
     } catch (_) {
-      _libraryCloudInQuickGrid = false;
+      _libraryLayout = LibraryLayout.concept;
     }
     // 车机模式：显式选择优先，其次自动判定。
     //
@@ -594,21 +614,30 @@ class ThemeController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 设置「我的」页云盘入口是否并入顶部快捷网格（issue #45 布局改动改为
-  /// 可选项）；同值幂等。
+  /// 设置「我的」页布局（概念版分组 / 顶部卡片）；同值幂等。
   ///
-  /// 立即生效，不需要重启：通知后 MaterialApp 重建，「我的」页按新位置渲染。
-  Future<void> setLibraryCloudInQuickGrid(bool enabled) async {
-    if (_libraryCloudInQuickGrid == enabled) return;
-    _libraryCloudInQuickGrid = enabled;
+  /// 立即生效，不需要重启：通知后 MaterialApp 重建，「我的」页按新布局渲染。
+  Future<void> setLibraryLayout(LibraryLayout layout) async {
+    if (_libraryLayout == layout) return;
+    _libraryLayout = layout;
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_libraryCloudInQuickGridKey, enabled);
+      await prefs.setString(_libraryLayoutKey, layout.storageValue);
+      // 同步旧键，回退到旧版本时仍按同一套布局显示。
+      await prefs.setBool(
+        _libraryCloudInQuickGridKey,
+        layout == LibraryLayout.cards,
+      );
     } catch (_) {
-      // 写盘失败不阻断本次会话生效（重启后回到默认位置）。
+      // 写盘失败不阻断本次会话生效（重启后回到默认布局）。
     }
     notifyListeners();
   }
+
+  /// 旧版入口：按云盘是否并入快捷网格设置布局；语义与
+  /// [setLibraryLayout] 一致（true = 顶部卡片，false = 概念版分组）。
+  Future<void> setLibraryCloudInQuickGrid(bool enabled) =>
+      setLibraryLayout(enabled ? LibraryLayout.cards : LibraryLayout.concept);
 
   /// 设置全局字体大小档位（仅接受 [fontScaleOptions] 中的值）。
   Future<void> setFontScale(double scale) async {

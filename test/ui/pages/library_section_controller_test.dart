@@ -32,6 +32,34 @@ void main() {
     expect(controller.collectedExpanded, isTrue);
     expect(controller.albumsExpanded, isFalse);
     expect(controller.cloudExpanded, isTrue);
+    expect(controller.timeMachineExpanded, isTrue);
+  });
+
+  test('听歌时光机折叠状态落盘后，新实例 load 能恢复', () async {
+    final first = LibrarySectionController();
+    await first.setTimeMachineExpanded(false);
+    first.dispose();
+
+    LibrarySectionController.resetCacheForTest();
+    final second = LibrarySectionController();
+    addTearDown(second.dispose);
+    await second.load();
+
+    expect(second.timeMachineExpanded, isFalse);
+  });
+
+  test('旧版持久化 JSON 没有 timeMachine 字段：缺省展开', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      kLibrarySectionExpandedPrefKey: jsonEncode(<String, Object>{
+        'created': false,
+        'cloud': false,
+      }),
+    });
+    final controller = LibrarySectionController();
+    addTearDown(controller.dispose);
+    await controller.load();
+
+    expect(controller.timeMachineExpanded, isTrue);
   });
 
   test('折叠状态落盘后，新实例 load 能恢复（模拟重启）', () async {
@@ -40,6 +68,7 @@ void main() {
     await first.setCollectedExpanded(false);
     await first.setAlbumsExpanded(true);
     await first.setCloudExpanded(false);
+    await first.setTimeMachineExpanded(false);
     first.dispose();
 
     // 进程重启：缓存没了，只能读盘。
@@ -52,6 +81,7 @@ void main() {
     expect(second.collectedExpanded, isFalse);
     expect(second.albumsExpanded, isTrue);
     expect(second.cloudExpanded, isFalse);
+    expect(second.timeMachineExpanded, isFalse);
   });
 
   test('启动预读后 load 同步命中：不 await 就已就位（首帧即持久化状态）', () async {

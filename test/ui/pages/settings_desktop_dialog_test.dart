@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shiyin_music/controllers/auth_controller.dart';
 import 'package:shiyin_music/controllers/player_controller.dart';
 import 'package:shiyin_music/controllers/theme_controller.dart';
+import 'package:shiyin_music/models/library_layout.dart';
 import 'package:shiyin_music/models/music_models.dart' hide formatDuration;
 import 'package:shiyin_music/services/music_api.dart';
 import 'package:shiyin_music/services/status_bar_lyrics_service.dart';
@@ -386,12 +387,12 @@ class _FakeTheme extends ChangeNotifier implements ThemeController {
   @override
   StartupPage startupPage = StartupPage.recommended;
 
-  // 「云盘入口并入快捷区」开关读取该 getter（默认关闭 = 底部折叠分组）。
+  // 「我的」页布局设置项读取该 getter（默认概念版分组）。
   @override
-  bool get libraryCloudInQuickGrid => false;
+  LibraryLayout get libraryLayout => LibraryLayout.concept;
 
   @override
-  Future<void> setLibraryCloudInQuickGrid(bool enabled) async {}
+  Future<void> setLibraryLayout(LibraryLayout layout) async {}
 
   @override
   Future<void> setFontScale(double scale) async {
