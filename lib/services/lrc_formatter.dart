@@ -35,7 +35,16 @@ abstract final class LrcFormatter {
   /// 空文本行仍保留时间标签（与上游一致：间奏占位行需要时间轴连续）。
   /// 只输出原文，不混排翻译/音译——翻译走独立的 `translationLyric` 字段，
   /// 混进 LRC 正文会让按行解析的第三方歌词插件错位。
-  static String? buildFullLrc(List<LyricLine> lines) {
+  ///
+  /// [offset] 与播放器的歌词偏移同义：正值 = 歌词提前，时间标签整体减去
+  /// 偏移；负值 = 歌词延后，时间标签整体加上绝对值。车机/锁屏歌词组件
+  /// 用整首 LRC + 原始播放进度自行滚动时，只有把偏移写进时间轴，用户的
+  /// 「歌词延迟补偿」才会对它们生效（否则只改了当前句，全量 LRC 仍是
+  /// 原始时间）。减到负数的标签由 [formatTimestamp] 归零。
+  static String? buildFullLrc(
+    List<LyricLine> lines, {
+    Duration offset = Duration.zero,
+  }) {
     if (lines.isEmpty) return null;
     final buffer = StringBuffer();
     for (var index = 0; index < lines.length; index++) {
@@ -45,7 +54,7 @@ abstract final class LrcFormatter {
       }
       buffer
         ..write('[')
-        ..write(formatTimestamp(line.time))
+        ..write(formatTimestamp(line.time - offset))
         ..write(']')
         ..write(line.text);
     }

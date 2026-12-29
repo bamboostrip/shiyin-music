@@ -372,6 +372,44 @@ void main() {
         reason: '新歌整首 LRC 一起下发',
       );
     });
+
+    test('全局歌词偏移写入整首 LRC 时间轴，车机按全量 LRC 滚动也生效', () async {
+      preparePlayingSong();
+      await controller.setBluetoothLyricsEnabled(true);
+      await controller.setGlobalLyricOffset(const Duration(seconds: 2));
+      await emitPosition(const Duration(seconds: 5, milliseconds: 200));
+
+      final last = metas().last;
+      expect(last.lyric, '第二句');
+      expect(
+        last.fullLyric,
+        '[00:00.00]第一句\n[00:03.00]第二句\n[00:08.00]第三句',
+        reason: '提前 2 秒后整首 LRC 的时间标签整体前移',
+      );
+      expect(
+        last.positionMs,
+        5200,
+        reason: '进度保持真实值，由带偏移的时间轴完成补偿，避免双重偏移',
+      );
+    });
+
+    test('同一行内调整偏移也立即重推整首 LRC，不等到下一句', () async {
+      preparePlayingSong();
+      await controller.setBluetoothLyricsEnabled(true);
+      await emitPosition(const Duration(seconds: 5, milliseconds: 200));
+      expect(metas().last.fullLyric, _fullLrc1);
+      final before = metas().length;
+
+      await controller.setGlobalLyricOffset(const Duration(seconds: 2));
+      await settle();
+
+      expect(metas().length, greaterThan(before));
+      expect(metas().last.lyric, '第二句', reason: '5.2s + 2s 仍落在第二句');
+      expect(
+        metas().last.fullLyric,
+        '[00:00.00]第一句\n[00:03.00]第二句\n[00:08.00]第三句',
+      );
+    });
   });
 
   group('BluetoothLyricsService 整首 LRC 长度保护', () {

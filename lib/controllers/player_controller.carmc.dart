@@ -142,7 +142,7 @@ mixin _PlayerCarMediaCenter on _PlayerControllerBase {
       return '';
     }
     return '${lines.length}:${lines.first.time}:${lines.last.time}:'
-        '${identityHashCode(lines)}';
+        '${identityHashCode(lines)}:${lyricOffset.inMilliseconds}';
   }
 
   /// 组一次完整状态并上行。
@@ -165,7 +165,11 @@ mixin _PlayerCarMediaCenter on _PlayerControllerBase {
         positionMs: position.inMilliseconds,
         playing: isPlaying,
         speed: _audioHandler.audioPlayer.speed,
-        lyric: lyricChanged ? (LrcFormatter.buildFullLrc(lyrics) ?? '') : null,
+        // 整篇 LRC 的时间轴要带上歌词偏移（正值提前、负值延后）：媒体中心
+        // 按全量 LRC + 原始进度自行滚动，不能只补偿当前句。
+        lyric: lyricChanged
+            ? (LrcFormatter.buildFullLrc(lyrics, offset: lyricOffset) ?? '')
+            : null,
         lyricLine: _carMcCurrentLyricLine(),
       ),
     );
@@ -186,7 +190,8 @@ mixin _PlayerCarMediaCenter on _PlayerControllerBase {
     if (lyrics.isEmpty) {
       return null;
     }
-    final pos = position;
+    // 与 App 内歌词共用带偏移的定位，HUD 单行歌词才会遵守延迟补偿。
+    final pos = lyricPosition;
     String? current;
     for (final line in lyrics) {
       if (line.time > pos) {

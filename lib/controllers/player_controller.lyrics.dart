@@ -310,6 +310,10 @@ mixin _PlayerLyrics on _PlayerControllerBase {
     _lastDesktopLyricIndex = -1;
     _lastSuperLyricIndex = -1;
     _lastBluetoothLyricIndex = -1;
+    // 行号可能没变，但整首 LRC 的时间轴已随偏移重排：标记强制刷新，
+    // 让下一次同步把新的 full_lrc 重新推给车机/锁屏。不直接清行索引，
+    // 否则切歌时偏移重载会跳过「清空上一首歌词」分支。
+    _mediaSessionLyricRefreshPending = true;
     notifyListeners();
     _syncDesktopLyrics();
     _syncDesktopKaraokeProgress();
@@ -629,12 +633,20 @@ mixin _PlayerLyrics on _PlayerControllerBase {
   static bool get _isMediaSessionLyricPlatform =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-  /// 整首标准 LRC：按歌词列表 identity 缓存，只在列表换新时格式化一次
-  /// （禁止每个位置 tick 重复拼接整首歌词）。
+  /// 整首标准 LRC：按「歌词列表 identity + 当前偏移」缓存，只在列表换新
+  /// 或偏移变化时格式化一次（禁止每个位置 tick 重复拼接整首歌词）。
+  ///
+  /// 偏移写进时间标签（正值提前、负值延后），这样车机/锁屏组件用整首
+  /// LRC + 原始播放进度自行滚动时，也会遵守用户的歌词延迟补偿。
   String? get _mediaSessionFullLrc {
-    if (!identical(_mediaSessionFullLrcSource, lyrics)) {
+    if (!identical(_mediaSessionFullLrcSource, lyrics) ||
+        _mediaSessionFullLrcOffset != lyricOffset) {
       _mediaSessionFullLrcSource = lyrics;
-      _mediaSessionFullLrcCache = LrcFormatter.buildFullLrc(lyrics);
+      _mediaSessionFullLrcOffset = lyricOffset;
+      _mediaSessionFullLrcCache = LrcFormatter.buildFullLrc(
+        lyrics,
+        offset: lyricOffset,
+      );
     }
     return _mediaSessionFullLrcCache;
   }
@@ -654,6 +666,8 @@ mixin _PlayerLyrics on _PlayerControllerBase {
   /// 清空是幂等的（同一状态只 add 一次），避免暂停期间每 tick 重建通知。
   /// 手环标题开关切换不经过这里：handler 收到开关后会用歌词快照自行重建标题。
   void _syncMediaSessionLyricFromPosition() {
+    final forceRefresh = _mediaSessionLyricRefreshPending;
+    _mediaSessionLyricRefreshPending = false;
     if (!_isMediaSessionLyricPlatform) return;
     final song = currentSong;
     final identity = song == null ? null : _songIdentity(song);
@@ -683,10 +697,15 @@ mixin _PlayerLyrics on _PlayerControllerBase {
     // 行未变化直接返回：媒体元数据每次 add 都会让 audio_service 重建一次通知
     // （AudioService.setMetadata → updateNotification），行内高频重推只会拖慢
     // 弱车机，且消费方本来就能用 PlaybackState 的 updateTime 自己插值进度。
-    if (!lineChanged && !resumed && !lyricsChanged) return;
+    if (!lineChanged && !resumed && !lyricsChanged && !forceRefresh) return;
+    final previousIndex = _mediaSessionLyricIndex;
     _mediaSessionLyricIndex = index;
     if (index < 0) {
-      // 播放中但无可显示歌词：上面已清空（或从未发布），标记索引即可。
+      // 播放中但无可显示歌词：切歌/暂停分支可能已清空；若同一首歌内
+      // 歌词被清空，或偏移把当前句推到首句之前，这里要主动清掉旧句。
+      if (previousIndex != -1) {
+        _audioHandler.updateLyricMetadata();
+      }
       return;
     }
     final clampedIndex = index.clamp(0, lyrics.length - 1);

@@ -480,6 +480,64 @@ void main() {
       );
     });
 
+    test('整首 LRC 时间轴随偏移重排，同行调整偏移也立即重推', () async {
+      preparePlayingSong();
+      await emitPosition(const Duration(seconds: 5, milliseconds: 200));
+      expect(handler.lyricCalls.last.lyricText, '第二句');
+      expect(handler.lyricCalls.last.fullLyricLrc, _fullLrc1);
+      final before = handler.lyricCalls.length;
+
+      await controller.setGlobalLyricOffset(const Duration(seconds: 2));
+      await settle();
+
+      expect(handler.lyricCalls.length, before + 1);
+      final last = handler.lyricCalls.last;
+      expect(last.lyricText, '第二句');
+      expect(
+        last.fullLyricLrc,
+        '[00:00.00]第一句\n[00:03.00]第二句\n[00:08.00]第三句',
+        reason: '车机/锁屏按全量 LRC + 原始进度滚动时也会提前 2 秒',
+      );
+      expect(last.positionMs, 5200, reason: '进度保持真实值，避免双重偏移');
+    });
+
+    test('切歌清空歌词期间偏移变更，旧歌歌词仍会被清空', () async {
+      preparePlayingSong();
+      await emitPosition(Duration.zero);
+      expect(handler.lyricCalls.last.lyricText, '第一句');
+      final before = handler.lyricCalls.length;
+
+      // 模拟切歌：先换当前歌并清空歌词（新歌词尚未加载），此时偏移重载。
+      controller.currentSong = _song(2);
+      controller.lyrics = const [];
+      await controller.setGlobalLyricOffset(const Duration(seconds: 2));
+      await settle();
+
+      expect(handler.lyricCalls.length, before + 1);
+      expect(
+        handler.lyricCalls.last.lyricText,
+        isNull,
+        reason: '偏移重载不能跳过切歌时清空上一首歌词的分支',
+      );
+    });
+
+    test('同一首歌播放中歌词被清空时，媒体会话旧句也会清空', () async {
+      preparePlayingSong();
+      await emitPosition(Duration.zero);
+      expect(handler.lyricCalls.last.lyricText, '第一句');
+      final before = handler.lyricCalls.length;
+
+      controller.lyrics = const [];
+      await emitPosition(const Duration(seconds: 1));
+
+      expect(handler.lyricCalls.length, before + 1);
+      expect(
+        handler.lyricCalls.last.lyricText,
+        isNull,
+        reason: '歌词列表清空后不能继续把旧句留在媒体会话里',
+      );
+    });
+
     test('状态栏歌词：默认关闭不推；开启后按行更新、同行去重、暂停收起', () async {
       preparePlayingSong();
       await emitPosition(Duration.zero);

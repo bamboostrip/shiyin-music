@@ -1451,9 +1451,17 @@ abstract class _PlayerControllerBase extends ChangeNotifier {
   /// 上一次同步的歌词列表（identity 比较：列表换新才需要重推/重新取值）。
   List<LyricLine>? _mediaSessionLyricLines;
 
+  /// 偏移变更后需要强制重推一次媒体会话歌词（整首 LRC 时间轴已重排，
+  /// 但当前行号可能没变）。不能直接清空 `_mediaSessionLyricIndex`：
+  /// 切歌时它也走偏移重载，提前置 -1 会跳过「清空上一首歌词」分支。
+  bool _mediaSessionLyricRefreshPending = false;
+
   /// 整首 LRC 缓存及其来源列表：只在歌词列表换新时格式化一次，
   /// 不随位置 tick 重复拼接（见 _PlayerLyrics 的 `_mediaSessionFullLrc`）。
   List<LyricLine>? _mediaSessionFullLrcSource;
+  /// 缓存对应的歌词偏移：偏移变化后整首 LRC 的时间轴也要重排，
+  /// 否则车机按全量 LRC + 原始进度滚动时会忽略用户的延迟补偿。
+  Duration _mediaSessionFullLrcOffset = Duration.zero;
   String? _mediaSessionFullLrcCache;
 
   /// 已下发给 handler 的「车载蓝牙歌词 && 手环标题同步」合成开关值，

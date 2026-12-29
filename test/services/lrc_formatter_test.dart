@@ -109,6 +109,44 @@ void main() {
       expect(lrc.startsWith('[00:00.00]第0句'), isTrue);
       expect(lrc.endsWith('[00:19.00]第19句'), isTrue);
     });
+
+    test('偏移为正（歌词提前）：时间标签整体前移', () {
+      const lines = [
+        LyricLine(time: Duration.zero, text: '第一句'),
+        LyricLine(time: Duration(seconds: 5), text: '第二句'),
+        LyricLine(time: Duration(seconds: 10), text: '第三句'),
+      ];
+      expect(
+        LrcFormatter.buildFullLrc(lines, offset: const Duration(seconds: 2)),
+        '[00:00.00]第一句\n[00:03.00]第二句\n[00:08.00]第三句',
+      );
+    });
+
+    test('偏移为负（歌词延后）：时间标签整体后移', () {
+      const lines = [
+        LyricLine(time: Duration.zero, text: '第一句'),
+        LyricLine(time: Duration(seconds: 5), text: '第二句'),
+      ];
+      expect(
+        LrcFormatter.buildFullLrc(
+          lines,
+          offset: const Duration(milliseconds: -1500),
+        ),
+        '[00:01.50]第一句\n[00:06.50]第二句',
+      );
+    });
+
+    test('提前量超过行时间时标签归零（不产生负标签）', () {
+      const lines = [
+        LyricLine(time: Duration.zero, text: '第一句'),
+        LyricLine(time: Duration(seconds: 5), text: '第二句'),
+        LyricLine(time: Duration(seconds: 10), text: '第三句'),
+      ];
+      expect(
+        LrcFormatter.buildFullLrc(lines, offset: const Duration(seconds: 7)),
+        '[00:00.00]第一句\n[00:00.00]第二句\n[00:03.00]第三句',
+      );
+    });
   });
 
   // 车机歌词槽只认纯文本（issue #22 实拍截图里 `[00:12.34]` 被原样显示成
