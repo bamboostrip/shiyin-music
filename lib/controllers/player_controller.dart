@@ -543,7 +543,7 @@ class PlayerController extends _PlayerControllerBase
       if (!engineWasPlaying && isPlaying) {
         final startedSong = currentSong;
         if (startedSong != null) {
-          unawaited(_playbackReport.onPlaybackStarted(startedSong));
+          unawaited(_playbackReport.onEnginePlaybackStarted(startedSong));
         }
       } else if (engineWasPlaying && !isPlaying) {
         unawaited(_playbackReport.onPlaybackEnded());

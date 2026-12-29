@@ -522,6 +522,13 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         _nextLog('playSong 起播未确认(引擎静默): ${song.title} | ${_nextSnapshot()}');
         return;
       }
+      // 确认返回前用户已切到别的歌：旧歌的起播确认不得再记账/上报。
+      // 平台回执时机不受控（Android play(Result) 可挂到曲末）；不拦的话迟到的
+      // 旧确认会把新歌的 CSCC 会话结束掉，并把旧歌当成一次新起播补传。
+      if (!_isSameSongIdentity(currentSong, song)) {
+        _nextLog('playSong 确认期间已切歌，放弃旧歌收尾: ${song.title}');
+        return;
+      }
       // 起播成功（含超时但引擎已在播）：连续失败 streak 整体归零（含已自动跳过的计数）。
       _consecutivePlayFailures = 0;
       _autoSkippedInStreak = 0;
@@ -1436,6 +1443,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         }
       }
       if (audioPlayer.processingState == ProcessingState.completed) {
+        final replaySong = currentSong;
         // just_audio.play() 首行 `if (playing) return`，而 completed 不会把
         // just_audio.playing 置回 false。必须先 pause 再 seek+play，否则
         // 进度回零了却永远不出声。
@@ -1445,7 +1453,17 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         _resetCompletionLatchForReplay();
         await _enginePause(userInitiated: false);
         await _audioHandler.seek(Duration.zero);
-        await _requestPlayback(expectedIntent: intentSerial, origin: origin);
+        final confirm = await _requestPlayback(
+          expectedIntent: intentSerial,
+          origin: origin,
+        );
+        // 引擎状态回调只维护 CSCC 会话；云端历史在确认起播成功后显式上报。
+        if (replaySong != null &&
+            confirm != PlayConfirm.blocked &&
+            confirm != PlayConfirm.timeoutSilent &&
+            _isSameSongIdentity(currentSong, replaySong)) {
+          unawaited(_playbackReport.onPlaybackStarted(replaySong));
+        }
         return;
       }
       await _requestPlayback(expectedIntent: intentSerial, origin: origin);
@@ -1545,15 +1563,25 @@ mixin _PlayerPlayback on _PlayerControllerBase {
     // 断连保护，再按当前企图代次起播（来电打断中会被状态机拒绝）。
     _handleManualPlay();
     final intentSerial = _playbackIntentSerial;
-    if (audioPlayer.processingState == ProcessingState.completed) {
+    final replaySong = currentSong;
+    final isCompletedReplay =
+        audioPlayer.processingState == ProcessingState.completed;
+    if (isCompletedReplay) {
       _playbackReport.beginPlaybackOccurrence();
       _resetCompletionLatchForReplay();
     }
     await _enginePause(userInitiated: false);
-    await _requestPlayback(
+    final confirm = await _requestPlayback(
       expectedIntent: intentSerial,
       origin: PlayOrigin.userTap,
     );
+    if (isCompletedReplay &&
+        replaySong != null &&
+        confirm != PlayConfirm.blocked &&
+        confirm != PlayConfirm.timeoutSilent &&
+        _isSameSongIdentity(currentSong, replaySong)) {
+      unawaited(_playbackReport.onPlaybackStarted(replaySong));
+    }
   }
 
   /// 当前歌曲「原地重新起播」（曲末点播放 / 曲末点歌词定位）时清掉上一轮的
@@ -1650,7 +1678,13 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         if (currentSong?.hash != song.hash) return;
         // 同样有界等待：无界 await 会让完成锁一直留到曲末，下一轮重播的
         // completed 被 _willHandleCompletion 去重吞掉（单曲循环只循环一次）。
-        await _requestPlayback(expectedIntent: intentSerial);
+        final confirm = await _requestPlayback(expectedIntent: intentSerial);
+        // 引擎状态回调只维护 CSCC 会话；云端历史在确认起播成功后显式上报。
+        if (confirm != PlayConfirm.blocked &&
+            confirm != PlayConfirm.timeoutSilent &&
+            _isSameSongIdentity(currentSong, song)) {
+          unawaited(_playbackReport.onPlaybackStarted(song));
+        }
         _completedSongHash = null;
         return;
       }

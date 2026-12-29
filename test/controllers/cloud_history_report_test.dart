@@ -104,6 +104,8 @@ class _EngineAudioHandler extends Fake implements MusicAudioHandler {
   final _FakeAudioPlayer player;
 
   final List<Completer<void>> _playBlockers = <Completer<void>>[];
+  /// 非 null 时下一次 play() 等它完成才回执（模拟 Android play(Result) 慢回执）。
+  Completer<void>? playConfirmGate;
 
   @override
   AudioPlayer get audioPlayer => player;
@@ -153,9 +155,16 @@ class _EngineAudioHandler extends Fake implements MusicAudioHandler {
 
   @override
   Future<void> play({bool userInitiated = true}) async {
-    if (engine.playing) return;
-    engine.playing = true;
-    engine.emit();
+    if (!engine.playing) {
+      engine.playing = true;
+      engine.emit();
+    }
+    final gate = playConfirmGate;
+    if (gate != null) {
+      playConfirmGate = null;
+      _playBlockers.add(gate);
+      await gate.future;
+    }
   }
 
   @override
@@ -233,6 +242,19 @@ class _SpyMusicApi extends _MockMusicApi {
   Object? uploadHistoryError;
   bool accepted = true;
   bool uploadHistoryAccepted = true;
+  String? emptyUrlSongId;
+
+  @override
+  Future<PlayUrl> songUrl(
+    Song song, {
+    AudioQuality quality = AudioQuality.standard,
+    bool hashOnly = false,
+  }) async {
+    if (song.id == emptyUrlSongId) {
+      return PlayUrl(url: '', hash: song.hash);
+    }
+    return super.songUrl(song, quality: quality, hashOnly: hashOnly);
+  }
 
   @override
   Future<CsccListenReportResult> reportListenEvent({
@@ -1109,6 +1131,109 @@ void main() {
         'end',
         'start',
       ]);
+    });
+
+    test('新歌加载失败后手动恢复旧音源，不把失败曲目冒充上传', () async {
+      final api = _SpyMusicApi();
+      final service = PlaybackReportService(
+        api: api,
+        isLoggedIn: () => true,
+        clock: () => DateTime(2026, 1, 1, 12),
+      );
+      await service.setEnabled(true);
+      final controller = PlayerController(
+        api,
+        handler,
+        playbackReportService: service,
+      );
+      addTearDown(controller.dispose);
+      final songA = _kugouSong('101');
+      final songB = _kugouSong('202');
+
+      await controller.playSong(songA, queue: [songA]);
+      await settle();
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.map((c) => c.mixSongId), <String>['101']);
+
+      // 点播新歌 B：地址解析为空 → 确定性无音源，不自动重试。
+      api.emptyUrlSongId = songB.id;
+      await controller.playSong(songB, queue: [songB]);
+      await settle();
+      await service.waitForPendingReports();
+      expect(controller.currentSong?.id, songB.id);
+      expect(controller.errorMessage, isNotNull);
+      expect(
+        api.uploadHistoryCalls.length,
+        1,
+        reason: '从未成功起播的 B 不得上传云端历史',
+      );
+
+      // 此时引擎里仍是上一首 A 的已加载音源；用户按播放会恢复旧音频。
+      // 状态回调里的 currentSong 已是 B，但不得把 B 记成已播放。
+      await controller.togglePlay();
+      await settle();
+      await service.waitForPendingReports();
+      expect(engine.playing, isTrue);
+      expect(
+        api.uploadHistoryCalls.map((c) => c.mixSongId),
+        <String>['101'],
+        reason: '状态回调只维护 CSCC 会话，不上传云历史',
+      );
+    });
+
+    test('确认返回前已切到新歌：旧歌迟到的起播确认不补传、不打断新歌会话', () async {
+      final api = _SpyMusicApi();
+      final service = PlaybackReportService(
+        api: api,
+        isLoggedIn: () => true,
+        clock: () => DateTime(2026, 1, 1, 12),
+      );
+      await service.setEnabled(true);
+      final controller = PlayerController(
+        api,
+        handler,
+        playbackReportService: service,
+      );
+      addTearDown(controller.dispose);
+      final songA = _kugouSong('101');
+      final songB = _kugouSong('202');
+
+      await controller.playSong(songA, queue: [songA, songB]);
+      await settle();
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.map((c) => c.mixSongId), <String>['101']);
+
+      // 重新点播 A，但让引擎的 play() 回执挂起（A 的回执晚于切歌返回）。
+      final aConfirmGate = Completer<void>();
+      handler.playConfirmGate = aConfirmGate;
+      final pendingReplayA = controller.playSong(songA, queue: [songA, songB]);
+      await settle();
+      expect(handler.playConfirmGate, isNull, reason: '前置：A 的 play 回执已被挂起');
+
+      // 回执返回前用户切到 B：B 正常起播并完成本轮的云端历史与 CSCC start。
+      await controller.playSong(songB, queue: [songA, songB]);
+      await settle();
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.map((c) => c.mixSongId), <String>['101', '202']);
+      expect(service.activeMixSongId, '202');
+
+      // A 的迟到回执返回：不得补传 A，也不得结束 B 的 CSCC 会话。
+      aConfirmGate.complete();
+      await pendingReplayA;
+      await settle();
+      await service.waitForPendingReports();
+      expect(
+        api.uploadHistoryCalls.map((c) => c.mixSongId),
+        <String>['101', '202'],
+        reason: '已切走的旧歌迟到确认不得当作新一轮起播补传',
+      );
+      expect(service.activeMixSongId, '202');
+      expect(api.reportCalls.map((c) => '${c.event}:${c.mixSongId}'), <String>[
+        'start:101',
+        'end:101',
+        'start:202',
+      ]);
+      expect(controller.currentSong?.id, songB.id);
     });
 
     test('上报异常不影响播放（无 errorMessage，正常在播，不重试）', () async {

@@ -140,10 +140,26 @@ class PlaybackReportService extends ChangeNotifier {
     );
   }
 
-  /// 起播成功时调用：必要时先结束上一首歌的会话，再上报新会话的 `start`。
-  /// 引擎状态回调与 playSong 成功钩子会双触发本方法：同一轮起播内同一首歌
-  /// 只上传一次云端历史、只记一次 CSCC start；暂停恢复不重复记账。
-  Future<void> onPlaybackStarted(Song song) {
+  /// 引擎状态回调（真实起播/暂停恢复/自动续播/切音质重载）调用：只维护 CSCC
+  /// 播放会话（同一会话 start 只报一次），**不触发云端历史上传**。
+  ///
+  /// 状态回调既区分不了「新一轮起播」与「暂停恢复」，也证明不了引擎正在放的
+  /// 音源属于 currentSong（新歌加载失败后引擎可能仍持有上一首音源，此时状态
+  /// 回调里的 currentSong 已是失败的新歌）。因此云端历史只由已确认的
+  /// [onPlaybackStarted] 触发，避免把从未成功起播的歌曲记进历史。
+  Future<void> onEnginePlaybackStarted(Song song) =>
+      _onPlaybackStarted(song, allowHistoryUpload: false);
+
+  /// 已确认的新起播（playSong 成功、单曲循环/曲末重播确认成功）调用：本轮
+  /// 门控未上传过时上传一次云端历史，并维护 CSCC 播放会话（必要时先结束
+  /// 上一首歌的会话）。同一轮起播内重复调用只上传一次、只记一次 start。
+  Future<void> onPlaybackStarted(Song song) =>
+      _onPlaybackStarted(song, allowHistoryUpload: true);
+
+  Future<void> _onPlaybackStarted(
+    Song song, {
+    required bool allowHistoryUpload,
+  }) {
     if (!_enabled) {
       _active = null;
       _cloudUploadedMixSongId = null;
@@ -176,7 +192,7 @@ class PlaybackReportService extends ChangeNotifier {
         if (mixSongId != null && current.mixSongId == mixSongId) {
           // 同一播放会话重复上报：CSCC start 只报一次；云端历史同一轮只传一次
           // （显式重新点播已在 [beginPlaybackOccurrence] 清空门控，会走到这里再传）。
-          if (mixSongId != _cloudUploadedMixSongId) {
+          if (allowHistoryUpload && mixSongId != _cloudUploadedMixSongId) {
             _cloudUploadedMixSongId = mixSongId;
             _dispatchHistoryUpload(mixSongId, at);
           }
@@ -186,7 +202,7 @@ class PlaybackReportService extends ChangeNotifier {
         _finishActive(at: at, state: defaultEndState, reason: 'switch');
       }
       if (mixSongId == null) return;
-      if (mixSongId != _cloudUploadedMixSongId) {
+      if (allowHistoryUpload && mixSongId != _cloudUploadedMixSongId) {
         _cloudUploadedMixSongId = mixSongId;
         _dispatchHistoryUpload(mixSongId, at);
       }
