@@ -63,8 +63,10 @@ class RetryableNetworkImage extends StatefulWidget {
     this.alignment = Alignment.center,
     this.cacheWidth,
     this.cacheHeight,
+    this.cachePolicy = ResizeImagePolicy.exact,
     this.loadingBuilder,
     this.errorBuilder,
+    this.useDiskCache = true,
   });
 
   final String url;
@@ -74,8 +76,16 @@ class RetryableNetworkImage extends StatefulWidget {
   final Alignment alignment;
   final int? cacheWidth;
   final int? cacheHeight;
+
+  /// 传给 [ResizeImage] 的缩放策略。默认 [ResizeImagePolicy.exact] 与历史
+  /// 行为一致（同时传宽高时会拉伸到指定尺寸）；需要保持原图比例时传
+  /// [ResizeImagePolicy.fit]，让图片等比缩放到宽高上限以内。
+  final ResizeImagePolicy cachePolicy;
   final ImageLoadingBuilder? loadingBuilder;
   final ImageErrorWidgetBuilder? errorBuilder;
+
+  /// 透传给 [DiskCachedImageProvider]；海量/大图场景置 false 以避免挤占封面池。
+  final bool useDiskCache;
 
   @override
   State<RetryableNetworkImage> createState() => _RetryableNetworkImageState();
@@ -110,12 +120,21 @@ class _RetryableNetworkImageState extends State<RetryableNetworkImage> {
 
   @override
   Widget build(BuildContext context) {
+    final ImageProvider<Object> baseProvider = DiskCachedImageProvider(
+      widget.url,
+      useDiskCache: widget.useDiskCache,
+    );
+    final ImageProvider<Object> imageProvider =
+        widget.cacheWidth != null || widget.cacheHeight != null
+        ? ResizeImage(
+            baseProvider,
+            width: widget.cacheWidth,
+            height: widget.cacheHeight,
+            policy: widget.cachePolicy,
+          )
+        : baseProvider;
     return Image(
-      image: ResizeImage.resizeIfNeeded(
-        widget.cacheWidth,
-        widget.cacheHeight,
-        DiskCachedImageProvider(widget.url),
-      ),
+      image: imageProvider,
       // key 变化会让 Element 整体重建（而非复用 _ImageState），
       // 从而重新 resolve 图片；此时磁盘/内存缓存里已有字节，无闪烁。
       key: ValueKey('retry-$_generation'),

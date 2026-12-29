@@ -6,7 +6,10 @@
 /// tab 标题（如 `评论655`）。
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/api_client.dart';
 import '../../models/comment_extra.dart';
@@ -14,6 +17,7 @@ import '../../models/music_models.dart';
 import '../../services/music_api.dart';
 import '../design_tokens.dart';
 import '../widgets/app_feedback.dart';
+import '../widgets/artwork.dart';
 
 /// 评论列表排序方式。
 enum _CommentSort {
@@ -137,6 +141,38 @@ String _displayName(MusicCommentItem comment) {
   return (name == null || name.isEmpty) ? '匿名用户' : name;
 }
 
+/// 过滤无效图片地址并补全协议相对 URL；仅保留 http/https。
+///
+/// 实测部分酷狗图床（webimg.bssdl.kugou.com）的 https 握手失败，
+/// 因此这里保留上游原始 http/https，不做强制升级。
+List<CommentImage> _validCommentImages(List<CommentImage>? images) {
+  if (images == null || images.isEmpty) return const [];
+  final valid = <CommentImage>[];
+  for (final image in images) {
+    final raw = image.url?.trim();
+    if (raw == null || raw.isEmpty) continue;
+    final url = raw.startsWith('//') ? 'https:$raw' : raw;
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      continue;
+    }
+    valid.add(CommentImage(url: url, width: image.width, height: image.height));
+  }
+  return valid;
+}
+
+double _commentImageAspect(CommentImage image) {
+  final width = image.width ?? 0;
+  final height = image.height ?? 0;
+  if (width <= 0 || height <= 0) return 1;
+  return (width / height).clamp(0.6, 1.8);
+}
+
+typedef _OpenCommentImages =
+    void Function(List<CommentImage> images, int initialIndex);
+
 class CommentListView extends StatefulWidget {
   const CommentListView({
     super.key,
@@ -211,6 +247,9 @@ class _CommentListViewState extends State<CommentListView>
 
   /// 当前回复目标；非 null 时输入栏切换为「回复 @用户名」。
   _ReplyTarget? _replyTarget;
+
+  /// 当前实例打开的全屏图片预览路由，防止快速连点叠加多层。
+  Route<void>? _imageViewerRoute;
   var _isSending = false;
   var _isRefreshingCount = false;
 
@@ -780,6 +819,26 @@ class _CommentListViewState extends State<CommentListView>
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  void _openImageViewer(List<CommentImage> images, int initialIndex) {
+    if (!mounted || images.isEmpty || (_imageViewerRoute?.isActive ?? false)) {
+      return;
+    }
+    final route = MaterialPageRoute<void>(
+      builder: (_) =>
+          _CommentImageViewer(images: images, initialIndex: initialIndex),
+      fullscreenDialog: true,
+    );
+    _imageViewerRoute = route;
+    try {
+      Navigator.of(context).push<void>(route).whenComplete(() {
+        if (identical(_imageViewerRoute, route)) _imageViewerRoute = null;
+      });
+    } catch (_) {
+      if (identical(_imageViewerRoute, route)) _imageViewerRoute = null;
+      rethrow;
+    }
+  }
+
   bool _canDelete(MusicCommentItem comment) {
     final currentUserId = widget.currentUserId;
     return currentUserId != null && comment.userId == currentUserId;
@@ -1073,6 +1132,7 @@ class _CommentListViewState extends State<CommentListView>
             _CommentRow(
               comment: comment,
               onReply: () => _startReply(comment),
+              onOpenImage: _openImageViewer,
               onDelete: _canDelete(comment)
                   ? () => _confirmDelete(comment)
                   : null,
@@ -1089,6 +1149,7 @@ class _CommentListViewState extends State<CommentListView>
                 onLoadMore: () => _loadFloorPage(comment, reset: false),
                 onCollapse: () => _collapseFloor(tid),
                 onReply: (reply) => _startFloorReply(comment, reply),
+                onOpenImage: _openImageViewer,
               ),
           ],
         );
@@ -1213,6 +1274,7 @@ class _CommentRow extends StatelessWidget {
   const _CommentRow({
     required this.comment,
     required this.onReply,
+    required this.onOpenImage,
     this.onDelete,
     this.onToggleFloor,
     this.floorExpanded = false,
@@ -1220,6 +1282,7 @@ class _CommentRow extends StatelessWidget {
 
   final MusicCommentItem comment;
   final VoidCallback onReply;
+  final _OpenCommentImages onOpenImage;
 
   /// 仅本人评论传入；非 null 时展示「删除」按钮。
   final VoidCallback? onDelete;
@@ -1254,6 +1317,7 @@ class _CommentRow extends StatelessWidget {
     final showFloorToggle =
         onToggleFloor != null && (replyCount > 0 || floorExpanded);
     final pic = comment.userPic;
+    final images = _validCommentImages(comment.images);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Row(
@@ -1285,7 +1349,12 @@ class _CommentRow extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(comment.content ?? '', style: theme.textTheme.bodyMedium),
-                const SizedBox(height: 2),
+                if (images.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  _CommentImageStrip(images: images, onOpenImage: onOpenImage),
+                  const SizedBox(height: 8),
+                ] else
+                  const SizedBox(height: 2),
                 Row(
                   children: [
                     Icon(
@@ -1361,6 +1430,7 @@ class _CommentFloorSection extends StatelessWidget {
     required this.onLoadMore,
     required this.onCollapse,
     required this.onReply,
+    required this.onOpenImage,
   });
 
   final _FloorState state;
@@ -1368,6 +1438,7 @@ class _CommentFloorSection extends StatelessWidget {
   final VoidCallback onLoadMore;
   final VoidCallback onCollapse;
   final ValueChanged<MusicCommentItem> onReply;
+  final _OpenCommentImages onOpenImage;
 
   @override
   Widget build(BuildContext context) {
@@ -1496,6 +1567,7 @@ class _CommentFloorSection extends StatelessWidget {
           key: ValueKey('comment-floor-reply-${reply.id}'),
           reply: reply,
           onReply: () => onReply(reply),
+          onOpenImage: onOpenImage,
         ),
       );
     }
@@ -1568,10 +1640,12 @@ class _FloorReplyTile extends StatelessWidget {
     super.key,
     required this.reply,
     required this.onReply,
+    required this.onOpenImage,
   });
 
   final MusicCommentItem reply;
   final VoidCallback onReply;
+  final _OpenCommentImages onOpenImage;
 
   @override
   Widget build(BuildContext context) {
@@ -1579,6 +1653,7 @@ class _FloorReplyTile extends StatelessWidget {
     final colorScheme = theme.colorScheme;
     final pic = reply.userPic;
     final addtime = reply.addtime?.trim();
+    final images = _validCommentImages(reply.images);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(
@@ -1630,6 +1705,14 @@ class _FloorReplyTile extends StatelessWidget {
                   ],
                 ),
                 Text(reply.content ?? '', style: theme.textTheme.bodyMedium),
+                if (images.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  _CommentImageStrip(
+                    images: images,
+                    thumbSize: 72,
+                    onOpenImage: onOpenImage,
+                  ),
+                ],
                 if (addtime != null && addtime.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
@@ -1646,6 +1729,265 @@ class _FloorReplyTile extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 评论配图缩略图条：单图按限幅比例展示，多图按可用宽度自动换行。
+///
+/// 解码尺寸经 [decodeSizeFor] 量化，且跳过共享封面磁盘缓存，避免评论原图
+/// 挤占封面池；点击任意缩略图进入全屏翻页预览。
+class _CommentImageStrip extends StatelessWidget {
+  const _CommentImageStrip({
+    required this.images,
+    required this.onOpenImage,
+    this.thumbSize = 88,
+  });
+
+  /// 单页最多铺开的格子数（含「+N」格），其余在预览中翻页查看。
+  static const int maxVisible = 9;
+  static const double singleMaxWidth = 132;
+
+  /// 已由 [_validCommentImages] 过滤过的有效图片列表。
+  final List<CommentImage> images;
+  final _OpenCommentImages onOpenImage;
+  final double thumbSize;
+
+  @override
+  Widget build(BuildContext context) {
+    if (images.isEmpty) return const SizedBox.shrink();
+    final showPlusTile = images.length > maxVisible;
+    final thumbnailCount = showPlusTile ? maxVisible - 1 : images.length;
+    final plusCount = images.length - thumbnailCount;
+    final single = images.length == 1;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxWidth = constraints.maxWidth;
+        if (maxWidth <= 0) return const SizedBox.shrink();
+        final width = single
+            ? math.min(singleMaxWidth, math.min(thumbSize * 1.5, maxWidth))
+            : math.min(thumbSize, maxWidth);
+        final height = single
+            ? (width / _commentImageAspect(images.first)).clamp(96.0, 176.0)
+            : width;
+
+        return Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.sm,
+          children: [
+            for (var i = 0; i < thumbnailCount; i++)
+              _CommentImageThumb(
+                image: images[i],
+                semanticLabel: '查看评论图片 ${i + 1}/${images.length}',
+                width: width,
+                height: height,
+                onTap: () => onOpenImage(images, i),
+              ),
+            if (showPlusTile)
+              _CommentMoreTile(
+                count: plusCount,
+                width: width,
+                height: height,
+                onTap: () => onOpenImage(images, thumbnailCount),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _CommentImageThumb extends StatelessWidget {
+  const _CommentImageThumb({
+    required this.image,
+    required this.semanticLabel,
+    required this.width,
+    required this.height,
+    required this.onTap,
+  });
+
+  final CommentImage image;
+  final String semanticLabel;
+  final double width;
+  final double height;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final decode = decodeSizeFor(width > height ? width : height);
+    return Semantics(
+      button: true,
+      container: true,
+      label: semanticLabel,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(AppRadius.sm),
+          child: SizedBox(
+            width: width,
+            height: height,
+            child: ColoredBox(
+              color: colorScheme.surfaceContainerHighest,
+              child: RetryableNetworkImage(
+                url: image.url!.trim(),
+                fit: BoxFit.cover,
+                cacheWidth: decode,
+                cacheHeight: decode,
+                cachePolicy: ResizeImagePolicy.fit,
+                useDiskCache: false,
+                errorBuilder: (_, error, _) {
+                  debugPrint('[comment-image] 缩略图加载失败 ${image.url}: $error');
+                  return Icon(
+                    Icons.broken_image_outlined,
+                    size: 20,
+                    color: colorScheme.onSurfaceVariant,
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 多图超出上限时的独立「+N」格：不预下载被折叠的图片，
+/// 点击直接从第 [count] 张之前的首张隐藏图进入预览。
+class _CommentMoreTile extends StatelessWidget {
+  const _CommentMoreTile({
+    required this.count,
+    required this.width,
+    required this.height,
+    required this.onTap,
+  });
+
+  final int count;
+  final double width;
+  final double height;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    return Semantics(
+      button: true,
+      container: true,
+      label: '另有 $count 张评论图片，点击查看更多',
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(AppRadius.sm),
+          child: SizedBox(
+            width: width,
+            height: height,
+            child: ColoredBox(
+              color: colorScheme.surfaceContainerHighest,
+              child: ExcludeSemantics(
+                child: Center(
+                  child: Text(
+                    '+$count',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 评论配图全屏预览：左右翻页 + Esc/关闭按钮退出。
+class _CommentImageViewer extends StatefulWidget {
+  const _CommentImageViewer({required this.images, required this.initialIndex});
+
+  final List<CommentImage> images;
+  final int initialIndex;
+
+  @override
+  State<_CommentImageViewer> createState() => _CommentImageViewerState();
+}
+
+class _CommentImageViewerState extends State<_CommentImageViewer> {
+  late final PageController _pageController = PageController(
+    initialPage: widget.initialIndex,
+  );
+  late int _index = widget.initialIndex;
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    final physicalLongestSide =
+        math.max(media.size.width, media.size.height) * media.devicePixelRatio;
+    // 全屏预览按屏幕物理像素解码（上限 2048 控制内存），而不是复用封面
+    // 的 600 档位——否则在大屏上放大后明显发糊。
+    final decode = physicalLongestSide.round().clamp(600, 2048).toInt();
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): () =>
+            Navigator.of(context).maybePop(),
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          appBar: AppBar(
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            systemOverlayStyle: SystemUiOverlayStyle.light,
+            iconTheme: const IconThemeData(color: Colors.white),
+            title: Text(
+              '${_index + 1}/${widget.images.length}',
+              style: const TextStyle(color: Colors.white),
+            ),
+          ),
+          body: PageView.builder(
+            controller: _pageController,
+            itemCount: widget.images.length,
+            onPageChanged: (index) => setState(() => _index = index),
+            itemBuilder: (context, index) {
+              return SizedBox.expand(
+                child: Center(
+                  child: RetryableNetworkImage(
+                    url: widget.images[index].url!.trim(),
+                    fit: BoxFit.contain,
+                    cacheWidth: decode,
+                    cacheHeight: decode,
+                    cachePolicy: ResizeImagePolicy.fit,
+                    useDiskCache: false,
+                    errorBuilder: (_, error, _) {
+                      debugPrint(
+                        '[comment-image] 预览加载失败 ${widget.images[index].url}: $error',
+                      );
+                      return const Icon(
+                        Icons.broken_image_outlined,
+                        color: Colors.white70,
+                        size: 48,
+                      );
+                    },
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
       ),
     );
   }

@@ -22,10 +22,18 @@ import 'image_disk_cache.dart';
 /// 磁盘缓存不可用时（未 configure / 临时目录拿不到）[ImageDiskCache] 内部会
 /// 退化成"永远未命中"，本 Provider 只走网络分支，行为与替换前一致。
 class DiskCachedImageProvider extends ImageProvider<DiskCachedImageProvider> {
-  const DiskCachedImageProvider(this.url, {this.scale = 1.0});
+  const DiskCachedImageProvider(
+    this.url, {
+    this.scale = 1.0,
+    this.useDiskCache = true,
+  });
 
   final String url;
   final double scale;
+
+  /// 是否读写共享封面磁盘缓存。评论配图等海量/大图场景置 false，
+  /// 避免挤占封面池（内存缓存仍生效）。
+  final bool useDiskCache;
 
   // 与 SDK 同款：关闭自动解压，以便信任 Content-Length。
   static final HttpClient _sharedHttpClient = HttpClient()
@@ -76,20 +84,24 @@ class DiskCachedImageProvider extends ImageProvider<DiskCachedImageProvider> {
       assert(key == this);
 
       // 1) 磁盘命中：文件直接交给解码器，不经过 Dart 堆内存。
-      final cached = await ImageDiskCache.instance.lookup(key.url);
-      if (cached != null) {
-        try {
-          final buffer = await ui.ImmutableBuffer.fromFilePath(cached.path);
-          return await decode(buffer);
-        } catch (_) {
-          // 文件损坏 / 被外部清理：删条目并按未命中继续走网络。
-          await ImageDiskCache.instance.remove(key.url);
+      if (key.useDiskCache) {
+        final cached = await ImageDiskCache.instance.lookup(key.url);
+        if (cached != null) {
+          try {
+            final buffer = await ui.ImmutableBuffer.fromFilePath(cached.path);
+            return await decode(buffer);
+          } catch (_) {
+            // 文件损坏 / 被外部清理：删条目并按未命中继续走网络。
+            await ImageDiskCache.instance.remove(key.url);
+          }
         }
       }
 
       // 2) 网络：拿到字节立即解码，落盘异步进行（不拖慢首帧上屏）。
       final bytes = await _fetch(key.url, chunkEvents);
-      unawaited(ImageDiskCache.instance.store(key.url, bytes));
+      if (key.useDiskCache) {
+        unawaited(ImageDiskCache.instance.store(key.url, bytes));
+      }
       final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
       return await decode(buffer);
     } catch (error) {
@@ -146,14 +158,15 @@ class DiskCachedImageProvider extends ImageProvider<DiskCachedImageProvider> {
     }
     return other is DiskCachedImageProvider &&
         other.url == url &&
-        other.scale == scale;
+        other.scale == scale &&
+        other.useDiskCache == useDiskCache;
   }
 
   @override
-  int get hashCode => Object.hash(url, scale);
+  int get hashCode => Object.hash(url, scale, useDiskCache);
 
   @override
   String toString() =>
       '${objectRuntimeType(this, 'DiskCachedImageProvider')}'
-      '("$url", scale: ${scale.toStringAsFixed(1)})';
+      '("$url", scale: ${scale.toStringAsFixed(1)}, useDiskCache: $useDiskCache)';
 }
