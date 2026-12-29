@@ -1,7 +1,9 @@
-// 云端播放记录同步：设置开关持久化 + CSCC 播放事件上报（start / end）。
+// 云端播放记录同步：设置开关持久化 + 起播即上传概念版云端历史 + CSCC 播放事件上报。
 //
 // 覆盖：
 // - 开关默认关、切换、SharedPreferences 持久化与新实例恢复；
+// - 起播即报一次 /youth/playhistory/upload（op=1）：暂停恢复/自动续播/重试不重复，
+//   显式重新点播、单曲循环、曲末点播放重播各再记一次；
 // - CSCC start/end 去重、end 非负累计时长与默认 state=完整播放；
 // - 切歌先 end 旧歌再 start 新歌；关闭/未登录不上报；
 // - 上报异常 / accepted=false 仅日志不重试、不影响播放流程；
@@ -18,6 +20,7 @@ import 'package:shiyin_music/controllers/player_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/services/music_api.dart';
 import 'package:shiyin_music/services/music_audio_handler.dart';
+import 'package:shiyin_music/services/network_monitor.dart';
 import 'package:shiyin_music/services/playback_report_service.dart';
 
 class _Engine {
@@ -204,10 +207,32 @@ class _ReportCall {
       '_ReportCall($event, mixSongId=$mixSongId, durationMs=$durationMs, state=$state)';
 }
 
+class _HistoryUploadCall {
+  const _HistoryUploadCall({
+    required this.mixSongId,
+    required this.operatedAt,
+    required this.playCount,
+    required this.operation,
+  });
+
+  final String mixSongId;
+  final int? operatedAt;
+  final int playCount;
+  final int operation;
+
+  @override
+  String toString() =>
+      '_HistoryUploadCall(mixSongId=$mixSongId, operatedAt=$operatedAt, '
+      'pc=$playCount, op=$operation)';
+}
+
 class _SpyMusicApi extends _MockMusicApi {
   final List<_ReportCall> reportCalls = <_ReportCall>[];
+  final List<_HistoryUploadCall> uploadHistoryCalls = <_HistoryUploadCall>[];
   Object? reportError;
+  Object? uploadHistoryError;
   bool accepted = true;
+  bool uploadHistoryAccepted = true;
 
   @override
   Future<CsccListenReportResult> reportListenEvent({
@@ -229,6 +254,29 @@ class _SpyMusicApi extends _MockMusicApi {
     return CsccListenReportResult(
       accepted: accepted,
       message: accepted ? null : 'rejected',
+    );
+  }
+
+  @override
+  Future<YouthPlayHistoryUploadResult> uploadYouthPlayHistory({
+    required String mixSongId,
+    int? operatedAt,
+    int playCount = 1,
+    int operation = 1,
+  }) async {
+    uploadHistoryCalls.add(
+      _HistoryUploadCall(
+        mixSongId: mixSongId,
+        operatedAt: operatedAt,
+        playCount: playCount,
+        operation: operation,
+      ),
+    );
+    final error = uploadHistoryError;
+    if (error != null) throw error;
+    return YouthPlayHistoryUploadResult(
+      accepted: uploadHistoryAccepted,
+      errorMessage: uploadHistoryAccepted ? null : 'rejected',
     );
   }
 }
@@ -477,6 +525,7 @@ void main() {
       await loggedOut.onPlaybackEnded();
       await loggedOut.waitForPendingReports();
       expect(api.reportCalls, isEmpty);
+      expect(api.uploadHistoryCalls, isEmpty);
       expect(loggedOut.activeMixSongId, isNull);
     });
 
@@ -566,6 +615,128 @@ void main() {
       expect(api.reportCalls.length, 4);
       expect(service.activeMixSongId, isNull);
     });
+
+    test('起播即上传一次云端历史；暂停恢复不重复，切歌上传新曲', () async {
+      var now = DateTime(2026, 1, 1, 12);
+      final api = _SpyMusicApi();
+      final service = PlaybackReportService(
+        api: api,
+        isLoggedIn: () => true,
+        clock: () => now,
+      );
+      await service.setEnabled(true);
+
+      await service.onPlaybackStarted(_kugouSong('101'));
+      await service.onPlaybackStarted(_kugouSong('101'));
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.length, 1);
+      expect(api.uploadHistoryCalls.single.mixSongId, '101');
+      expect(api.uploadHistoryCalls.single.operatedAt, now.millisecondsSinceEpoch ~/ 1000);
+      expect(api.uploadHistoryCalls.single.playCount, 1);
+      expect(api.uploadHistoryCalls.single.operation, 1);
+
+      // 暂停后恢复：CSCC 重新 start，但同一首歌的云端历史不重复上传。
+      now = now.add(const Duration(seconds: 5));
+      await service.onPlaybackEnded(state: '暂停');
+      await service.onPlaybackStarted(_kugouSong('101'));
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.length, 1);
+      expect(api.reportCalls.map((c) => c.event), <String>['start', 'end', 'start']);
+
+      // 切歌：新歌立即上传一次。
+      now = now.add(const Duration(seconds: 3));
+      await service.onPlaybackStarted(_kugouSong('202'));
+      await service.waitForPendingReports();
+      expect(
+        api.uploadHistoryCalls.map((c) => c.mixSongId),
+        <String>['101', '202'],
+      );
+      expect(api.uploadHistoryCalls.last.operatedAt, now.millisecondsSinceEpoch ~/ 1000);
+    });
+
+    test('云端历史上传异常或被拒绝时仅日志、不重试、不影响 CSCC', () async {
+      final api = _SpyMusicApi();
+      final service = PlaybackReportService(
+        api: api,
+        isLoggedIn: () => true,
+        clock: () => DateTime(2026, 1, 1, 12),
+      );
+      await service.setEnabled(true);
+
+      api.uploadHistoryError = Exception('gateway 502');
+      await service.onPlaybackStarted(_kugouSong('101'));
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.length, 1);
+      expect(api.reportCalls.map((c) => c.event), <String>['start']);
+
+      api.uploadHistoryError = null;
+      api.uploadHistoryAccepted = false;
+      await service.onPlaybackStarted(_kugouSong('202'));
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.length, 2);
+      expect(api.reportCalls.map((c) => '${c.event}:${c.mixSongId}'), <String>[
+        'start:101',
+        'end:101',
+        'start:202',
+      ]);
+    });
+
+    test('切换账号后同一首歌可再次上传云端历史', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'shiyin_token': 'tok-A',
+      });
+      final api = _SpyMusicApi();
+      final service = PlaybackReportService(
+        api: api,
+        clock: () => DateTime(2026, 1, 1, 12),
+      );
+      await service.setEnabled(true);
+
+      await service.onPlaybackStarted(_kugouSong('101'));
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.length, 1);
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('shiyin_token', 'tok-B');
+      await service.onPlaybackEnded();
+      await service.onPlaybackStarted(_kugouSong('101'));
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.map((c) => c.mixSongId), <String>[
+        '101',
+        '101',
+      ]);
+    });
+
+    test('开启新一轮起播后同一首歌可再次上传；同轮双触发仍只上传一次', () async {
+      final api = _SpyMusicApi();
+      final service = PlaybackReportService(
+        api: api,
+        isLoggedIn: () => true,
+        clock: () => DateTime(2026, 1, 1, 12),
+      );
+      await service.setEnabled(true);
+
+      await service.onPlaybackStarted(_kugouSong('101'));
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.length, 1);
+
+      // 同一轮起播内的暂停恢复：不开启新一轮，不重复上传。
+      await service.onPlaybackEnded(state: '暂停');
+      await service.onPlaybackStarted(_kugouSong('101'));
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.length, 1);
+
+      // 新一轮起播（单曲循环 / 曲末重播 / 显式重新点播）：同一首歌再记一次，
+      // 状态回调与 playSong 成功钩子双触发也只上传一次。
+      service.beginPlaybackOccurrence();
+      await service.onPlaybackStarted(_kugouSong('101'));
+      await service.onPlaybackStarted(_kugouSong('101'));
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.map((c) => c.mixSongId), <String>[
+        '101',
+        '101',
+      ]);
+    });
   });
 
   group('PlayerController 播放钩子', () {
@@ -588,6 +759,7 @@ void main() {
 
       expect(controller.cloudHistorySyncEnabled, isFalse);
       expect(api.reportCalls, isEmpty);
+      expect(api.uploadHistoryCalls, isEmpty);
     });
 
     test('开启且已登录：起播上报 start，暂停上报 end，恢复再报 start', () async {
@@ -614,6 +786,8 @@ void main() {
       expect(controller.isPlaying, isTrue);
       expect(api.reportCalls.map((c) => c.event), <String>['start']);
       expect(api.reportCalls.single.mixSongId, '123456');
+      expect(api.uploadHistoryCalls.map((c) => c.mixSongId), <String>['123456']);
+      expect(api.uploadHistoryCalls.single.operation, 1);
 
       now = now.add(const Duration(seconds: 7));
       await controller.togglePlay();
@@ -621,6 +795,7 @@ void main() {
       await service.waitForPendingReports();
 
       expect(controller.isPlaying, isFalse);
+      expect(api.uploadHistoryCalls.length, 1, reason: '暂停恢复不重复上传');
       final ends = api.reportCalls.where((c) => c.event == 'end').toList();
       expect(ends.length, 1);
       expect(ends.single.mixSongId, '123456');
@@ -673,6 +848,202 @@ void main() {
       expect(api.reportCalls[1].state, '完整播放');
     });
 
+    test('显式重新点播同一首歌会再记一次云端历史', () async {
+      final api = _SpyMusicApi();
+      final service = PlaybackReportService(
+        api: api,
+        isLoggedIn: () => true,
+        clock: () => DateTime(2026, 1, 1, 12),
+      );
+      await service.setEnabled(true);
+      final controller = PlayerController(
+        api,
+        handler,
+        playbackReportService: service,
+      );
+      addTearDown(controller.dispose);
+      final song = _kugouSong('123456');
+
+      await controller.playSong(song, queue: [song]);
+      await settle();
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.length, 1);
+
+      await controller.playSong(song, queue: [song]);
+      await settle();
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.map((c) => c.mixSongId), <String>[
+        '123456',
+        '123456',
+      ]);
+    });
+
+    test('重试 / 自动续播（isRetry）不重复上传同一轮起播的云端历史', () async {
+      final api = _SpyMusicApi();
+      final service = PlaybackReportService(
+        api: api,
+        isLoggedIn: () => true,
+        clock: () => DateTime(2026, 1, 1, 12),
+      );
+      await service.setEnabled(true);
+      final controller = PlayerController(
+        api,
+        handler,
+        playbackReportService: service,
+      );
+      addTearDown(controller.dispose);
+      final song = _kugouSong('123456');
+
+      await controller.playSong(song, queue: [song]);
+      await settle();
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.length, 1);
+
+      await controller.togglePlay();
+      await settle();
+      await controller.playSong(song, queue: [song], isRetry: true);
+      await settle();
+      await service.waitForPendingReports();
+
+      expect(controller.isPlaying, isTrue);
+      expect(
+        api.uploadHistoryCalls.length,
+        1,
+        reason: 'isRetry 属于同一轮起播（重试/自动续播），不得重复记账',
+      );
+      expect(api.reportCalls.map((c) => '${c.event}:${c.mixSongId}'), <String>[
+        'start:123456',
+        'end:123456',
+        'start:123456',
+      ]);
+    });
+
+    test('断网中断后的自动续播不重复上传云端历史', () async {
+      final api = _SpyMusicApi();
+      final service = PlaybackReportService(
+        api: api,
+        isLoggedIn: () => true,
+        clock: () => DateTime(2026, 1, 1, 12),
+      );
+      await service.setEnabled(true);
+      final controller = PlayerController(
+        api,
+        handler,
+        playbackReportService: service,
+      );
+      addTearDown(() {
+        NetworkMonitor.instance.probeOverride = null;
+        controller.dispose();
+      });
+      final song = _kugouSong('123456');
+
+      await controller.playSong(song, queue: [song]);
+      await settle();
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.length, 1);
+
+      // 播放中断（断流）：控制器暂停并武装出隧道续播。
+      engine.errorCtrl.add(
+        PlayerException(1, 'ffmpeg: tcp: Connection timed out', 0),
+      );
+      await settle();
+      expect(controller.errorMessage, '播放中断，请稍后重试');
+      expect(controller.isNetworkRecoveryArmed, isTrue);
+
+      // 出隧道 → watchdog 以 isRetry 重走 playSong 从断点续播同一首。
+      NetworkMonitor.instance.probeOverride = (_) async => true;
+      await controller.probeNetworkRecoveryForTest();
+      await settle();
+      await service.waitForPendingReports();
+
+      expect(controller.isPlaying, isTrue, reason: '自动续播应恢复出声');
+      expect(
+        api.uploadHistoryCalls.length,
+        1,
+        reason: '同一轮收听的自动续播不得重复记账',
+      );
+    });
+
+    test('单曲循环的每一遍重播都记一次云端历史', () async {
+      final api = _SpyMusicApi();
+      final service = PlaybackReportService(
+        api: api,
+        isLoggedIn: () => true,
+        clock: () => DateTime(2026, 1, 1, 12),
+      );
+      await service.setEnabled(true);
+      final controller = PlayerController(
+        api,
+        handler,
+        playbackReportService: service,
+      );
+      addTearDown(controller.dispose);
+      controller.playbackMode = PlaybackMode.singleLoop;
+      final song = _kugouSong('123456');
+
+      await controller.playSong(song, queue: [song]);
+      await settle();
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.length, 1);
+
+      engine.setState(ProcessingState.completed);
+      await settle();
+      await service.waitForPendingReports();
+
+      expect(controller.isPlaying, isTrue, reason: '单曲循环应自动重播本曲');
+      expect(api.uploadHistoryCalls.map((c) => c.mixSongId), <String>[
+        '123456',
+        '123456',
+      ]);
+    });
+
+    test('曲末点播放重播同一首歌会再记一次云端历史', () async {
+      final api = _SpyMusicApi();
+      final service = PlaybackReportService(
+        api: api,
+        isLoggedIn: () => true,
+        clock: () => DateTime(2026, 1, 1, 12),
+      );
+      await service.setEnabled(true);
+      final controller = PlayerController(
+        api,
+        handler,
+        playbackReportService: service,
+      );
+      addTearDown(controller.dispose);
+      final song = _kugouSong('123456');
+
+      await controller.playSong(song, queue: [song]);
+      await settle();
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.length, 1);
+
+      // 睡眠定时「播完这首再停」让本曲停在 completed 而不自动切歌/重播。
+      controller.setSleepTimer(Duration.zero, finishCurrentSong: true);
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      engine.setState(ProcessingState.completed);
+      await settle();
+      await service.waitForPendingReports();
+      expect(controller.isPlaying, isFalse);
+      expect(api.uploadHistoryCalls.length, 1, reason: '前置：本轮只上传一次');
+
+      // 曲末点播放：pause → seek(0) → play（不走 playSong），仍是全新一遍。
+      await controller.togglePlay();
+      await settle();
+      await service.waitForPendingReports();
+
+      expect(engine.playing, isTrue, reason: '前置：曲末点播放应真实起播');
+      expect(api.uploadHistoryCalls.map((c) => c.mixSongId), <String>[
+        '123456',
+        '123456',
+      ]);
+      expect(api.reportCalls.map((c) => c.event), <String>[
+        'start',
+        'end',
+        'start',
+      ]);
+    });
+
     test('上报异常不影响播放（无 errorMessage，正常在播，不重试）', () async {
       final api = _SpyMusicApi()..reportError = Exception('CSCC 4xx');
       final service = PlaybackReportService(api: api, isLoggedIn: () => true);
@@ -695,6 +1066,7 @@ void main() {
       expect(controller.errorMessage, isNull);
       expect(api.reportCalls.where((c) => c.event == 'start').length, 1);
       expect(api.reportCalls.length, 1);
+      expect(api.uploadHistoryCalls.length, 1);
     });
 
     test('退出（dispose）时上报 end 一次并带累计时长', () async {

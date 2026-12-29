@@ -1575,6 +1575,9 @@ impl KugouEngine {
                     pc,
                     op,
                     device_type,
+                    // 起播新增对齐 .NET immediate upload（status 成功即接受）；
+                    // 墓碑删除要求逐条确认，避免误报删除成功。
+                    op != 1,
                 )
                 .await
             }

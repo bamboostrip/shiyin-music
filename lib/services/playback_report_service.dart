@@ -8,6 +8,9 @@ import 'music_api.dart';
 
 /// 云端播放记录同步服务：
 /// - 持有并持久化「同步播放记录」开关（默认关闭）；
+/// - 起播成功即把在线歌曲上报概念版云端播放历史（`/youth/playhistory/upload`，
+///   `op=1`）：每次新起播（换歌、重新点播、单曲循环/曲末重播）只报一次，
+///   同一轮起播内的暂停恢复、断网自动续播、切音质重载不重复记账；
 /// - 在播放器起播/暂停/完成/切歌/退出时，按会话上报 CSCC 真实播放事件
 ///   （`start` / `end`），同一会话 start / end 各只报一次；
 /// - 所有上报都 fire-and-forget：失败仅日志、不重试、不影响播放流程。
@@ -41,6 +44,15 @@ class PlaybackReportService extends ChangeNotifier {
   bool _enabled = false;
   int _settingRevision = 0;
   _ListenSession? _active;
+
+  /// 本轮起播已上传概念版云端历史的 mixSongId（null 表示本轮尚未上传）。
+  /// 新起播由 [beginPlaybackOccurrence] 清空；暂停恢复、断网自动续播、
+  /// 切音质重载属于同一轮起播，不清空门控，因此不会重复记账；
+  /// 提交前即写入，失败不自动重放（对齐 .NET CloudPlayHistoryUploadGate）。
+  String? _cloudUploadedMixSongId;
+
+  /// 最近一次上报时用于识别切号的账号指纹，变化时重置上传门控。
+  String? _lastSessionKey;
   Future<void> _tail = Future<void>.value();
   final Set<Future<void>> _inFlight = <Future<void>>{};
 
@@ -65,7 +77,11 @@ class PlaybackReportService extends ChangeNotifier {
       final stored = prefs.getBool(syncSettingKey) ?? false;
       if (_enabled != stored) {
         _enabled = stored;
-        if (!stored) _active = null;
+        if (!stored) {
+          _active = null;
+          _cloudUploadedMixSongId = null;
+          _lastSessionKey = null;
+        }
         notifyListeners();
       }
     } catch (error) {
@@ -78,7 +94,11 @@ class PlaybackReportService extends ChangeNotifier {
     _settingRevision++;
     final changed = _enabled != value;
     _enabled = value;
-    if (!value) _active = null;
+    if (!value) {
+      _active = null;
+      _cloudUploadedMixSongId = null;
+      _lastSessionKey = null;
+    }
     if (changed) notifyListeners();
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -101,34 +121,64 @@ class PlaybackReportService extends ChangeNotifier {
     return null;
   }
 
+  /// 开始一轮新的起播（换歌、显式重新点播、单曲循环/曲末点播放重播、
+  /// 冷启动从 idle 起播）：清空本轮云端历史上传门控。
+  ///
+  /// 重试（`isRetry: true`）与自动续播属于上一轮起播，不得调用本方法。
+  void beginPlaybackOccurrence() {
+    _cloudUploadedMixSongId = null;
+  }
+
   /// 起播成功时调用：必要时先结束上一首歌的会话，再上报新会话的 `start`。
-  /// 同一首歌的重复调用（引擎状态与起播成功钩子双触发）只记一次 start。
+  /// 引擎状态回调与 playSong 成功钩子会双触发本方法：同一轮起播内同一首歌
+  /// 只上传一次云端历史、只记一次 CSCC start；暂停恢复不重复记账。
   Future<void> onPlaybackStarted(Song song) {
     if (!_enabled) {
       _active = null;
+      _cloudUploadedMixSongId = null;
+      _lastSessionKey = null;
       return Future<void>.value();
     }
     final at = _clock();
     return _enqueue(() async {
       if (!_enabled) {
         _active = null;
+        _cloudUploadedMixSongId = null;
+        _lastSessionKey = null;
         return;
       }
       if (!await _isLoggedIn()) {
         _active = null;
+        _cloudUploadedMixSongId = null;
+        _lastSessionKey = null;
         return;
+      }
+      // 切号 / 重新登录后重置上传门控，避免新账号沿用旧账号的已上传标记。
+      final sessionKey = await _sessionIdentity();
+      if (sessionKey != null && sessionKey != _lastSessionKey) {
+        _lastSessionKey = sessionKey;
+        _cloudUploadedMixSongId = null;
       }
       final mixSongId = mixSongIdOf(song);
       final current = _active;
       if (current != null) {
         if (mixSongId != null && current.mixSongId == mixSongId) {
-          // 同一播放会话重复上报：start 只报一次。
+          // 同一播放会话重复上报：CSCC start 只报一次；云端历史同一轮只传一次
+          // （显式重新点播已在 [beginPlaybackOccurrence] 清空门控，会走到这里再传）。
+          if (mixSongId != _cloudUploadedMixSongId) {
+            _cloudUploadedMixSongId = mixSongId;
+            _dispatchHistoryUpload(mixSongId, at);
+          }
           return;
         }
         // 切歌：先 end 旧歌（累计时长取切歌时刻），再 start 新歌。
         _finishActive(at: at, state: defaultEndState, reason: 'switch');
       }
       if (mixSongId == null) return;
+      if (mixSongId != _cloudUploadedMixSongId) {
+        _cloudUploadedMixSongId = mixSongId;
+        _dispatchHistoryUpload(mixSongId, at);
+      }
       _active = _ListenSession(mixSongId: mixSongId, startedAt: at);
       _dispatchStart(mixSongId);
     });
@@ -139,16 +189,22 @@ class PlaybackReportService extends ChangeNotifier {
   Future<void> onPlaybackEnded({String state = defaultEndState}) {
     if (!_enabled) {
       _active = null;
+      _cloudUploadedMixSongId = null;
+      _lastSessionKey = null;
       return Future<void>.value();
     }
     final at = _clock();
     return _enqueue(() async {
       if (!_enabled) {
         _active = null;
+        _cloudUploadedMixSongId = null;
+        _lastSessionKey = null;
         return;
       }
       if (!await _isLoggedIn()) {
         _active = null;
+        _cloudUploadedMixSongId = null;
+        _lastSessionKey = null;
         return;
       }
       _finishActive(at: at, state: state, reason: 'end');
@@ -203,6 +259,31 @@ class PlaybackReportService extends ChangeNotifier {
         }
       } catch (error) {
         _log('CSCC start 上报失败（忽略）: mixSongId=$mixSongId $error');
+      }
+    }());
+  }
+
+  /// 起播即报概念版云端播放历史（op=1 新增）；失败仅日志，不重试。
+  void _dispatchHistoryUpload(String mixSongId, DateTime at) {
+    final api = _api;
+    if (api == null) return;
+    final operatedAt = at.millisecondsSinceEpoch ~/ 1000;
+    _track(() async {
+      try {
+        final result = await api.uploadYouthPlayHistory(
+          mixSongId: mixSongId,
+          operatedAt: operatedAt,
+          playCount: 1,
+          operation: 1,
+        );
+        if (!result.accepted) {
+          _log(
+            '概念版云端播放历史上传未被接受（不重试）: mixSongId=$mixSongId '
+            'error=${result.errorMessage}',
+          );
+        }
+      } catch (error) {
+        _log('概念版云端播放历史上传失败（忽略）: mixSongId=$mixSongId $error');
       }
     }());
   }
@@ -265,6 +346,21 @@ class PlaybackReportService extends ChangeNotifier {
       _log('读取登录态失败（按未登录忽略上报）: $error');
       return false;
     }
+  }
+
+  /// 用于识别账号切换的凭据指纹；注入 [_isLoggedInOverride] 的测试不建模账号身份。
+  Future<String?> _sessionIdentity() async {
+    if (_isLoggedInOverride != null) return null;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString(_sessionTokenKey)?.trim();
+      if (token != null && token.isNotEmpty) return 'token:$token';
+      final sessionId = prefs.getString(_sessionIdKey)?.trim();
+      if (sessionId != null && sessionId.isNotEmpty) return 'sid:$sessionId';
+    } catch (_) {
+      // 读取失败交由 _isLoggedIn 按未登录处理。
+    }
+    return null;
   }
 
   void _log(String message) {

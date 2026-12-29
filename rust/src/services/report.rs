@@ -836,6 +836,7 @@ pub async fn upload_youth_play_history_single(
     play_count: i64,
     operation: i64,
     device_type: i64,
+    require_per_item_confirmation: bool,
 ) -> AppResult<Value> {
     if !session.is_logged_in() || mix_song_id <= 0 {
         let failed_ids: Vec<i64> = if mix_song_id > 0 {
@@ -859,7 +860,14 @@ pub async fn upload_youth_play_history_single(
         play_count: play_count.max(0),
         operation,
     };
-    upload_youth_play_history(client, session, &[entry], device_type, true).await
+    upload_youth_play_history(
+        client,
+        session,
+        &[entry],
+        device_type,
+        require_per_item_confirmation,
+    )
+    .await
 }
 
 // ===== 概念版听歌排行（v3）=====

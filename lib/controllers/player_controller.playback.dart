@@ -152,6 +152,10 @@ mixin _PlayerPlayback on _PlayerControllerBase {
     bool userInitiated = true,
     int? expectedIntent,
   }) async {
+    // 非重试的 playSong 是一轮新的起播（换歌 / 重新点播 / 自动下一首）：
+    // 清空云端历史上传门控，本轮起播成功时可再记一次；重试与自动续播传
+    // isRetry=true，沿用同一轮门控，避免对同一次收听重复记账。
+    if (!isRetry) _playbackReport.beginPlaybackOccurrence();
     // 待播段迁移基准：必须在任何 currentSong/queue 改写之前采样。
     final pendingPreviousIndex = currentIndex;
     final pendingPreviousCount = _pendingCount;
@@ -1437,6 +1441,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         // 进度回零了却永远不出声。
         // 这一轮是同一首歌的全新一遍：先清完成去重/曲末耗尽残留，否则本遍
         // 播完时 completed 会被上一轮的标记去重吞掉，队列不再前进。
+        _playbackReport.beginPlaybackOccurrence();
         _resetCompletionLatchForReplay();
         await _enginePause(userInitiated: false);
         await _audioHandler.seek(Duration.zero);
@@ -1541,6 +1546,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
     _handleManualPlay();
     final intentSerial = _playbackIntentSerial;
     if (audioPlayer.processingState == ProcessingState.completed) {
+      _playbackReport.beginPlaybackOccurrence();
       _resetCompletionLatchForReplay();
     }
     await _enginePause(userInitiated: false);
@@ -1638,6 +1644,7 @@ mixin _PlayerPlayback on _PlayerControllerBase {
         // completed 后 just_audio.playing 仍为 true，play() 会被
         // `if (playing) return` 短路——必须先 pause 归零再起播。
         _nextLog('完成处理分支: 单曲循环 → 重播本曲');
+        _playbackReport.beginPlaybackOccurrence();
         await _enginePause(userInitiated: false);
         await seek(Duration.zero);
         if (currentSong?.hash != song.hash) return;
