@@ -27,6 +27,14 @@ import 'login_page.dart';
 ///
 /// 云端播放记录是另一套服务，仍在「设置 → 播放设置 → 云端播放记录」查看。
 class TimeMachinePage extends StatefulWidget {
+  /// 两个榜的分页标识：供测试与 PageStorage 精准定位，不影响视觉。
+  static const Key weekRankPageKey = ValueKey<String>(
+    'time_machine_week_rank_page',
+  );
+  static const Key allRankPageKey = ValueKey<String>(
+    'time_machine_all_rank_page',
+  );
+
   const TimeMachinePage({
     super.key,
     required this.api,
@@ -52,6 +60,7 @@ class _TimeMachinePageState extends State<TimeMachinePage> {
 
   /// 当前选中的榜单：0 = 最近 7 天，1 = 全部时间。
   int _rankType = _weekRankType;
+  late PageController _pageController;
 
   ListenRanking? _weekRanking;
   ListenRanking? _allRanking;
@@ -70,6 +79,7 @@ class _TimeMachinePageState extends State<TimeMachinePage> {
   @override
   void initState() {
     super.initState();
+    _pageController = PageController(initialPage: _rankType);
     _lastLoggedIn = _authIsLoggedIn();
     _lastUserId = _authUserId();
     _lastRevision = _authIdentityRevision();
@@ -87,6 +97,9 @@ class _TimeMachinePageState extends State<TimeMachinePage> {
   void dispose() {
     widget.auth.removeListener(_onAuthChanged);
     super.dispose();
+    // 先让 PageView / ListenableBuilder 完成 detach，再释放控制器，
+    // 避免卸载过程中访问到已 dispose 的 PageController。
+    _pageController.dispose();
   }
 
   /// 防御式读取登录态：部分测试 Fake 未实现 [AuthController.isLoggedIn]。
@@ -114,6 +127,17 @@ class _TimeMachinePageState extends State<TimeMachinePage> {
     }
   }
 
+  /// 回到周榜并重置分页控制器。
+  /// PageView 挂载时直接 jump，离树时重建控制器，保证下次进页仍从周榜开始。
+  void _resetPageController() {
+    if (_pageController.hasClients) {
+      _pageController.jumpToPage(_weekRankType);
+    } else {
+      _pageController.dispose();
+      _pageController = PageController(initialPage: _weekRankType);
+    }
+  }
+
   void _onAuthChanged() {
     final loggedIn = _authIsLoggedIn();
     final userId = _authUserId();
@@ -129,8 +153,9 @@ class _TimeMachinePageState extends State<TimeMachinePage> {
     if (!mounted) return;
     if (!loggedIn) {
       _loadSerial++;
+      _rankType = _weekRankType;
+      _resetPageController();
       setState(() {
-        _rankType = _weekRankType;
         _weekRanking = null;
         _allRanking = null;
         _weekError = null;
@@ -142,11 +167,12 @@ class _TimeMachinePageState extends State<TimeMachinePage> {
     }
     // 换号：清掉上一个账号的榜单与错误，重新并发拉两榜。
     _rankType = _weekRankType;
+    _resetPageController();
     _weekRanking = null;
     _allRanking = null;
     _weekError = null;
     _allError = null;
-    _loadAll();
+    _loadRanks();
   }
 
   Future<ListenRanking> _fetchRank(int type) async {
@@ -157,9 +183,10 @@ class _TimeMachinePageState extends State<TimeMachinePage> {
     return ListenRanking.fromJson(raw, type: type);
   }
 
-  /// 同时刷新两个榜（与概念版进页行为一致）。两榜各自处理成功/失败，
-  /// 一个榜失败不影响另一个榜的数据（切换 tab 仍能看到）。
-  void _loadAll() {
+  /// 进页 / 切号时并发拉取两个榜。两榜各自处理成功/失败，
+  /// 一个榜失败不影响另一个榜的数据（切换 tab 仍能看到）；
+  /// 页面内无手动刷新入口，想刷新请退出页面重新进入。
+  void _loadRanks() {
     if (!_authIsLoggedIn()) return;
     setState(() {
       _weekLoading = true;
@@ -205,8 +232,13 @@ class _TimeMachinePageState extends State<TimeMachinePage> {
   }
 
   void _switchRankType(int type) {
-    if (type == _rankType) return;
-    setState(() => _rankType = type);
+    if (!_authIsLoggedIn()) return;
+    // 与首页一致：点胶囊驱动 PageView 飞过去，胶囊背景由 pageTracker 跟手插值。
+    _pageController.animateToPage(
+      type,
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   Future<void> _goLogin() async {
@@ -225,7 +257,9 @@ class _TimeMachinePageState extends State<TimeMachinePage> {
       _lastLoggedIn = true;
       _lastUserId = _authUserId();
       _lastRevision = _authIdentityRevision();
-      _loadAll();
+      _rankType = _weekRankType;
+      _resetPageController();
+      _loadRanks();
     }
   }
 
@@ -246,17 +280,7 @@ class _TimeMachinePageState extends State<TimeMachinePage> {
     final loggedIn = _authIsLoggedIn();
     final bottomInset = MediaQuery.paddingOf(context).bottom;
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('听歌时光机'),
-        actions: [
-          if (loggedIn)
-            IconButton(
-              tooltip: '刷新',
-              onPressed: _loadAll,
-              icon: const Icon(Icons.refresh_rounded),
-            ),
-        ],
-      ),
+      appBar: AppBar(title: const Text('听歌时光机')),
       body: Stack(
         children: [
           Column(
@@ -266,6 +290,7 @@ class _TimeMachinePageState extends State<TimeMachinePage> {
                 // 与首页顶部分类共用同一胶囊标签栏，视觉语言保持一致。
                 HomeCapsuleTabBar(
                   selectedIndex: _rankType,
+                  pageTracker: _pageController,
                   onTabSelected: _switchRankType,
                   tabs: const ['最近 7 天', '全部时间'],
                   height: 40,
@@ -305,16 +330,37 @@ class _TimeMachinePageState extends State<TimeMachinePage> {
   }
 
   Widget _buildLoggedInBody(BuildContext context) {
-    final loading = _rankType == _weekRankType ? _weekLoading : _allLoading;
-    final error = _rankType == _weekRankType ? _weekError : _allError;
-    final ranking = _rankType == _weekRankType ? _weekRanking : _allRanking;
+    // 与首页三分区一致：两榜横向分页，手势左右滑动切换、胶囊随页面位置插值。
+    // 两个子页各自用 PageStorageKey 保存滚动位置，来回切榜不回顶。
+    return PageView(
+      key: const Key('time_machine_tabs_page_view'),
+      controller: _pageController,
+      onPageChanged: (index) {
+        if (index != _rankType) setState(() => _rankType = index);
+      },
+      children: [
+        KeyedSubtree(
+          key: TimeMachinePage.weekRankPageKey,
+          child: _buildRankBody(_weekRankType),
+        ),
+        KeyedSubtree(
+          key: TimeMachinePage.allRankPageKey,
+          child: _buildRankBody(_allRankType),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRankBody(int type) {
+    final loading = type == _weekRankType ? _weekLoading : _allLoading;
+    final error = type == _weekRankType ? _weekError : _allError;
+    final ranking = type == _weekRankType ? _weekRanking : _allRanking;
     if (loading && ranking == null) {
       return const Center(child: CircularProgressIndicator());
     }
     if (error != null) {
       return AppErrorView(
         message: friendlyServiceErrorMessage(error),
-        onRetry: _loadAll,
       );
     }
     if (ranking == null) {
@@ -322,7 +368,7 @@ class _TimeMachinePageState extends State<TimeMachinePage> {
     }
     return _RankingContent(
       ranking: ranking,
-      rankType: _rankType,
+      rankType: type,
       player: widget.player,
       onPlay: _play,
     );
@@ -358,6 +404,7 @@ class _RankingContent extends StatelessWidget {
     final queue = [for (final ranked in songs) ranked.song];
     final cs = Theme.of(context).colorScheme;
     return CustomScrollView(
+      key: PageStorageKey<String>('time_machine_rank_$rankType'),
       slivers: [
         SliverToBoxAdapter(
           child: _RankSummary(

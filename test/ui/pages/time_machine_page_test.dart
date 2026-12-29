@@ -2,7 +2,7 @@
 // - 未登录只显示登录引导，不发请求；
 // - 登录后并发请求最近 7 天 / 全部时间两榜，切 tab 不重复请求；
 // - 展示 listen_count、累计听歌次数、统计起始日期；周榜空是正常数据；
-// - 失败信封/异常落到错误态并可重试；登录态变化后刷新/收起数据；
+// - 失败信封/异常落到错误态，无页内刷新/重试入口；登录态变化后拉取/收起数据；
 // - 点歌播放整榜队列。
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,6 +14,7 @@ import 'package:shiyin_music/services/music_api.dart';
 import 'package:shiyin_music/ui/form_factor.dart';
 import 'package:shiyin_music/ui/pages/time_machine_page.dart';
 import 'package:shiyin_music/ui/widgets/app_song_row.dart';
+import 'package:shiyin_music/ui/widgets/home_collapsible_header.dart';
 import 'package:shiyin_music/ui/widgets/mini_player.dart';
 import 'package:shiyin_music/ui/widgets/now_playing_disc.dart';
 
@@ -233,25 +234,113 @@ void main() {
     expect(api.rankCalls, [0, 1]);
     expect(find.text('最近 7 天'), findsOneWidget);
     expect(find.text('全部时间'), findsOneWidget);
+    final pageView = find.byKey(const Key('time_machine_tabs_page_view'));
+    final weekPage = find.byKey(TimeMachinePage.weekRankPageKey);
+    final allPage = find.byKey(TimeMachinePage.allRankPageKey);
+    final pageRect = tester.getRect(pageView);
+    expect(
+      tester.getRect(weekPage).left,
+      closeTo(pageRect.left, 1),
+      reason: '默认落在最近 7 天分页',
+    );
     // 接口每榜最多返回 120 首：文案是「最多展示」而不是「共 N 首」。
-    expect(find.text('最多展示 120 首'), findsOneWidget);
+    expect(
+      find.descendant(of: weekPage, matching: find.text('最多展示 120 首')),
+      findsOneWidget,
+    );
     expect(find.text('共 2 首歌曲'), findsNothing);
-    expect(find.text('数据更新于 2022年'), findsOneWidget);
-    expect(find.text('累计听歌 12345 次'), findsOneWidget);
-    expect(find.text('晴天'), findsOneWidget);
-    expect(find.text('七里香'), findsOneWidget);
-    expect(find.text('67 次'), findsOneWidget);
-    expect(find.text('12 次'), findsOneWidget);
-    expect(find.text('稻香'), findsNothing);
+    expect(
+      find.descendant(of: weekPage, matching: find.text('数据更新于 2022年')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: weekPage, matching: find.text('累计听歌 12345 次')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: weekPage, matching: find.text('晴天')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: weekPage, matching: find.text('七里香')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: weekPage, matching: find.text('67 次')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: weekPage, matching: find.text('12 次')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: weekPage, matching: find.text('稻香')),
+      findsNothing,
+    );
 
     await tester.tap(find.text('全部时间'));
     await tester.pumpAndSettle();
 
     expect(api.rankCalls, [0, 1], reason: '两榜已预取，切 tab 不重复请求');
-    expect(find.text('稻香'), findsOneWidget);
-    expect(find.text('七里香'), findsNothing);
-    expect(find.text('500 次'), findsOneWidget);
-    expect(find.text('233 次'), findsOneWidget);
+    expect(
+      tester.getRect(allPage).left,
+      closeTo(pageRect.left, 1),
+      reason: '点击胶囊后 PageView 滑到全部时间',
+    );
+    expect(
+      find.descendant(of: allPage, matching: find.text('稻香')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: allPage, matching: find.text('七里香')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: allPage, matching: find.text('500 次')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: allPage, matching: find.text('233 次')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('首页同款：胶囊绑定 PageController，左右滑动切换两榜且不重复请求', (
+    tester,
+  ) async {
+    final api = _FakeTimeMachineApi()
+      ..responses[0] = _weekRank
+      ..responses[1] = _allRank;
+    await tester.pumpWidget(
+      _wrap(
+        TimeMachinePage(
+          api: api,
+          auth: _FakeAuth(),
+          player: _FakePlayer(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final bar = tester.widget<HomeCapsuleTabBar>(
+      find.byType(HomeCapsuleTabBar),
+    );
+    expect(bar.pageTracker, isNotNull, reason: '胶囊指示器与首页一样跟手插值');
+    final pageView = find.byKey(const Key('time_machine_tabs_page_view'));
+    final weekPage = find.byKey(TimeMachinePage.weekRankPageKey);
+    final allPage = find.byKey(TimeMachinePage.allRankPageKey);
+    final pageRect = tester.getRect(pageView);
+
+    await tester.drag(pageView, Offset(-pageRect.width * 0.8, 0));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(allPage).left, closeTo(pageRect.left, 1));
+    expect(api.rankCalls, [0, 1]);
+
+    await tester.drag(pageView, Offset(pageRect.width * 0.8, 0));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(weekPage).left, closeTo(pageRect.left, 1));
+    expect(api.rankCalls, [0, 1]);
     expect(tester.takeException(), isNull);
   });
 
@@ -285,7 +374,7 @@ void main() {
     expect(find.text('500 次'), findsOneWidget);
   });
 
-  testWidgets('请求异常展示错误态与重试；失败信封按失败处理', (tester) async {
+  testWidgets('请求异常与失败信封展示错误态；无页内刷新/重试入口', (tester) async {
     final api = _FakeTimeMachineApi()
       ..responses[0] = _weekRank
       ..responses[1] = _allRank
@@ -302,19 +391,27 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('加载失败'), findsOneWidget);
-    expect(find.text('重试'), findsOneWidget);
+    expect(find.text('重试'), findsNothing);
+    expect(find.byTooltip('刷新'), findsNothing);
     expect(find.text('请求超时，请检查网络后重试'), findsOneWidget);
+    expect(api.rankCalls, [0, 1]);
 
-    await tester.tap(find.text('重试'));
+    // 退出页面重新进入才触发新一轮加载；上游失败信封（status=0）同样落到错误态。
+    await tester.pumpWidget(const SizedBox.shrink());
+    final reopenedApi = _FakeTimeMachineApi()
+      ..responses[0] = {'status': 0, 'error': '请先登录'}
+      ..responses[1] = _allRank;
+    await tester.pumpWidget(
+      _wrap(
+        TimeMachinePage(
+          api: reopenedApi,
+          auth: _FakeAuth(),
+          player: _FakePlayer(),
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
-    expect(api.rankCalls, [0, 1, 0, 1]);
-    expect(find.text('加载失败'), findsNothing);
-    expect(find.text('67 次'), findsOneWidget);
-
-    // 上游返回失败信封（status=0）时同样落到错误态，不能当空榜。
-    api.responses[0] = {'status': 0, 'error': '请先登录'};
-    await tester.tap(find.byTooltip('刷新'));
-    await tester.pumpAndSettle();
+    expect(reopenedApi.rankCalls, [0, 1]);
     expect(find.text('加载失败'), findsOneWidget);
     expect(find.text('最近 7 天还没有听歌排行'), findsNothing);
   });
@@ -330,7 +427,12 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('晴天'));
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(TimeMachinePage.weekRankPageKey),
+        matching: find.text('晴天'),
+      ),
+    );
     await tester.pump();
     expect(player.played.single.title, '晴天');
     expect(player.queues.single?.map((s) => s.title).toList(), ['晴天', '七里香']);
@@ -343,7 +445,13 @@ void main() {
     auth.update(loggedIn: true, userId: 'u2', revision: 2);
     await tester.pumpAndSettle();
     expect(api.rankCalls, [0, 1, 0, 1]);
-    expect(find.text('晴天'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(TimeMachinePage.weekRankPageKey),
+        matching: find.text('晴天'),
+      ),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -400,11 +508,38 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byType(AppSongRow), findsNWidgets(4));
-    expect(find.text('第一名'), findsOneWidget);
-    expect(find.text('第四名'), findsOneWidget);
+    final weekPage = find.byKey(TimeMachinePage.weekRankPageKey);
+    expect(
+      find.descendant(of: weekPage, matching: find.byType(AppSongRow)),
+      findsNWidgets(4),
+    );
+    expect(
+      find.descendant(of: weekPage, matching: find.text('第一名')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: weekPage, matching: find.text('第四名')),
+      findsOneWidget,
+    );
     for (final rank in ['1', '2', '3', '4']) {
-      expect(find.text(rank), findsOneWidget);
+      expect(
+        find.descendant(of: weekPage, matching: find.text(rank)),
+        findsOneWidget,
+      );
+    }
+    // 切到全部时间后同样保持 4 行列表，不渲染封面卡片。
+    await tester.tap(find.text('全部时间'));
+    await tester.pumpAndSettle();
+    final allPage = find.byKey(TimeMachinePage.allRankPageKey);
+    expect(
+      find.descendant(of: allPage, matching: find.byType(AppSongRow)),
+      findsNWidgets(4),
+    );
+    for (final rank in ['1', '2', '3', '4']) {
+      expect(
+        find.descendant(of: allPage, matching: find.text(rank)),
+        findsOneWidget,
+      );
     }
     expect(tester.takeException(), isNull);
   });

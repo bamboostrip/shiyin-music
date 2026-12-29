@@ -658,7 +658,8 @@ void main() {
       expect(find.text('最近 7 天'), findsOneWidget);
       expect(find.text('全部时间'), findsOneWidget);
       expect(find.text('加载失败'), findsOneWidget);
-      expect(find.text('重试'), findsOneWidget);
+      expect(find.text('重试'), findsNothing);
+      expect(find.byTooltip('刷新'), findsNothing);
       expect(tester.takeException(), isNull);
     });
 
