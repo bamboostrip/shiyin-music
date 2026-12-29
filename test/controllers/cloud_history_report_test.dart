@@ -737,6 +737,73 @@ void main() {
         '101',
       ]);
     });
+
+    test('上一轮上报仍在排队时开启新一轮，重播上传不会丢', () async {
+      final api = _SpyMusicApi();
+      final gate = Completer<bool>();
+      var loginChecks = 0;
+      final service = PlaybackReportService(
+        api: api,
+        isLoggedIn: () {
+          loginChecks++;
+          return loginChecks == 1 ? gate.future : Future<bool>.value(true);
+        },
+        clock: () => DateTime(2026, 1, 1, 12),
+      );
+      await service.setEnabled(true);
+
+      // 上一轮起播的上报任务卡在登录态读取上（模拟队列繁忙）。
+      final firstStart = service.onPlaybackStarted(_kugouSong('101'));
+      await Future<void>.delayed(Duration.zero);
+      // 此时开启新一轮起播：门控重置必须排在旧任务之后。
+      service.beginPlaybackOccurrence();
+      gate.complete(true);
+      await firstStart;
+      await service.onPlaybackStarted(_kugouSong('101'));
+      await service.waitForPendingReports();
+
+      expect(
+        api.uploadHistoryCalls.map((c) => c.mixSongId),
+        <String>['101', '101'],
+        reason: '新一轮重置排在旧任务之后，上一轮不能吃掉新一轮的上传标记',
+      );
+    });
+
+    test('同一账号刷新 token 不重置上传门控；切换 userId 才重置', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'shiyin_token': 'tok-1',
+        'shiyin_user_id': 'user-A',
+      });
+      final api = _SpyMusicApi();
+      final service = PlaybackReportService(
+        api: api,
+        clock: () => DateTime(2026, 1, 1, 12),
+      );
+      await service.setEnabled(true);
+
+      await service.onPlaybackStarted(_kugouSong('101'));
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.length, 1);
+
+      // 同账号刷新 token：仍是同一账号，暂停恢复不重复上传。
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('shiyin_token', 'tok-2');
+      await service.onPlaybackEnded(state: '暂停');
+      await service.onPlaybackStarted(_kugouSong('101'));
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.length, 1, reason: 'token 轮换不代表切号');
+
+      // 真正切到另一个账号：门控重置，同一首歌可再上传一次。
+      await prefs.setString('shiyin_user_id', 'user-B');
+      await prefs.setString('shiyin_token', 'tok-3');
+      await service.onPlaybackEnded(state: '暂停');
+      await service.onPlaybackStarted(_kugouSong('101'));
+      await service.waitForPendingReports();
+      expect(api.uploadHistoryCalls.map((c) => c.mixSongId), <String>[
+        '101',
+        '101',
+      ]);
+    });
   });
 
   group('PlayerController 播放钩子', () {

@@ -37,6 +37,9 @@ class PlaybackReportService extends ChangeNotifier {
   static const String _sessionTokenKey = 'shiyin_token';
   static const String _sessionIdKey = 'shiyin_session_id';
 
+  /// AuthController 持久化的稳定账号 ID：同账号刷新 token 时不变，用于识别切号。
+  static const String _sessionUserIdKey = 'shiyin_user_id';
+
   MusicApi? _api;
   final FutureOr<bool> Function()? _isLoggedInOverride;
   final DateTime Function() _clock;
@@ -124,9 +127,17 @@ class PlaybackReportService extends ChangeNotifier {
   /// 开始一轮新的起播（换歌、显式重新点播、单曲循环/曲末点播放重播、
   /// 冷启动从 idle 起播）：清空本轮云端历史上传门控。
   ///
+  /// 重置通过上报队列串行执行：若上一轮起播的上报任务仍在等待登录态/IO，
+  /// 重置排在它之后、新一轮的 [onPlaybackStarted] 之前，避免旧任务把新一轮
+  /// 的上传标记提前吃掉（反之亦然）。
+  ///
   /// 重试（`isRetry: true`）与自动续播属于上一轮起播，不得调用本方法。
   void beginPlaybackOccurrence() {
-    _cloudUploadedMixSongId = null;
+    unawaited(
+      _enqueue(() async {
+        _cloudUploadedMixSongId = null;
+      }),
+    );
   }
 
   /// 起播成功时调用：必要时先结束上一首歌的会话，再上报新会话的 `start`。
@@ -348,11 +359,14 @@ class PlaybackReportService extends ChangeNotifier {
     }
   }
 
-  /// 用于识别账号切换的凭据指纹；注入 [_isLoggedInOverride] 的测试不建模账号身份。
+  /// 用于识别账号切换的稳定身份指纹：优先 userId（同账号刷新 token 不变），
+  /// 缺失时回退 token / sessionId；注入 [_isLoggedInOverride] 的测试不建模账号身份。
   Future<String?> _sessionIdentity() async {
     if (_isLoggedInOverride != null) return null;
     try {
       final prefs = await SharedPreferences.getInstance();
+      final userId = prefs.getString(_sessionUserIdKey)?.trim();
+      if (userId != null && userId.isNotEmpty) return 'uid:$userId';
       final token = prefs.getString(_sessionTokenKey)?.trim();
       if (token != null && token.isNotEmpty) return 'token:$token';
       final sessionId = prefs.getString(_sessionIdKey)?.trim();
