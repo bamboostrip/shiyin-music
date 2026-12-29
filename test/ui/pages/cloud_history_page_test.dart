@@ -1,7 +1,7 @@
 // 云端播放记录 / 听歌时光机页面：
 // - 未登录登录引导、登录后自动加载；
 // - 失败信封（ApiException）与空数据区分；
-// - cursor(bp)+hasMore 分页、墓碑(op=0)过滤、加载更多失败重试；
+// - cursor(bp)+hasMore 自动同步、墓碑(op=0)过滤、后续分页失败重试；
 // - 删除确认、成功后本地移除、失败（accepted=false / 异常）保留并提示；
 // - 登录/切号后重新加载并丢弃旧响应；
 // - 列表项映射为 Song 后可播放。
@@ -122,6 +122,7 @@ class _FakeCloudHistoryApi extends Fake implements MusicApi {
   final Map<String?, Object> pageErrors = <String?, Object>{};
   final Set<String?> failOnceBps = <String?>{};
   Object? deleteError;
+  Completer<YouthPlayHistoryUploadResult>? deleteCompleter;
   YouthPlayHistoryUploadResult deleteResult =
       const YouthPlayHistoryUploadResult(accepted: true);
 
@@ -148,6 +149,8 @@ class _FakeCloudHistoryApi extends Fake implements MusicApi {
       'mixSongId': mixSongId,
       'operatedAt': operatedAt,
     });
+    final completer = deleteCompleter;
+    if (completer != null) return completer.future;
     final error = deleteError;
     if (error != null) throw error;
     return deleteResult;
@@ -249,6 +252,24 @@ CloudPlayHistoryItem _item({
 Widget _wrap(Widget child) =>
     MaterialApp(navigatorKey: Toast.navigatorKey, home: child);
 
+/// 按屏幕纵坐标返回当前渲染出的用途名称顺序。
+List<String> _visualOrder(WidgetTester tester, List<String> names) {
+  final positions = <double, String>{};
+  for (final name in names) {
+    final finder = find.text(name);
+    if (finder.evaluate().isEmpty) continue;
+    positions[tester.getCenter(finder.first).dy] = name;
+  }
+  final entries = positions.entries.toList()
+    ..sort((a, b) => a.key.compareTo(b.key));
+  return entries.map((entry) => entry.value).toList();
+}
+
+String _dayLabel(int seconds) {
+  final time = DateTime.fromMillisecondsSinceEpoch(seconds * 1000);
+  return '${time.year}年${time.month}月${time.day}日';
+}
+
 Future<void> _flushToast(WidgetTester tester) async {
   await tester.pump(const Duration(seconds: 4));
   await tester.pumpAndSettle();
@@ -304,17 +325,24 @@ void main() {
     expect(find.text('加载失败'), findsNothing);
   });
 
-  testWidgets('分页使用 cursor(bp)+hasMore 并过滤墓碑记录', (tester) async {
+  testWidgets('自动同步后续分页（bp 向更新方向）并过滤墓碑记录', (tester) async {
     final api = _FakeCloudHistoryApi();
     api.pages[null] = CloudPlayHistoryPage(
       cursor: 'bp1',
       hasMore: true,
       items: <CloudPlayHistoryItem>[
-        _item(mixSongId: 101, name: '歌曲A', hash: 'hashA', historyId: 'h1'),
+        _item(
+          mixSongId: 101,
+          name: '歌曲A',
+          hash: 'hashA',
+          playedAt: 1735123200,
+          historyId: 'h1',
+        ),
         _item(
           mixSongId: 199,
           name: '墓碑甲',
           hash: 'hashT1',
+          playedAt: 1735130000,
           op: 0,
           historyId: 'h9',
         ),
@@ -348,43 +376,48 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(api.historyCalls.length, 1);
-    expect(api.historyCalls[0], <String, Object?>{'bp': null, 'deviceType': 1});
-    expect(find.text('歌曲A'), findsOneWidget);
-    expect(find.text('歌曲B'), findsNothing);
-    expect(find.text('墓碑甲'), findsNothing);
-    expect(find.text('加载更多'), findsOneWidget);
-    expect(find.text('没有更多记录了'), findsNothing);
-
-    await tester.tap(find.text('加载更多'));
-    await tester.pumpAndSettle();
-
     expect(api.historyCalls.length, 2);
+    expect(api.historyCalls[0], <String, Object?>{'bp': null, 'deviceType': 1});
     expect(api.historyCalls[1], <String, Object?>{
       'bp': 'bp1',
       'deviceType': 1,
     });
-    expect(find.text('歌曲A'), findsOneWidget);
-    expect(find.text('歌曲B'), findsOneWidget);
+    expect(_visualOrder(tester, <String>['歌曲A', '歌曲B']), <String>[
+      '歌曲B',
+      '歌曲A',
+    ]);
+    expect(find.text('墓碑甲'), findsNothing);
     expect(find.text('墓碑乙'), findsNothing);
-    expect(find.text('加载更多'), findsNothing);
+    expect(find.text('继续同步更新记录'), findsNothing);
     expect(find.text('没有更多记录了'), findsOneWidget);
   });
 
-  testWidgets('加载更多失败展示重试，重试成功后追加下一页', (tester) async {
+  testWidgets('同步后续分页失败展示错误态，重试后恢复完整倒序列表', (tester) async {
     final api = _FakeCloudHistoryApi();
     api.pages[null] = CloudPlayHistoryPage(
       cursor: 'bp1',
       hasMore: true,
       items: <CloudPlayHistoryItem>[
-        _item(mixSongId: 101, name: '歌曲A', hash: 'hashA', historyId: 'h1'),
+        _item(
+          mixSongId: 101,
+          name: '歌曲A',
+          hash: 'hashA',
+          playedAt: 1735123200,
+          historyId: 'h1',
+        ),
       ],
     );
     api.pages['bp1'] = CloudPlayHistoryPage(
       cursor: 'bp2',
       hasMore: false,
       items: <CloudPlayHistoryItem>[
-        _item(mixSongId: 102, name: '歌曲B', hash: 'hashB', historyId: 'h2'),
+        _item(
+          mixSongId: 102,
+          name: '歌曲B',
+          hash: 'hashB',
+          playedAt: 1735200000,
+          historyId: 'h2',
+        ),
       ],
     );
     api.failOnceBps.add('bp1');
@@ -396,34 +429,45 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('加载更多'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('加载更多失败'), findsOneWidget);
+    expect(find.text('加载失败'), findsOneWidget);
     expect(find.text('重试'), findsOneWidget);
-    expect(find.text('歌曲A'), findsOneWidget);
-    expect(find.text('歌曲B'), findsNothing);
+    expect(api.historyCalls.length, 2);
 
     await tester.tap(find.text('重试'));
     await tester.pumpAndSettle();
 
+    expect(find.text('加载失败'), findsNothing);
+    expect(find.text('歌曲A'), findsOneWidget);
     expect(find.text('歌曲B'), findsOneWidget);
-    expect(find.text('加载更多失败'), findsNothing);
-    expect(api.historyCalls.length, 3);
-    expect(api.historyCalls[1]['bp'], 'bp1');
-    expect(api.historyCalls[2]['bp'], 'bp1');
+    expect(_visualOrder(tester, <String>['歌曲A', '歌曲B']), <String>[
+      '歌曲B',
+      '歌曲A',
+    ]);
+    expect(api.historyCalls.length, 4);
+    expect(api.historyCalls.map((call) => call['bp']).toList(), <String?>[
+      null,
+      'bp1',
+      null,
+      'bp1',
+    ]);
   });
 
-  testWidgets('删除确认后调用接口并从本地移除', (tester) async {
+  testWidgets('删除确认后以当前操作时间调用接口并从本地移除', (tester) async {
     final api = _FakeCloudHistoryApi();
     api.pages[null] = CloudPlayHistoryPage(
       items: <CloudPlayHistoryItem>[
-        _item(mixSongId: 101, name: '歌曲A', hash: 'hashA', historyId: 'h1'),
+        _item(
+          mixSongId: 101,
+          name: '歌曲A',
+          hash: 'hashA',
+          playedAt: 1735200000,
+          historyId: 'h1',
+        ),
         _item(
           mixSongId: 102,
           name: '歌曲B',
           hash: 'hashB',
-          playedAt: 1735200000,
+          playedAt: 1735123200,
           historyId: 'h2',
         ),
       ],
@@ -441,16 +485,52 @@ void main() {
     expect(find.text('删除播放记录'), findsOneWidget);
     expect(api.deleteCalls, isEmpty);
 
+    final beforeDelete = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    await tester.tap(find.text('删除'));
+    await tester.pumpAndSettle();
+    final afterDelete = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+    expect(api.deleteCalls.length, 1);
+    expect(api.deleteCalls[0]['mixSongId'], '101');
+    final operatedAt = api.deleteCalls[0]['operatedAt'] as int;
+    expect(operatedAt, inInclusiveRange(beforeDelete, afterDelete));
+    expect(operatedAt, isNot(1735200000));
+    expect(find.text('歌曲A'), findsNothing);
+    expect(find.text('歌曲B'), findsOneWidget);
+    expect(find.text('已删除播放记录'), findsOneWidget);
+    await _flushToast(tester);
+  });
+
+  testWidgets('记录时间晚于本机时钟时删除仍立即移除本地记录', (tester) async {
+    const futurePlayedAt = 4102444800; // 2100-01-01, 远晚于本机当前时间。
+    final api = _FakeCloudHistoryApi();
+    api.pages[null] = CloudPlayHistoryPage(
+      items: <CloudPlayHistoryItem>[
+        _item(
+          mixSongId: 101,
+          name: '未来时间歌曲',
+          hash: 'hashA',
+          playedAt: futurePlayedAt,
+          historyId: 'h1',
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      _wrap(
+        CloudHistoryPage(api: api, auth: _FakeAuth(), player: _FakePlayer()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('删除记录'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('删除'));
     await tester.pumpAndSettle();
 
     expect(api.deleteCalls.length, 1);
-    expect(api.deleteCalls[0], <String, Object?>{
-      'mixSongId': '101',
-      'operatedAt': 1735123200,
-    });
-    expect(find.text('歌曲A'), findsNothing);
-    expect(find.text('歌曲B'), findsOneWidget);
+    expect(api.deleteCalls[0]['operatedAt'], futurePlayedAt);
+    expect(find.text('未来时间歌曲'), findsNothing);
     expect(find.text('已删除播放记录'), findsOneWidget);
     await _flushToast(tester);
   });
@@ -611,9 +691,10 @@ void main() {
     expect(song.artist, '歌手歌曲A');
     expect(song.id, '101');
     expect(song.albumAudioId, '101');
+    // 倒序播放队列：更晚播放的歌曲B排在前面。
     expect(player.queues.single?.map((s) => s.hash).toList(), <String>[
-      'hashA',
       'hashB',
+      'hashA',
     ]);
   });
 
@@ -747,5 +828,329 @@ void main() {
 
     expect(api.historyCalls.length, 1);
     expect(find.text('歌曲A'), findsOneWidget);
+  });
+
+  testWidgets('首屏乱序记录按播放时间倒序展示，日期头按天唯一', (tester) async {
+    final api = _FakeCloudHistoryApi();
+    const day1 = 1735123200;
+    const day1Later = 1735126800;
+    const day2 = 1735200000;
+    api.pages[null] = CloudPlayHistoryPage(
+      items: <CloudPlayHistoryItem>[
+        _item(
+          mixSongId: 101,
+          name: '歌曲A',
+          hash: 'hashA',
+          playedAt: day1,
+          historyId: 'h1',
+        ),
+        _item(
+          mixSongId: 102,
+          name: '歌曲B',
+          hash: 'hashB',
+          playedAt: day2,
+          historyId: 'h2',
+        ),
+        _item(
+          mixSongId: 103,
+          name: '歌曲C',
+          hash: 'hashC',
+          playedAt: day1Later,
+          historyId: 'h3',
+        ),
+        _item(
+          mixSongId: 199,
+          name: '墓碑甲',
+          hash: 'hashT',
+          playedAt: day2,
+          op: 0,
+          historyId: 'h9',
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      _wrap(
+        CloudHistoryPage(api: api, auth: _FakeAuth(), player: _FakePlayer()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(_visualOrder(tester, <String>['歌曲A', '歌曲B', '歌曲C']), <String>[
+      '歌曲B',
+      '歌曲C',
+      '歌曲A',
+    ]);
+    expect(find.text('墓碑甲'), findsNothing);
+    expect(find.text(_dayLabel(day2)), findsOneWidget);
+    expect(find.text(_dayLabel(day1)), findsOneWidget);
+  });
+
+  testWidgets('首屏自动同步跨页并保持整体倒序，墓碑与旧重复快照不复活', (tester) async {
+    final api = _FakeCloudHistoryApi();
+    api.pages[null] = CloudPlayHistoryPage(
+      cursor: 'bp1',
+      hasMore: true,
+      items: <CloudPlayHistoryItem>[
+        _item(
+          mixSongId: 101,
+          name: '旧歌曲A',
+          hash: 'hashA',
+          playedAt: 1735150000,
+          historyId: 'h1',
+        ),
+        _item(
+          mixSongId: 102,
+          name: '歌曲B',
+          hash: 'hashB',
+          playedAt: 1735160000,
+          historyId: 'h2',
+        ),
+        _item(
+          mixSongId: 103,
+          name: '歌曲C',
+          hash: 'hashC',
+          playedAt: 1735170000,
+          historyId: 'h3',
+        ),
+      ],
+    );
+    api.pages['bp1'] = CloudPlayHistoryPage(
+      cursor: 'bp2',
+      hasMore: false,
+      items: <CloudPlayHistoryItem>[
+        _item(
+          mixSongId: 101,
+          name: '歌曲A',
+          hash: 'hashA',
+          playedAt: 1735200000,
+          historyId: 'h4',
+        ),
+        _item(
+          mixSongId: 102,
+          name: '旧歌曲B',
+          hash: 'hashB',
+          playedAt: 1735100000,
+          historyId: 'h5',
+        ),
+        _item(
+          mixSongId: 103,
+          name: '墓碑C',
+          hash: 'hashC',
+          playedAt: 1735190000,
+          op: 0,
+          historyId: 'h6',
+        ),
+        _item(
+          mixSongId: 104,
+          name: '歌曲D',
+          hash: 'hashD',
+          playedAt: 1735180000,
+          historyId: 'h7',
+        ),
+        // 乱序：更新的播放记录之后才出现更早的旧墓碑，不得误删更新记录。
+        _item(
+          mixSongId: 105,
+          name: '歌曲E',
+          hash: 'hashE',
+          playedAt: 1735205000,
+          historyId: 'h8',
+        ),
+        _item(
+          mixSongId: 105,
+          name: '旧墓碑E',
+          hash: 'hashE',
+          playedAt: 1735200000,
+          op: 0,
+          historyId: 'h9',
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      _wrap(
+        CloudHistoryPage(api: api, auth: _FakeAuth(), player: _FakePlayer()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(api.historyCalls.length, 2);
+    expect(_visualOrder(tester, <String>['歌曲E', '歌曲A', '歌曲D', '歌曲B']), <String>[
+      '歌曲E',
+      '歌曲A',
+      '歌曲D',
+      '歌曲B',
+    ]);
+    expect(find.text('墓碑C'), findsNothing);
+    expect(find.text('旧墓碑E'), findsNothing);
+    expect(find.text('旧歌曲A'), findsNothing);
+    expect(find.text('旧歌曲B'), findsNothing);
+    expect(find.text('歌曲C'), findsNothing);
+  });
+
+  testWidgets('删除后刷新不会被云端旧快照复活', (tester) async {
+    final api = _FakeCloudHistoryApi();
+    api.pages[null] = CloudPlayHistoryPage(
+      items: <CloudPlayHistoryItem>[
+        _item(
+          mixSongId: 101,
+          name: '歌曲A',
+          hash: 'hashA',
+          playedAt: 1735200000,
+          historyId: 'h1',
+        ),
+        _item(
+          mixSongId: 102,
+          name: '歌曲B',
+          hash: 'hashB',
+          playedAt: 1735123200,
+          historyId: 'h2',
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      _wrap(
+        CloudHistoryPage(api: api, auth: _FakeAuth(), player: _FakePlayer()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 倒序后第一条是更晚播放的「歌曲A」。
+    await tester.tap(find.byTooltip('删除记录').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除'));
+    await tester.pumpAndSettle();
+    expect(find.text('歌曲A'), findsNothing);
+
+    final indicator = tester.widget<RefreshIndicator>(
+      find.byType(RefreshIndicator),
+    );
+    await indicator.onRefresh();
+    await tester.pumpAndSettle();
+
+    expect(find.text('歌曲A'), findsNothing);
+    expect(find.text('歌曲B'), findsOneWidget);
+    await _flushToast(tester);
+  });
+
+  testWidgets('分页游标未前进时展示错误态而不是静默截断', (tester) async {
+    final api = _FakeCloudHistoryApi();
+    api.pages[null] = CloudPlayHistoryPage(
+      cursor: 'stuck',
+      hasMore: true,
+      items: <CloudPlayHistoryItem>[
+        _item(
+          mixSongId: 101,
+          name: '歌曲A',
+          hash: 'hashA',
+          playedAt: 1735123200,
+          historyId: 'h1',
+        ),
+      ],
+    );
+    api.pages['stuck'] = CloudPlayHistoryPage(
+      cursor: 'stuck',
+      hasMore: true,
+      items: <CloudPlayHistoryItem>[
+        _item(
+          mixSongId: 102,
+          name: '歌曲B',
+          hash: 'hashB',
+          playedAt: 1735200000,
+          historyId: 'h2',
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      _wrap(
+        CloudHistoryPage(api: api, auth: _FakeAuth(), player: _FakePlayer()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(api.historyCalls.length, 2);
+    expect(find.text('加载失败'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+    expect(find.text('歌曲A'), findsNothing);
+    expect(find.text('歌曲B'), findsNothing);
+    expect(find.text('没有更多记录了'), findsNothing);
+  });
+
+  testWidgets('切号后旧账号迟到的删除结果不得影响新账号列表与水位', (tester) async {
+    final api = _FakeCloudHistoryApi();
+    api.pages[null] = CloudPlayHistoryPage(
+      items: <CloudPlayHistoryItem>[
+        _item(
+          mixSongId: 101,
+          name: '账号A歌曲',
+          hash: 'hashA',
+          playedAt: 1735200000,
+          historyId: 'ha1',
+        ),
+        _item(
+          mixSongId: 102,
+          name: '账号A其他',
+          hash: 'hashB',
+          playedAt: 1735100000,
+          historyId: 'ha2',
+        ),
+      ],
+    );
+    final auth = _FakeAuth(userId: 'u1');
+
+    await tester.pumpWidget(
+      _wrap(CloudHistoryPage(api: api, auth: auth, player: _FakePlayer())),
+    );
+    await tester.pumpAndSettle();
+
+    final pendingDelete = Completer<YouthPlayHistoryUploadResult>();
+    api.deleteCompleter = pendingDelete;
+    await tester.tap(find.byTooltip('删除记录').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(api.deleteCalls.length, 1);
+
+    // 删除请求在途时切到账号 B：B 也有同一首歌（相同 mxid，但更早的播放时间）。
+    api.pages[null] = CloudPlayHistoryPage(
+      items: <CloudPlayHistoryItem>[
+        _item(
+          mixSongId: 101,
+          name: '账号B歌曲',
+          hash: 'hashA',
+          playedAt: 1735123200,
+          historyId: 'hb1',
+        ),
+        _item(
+          mixSongId: 103,
+          name: '账号B其他',
+          hash: 'hashC',
+          playedAt: 1735100000,
+          historyId: 'hb2',
+        ),
+      ],
+    );
+    auth.update(loggedIn: true, userId: 'u2', revision: 1);
+    await tester.pumpAndSettle();
+    expect(find.text('账号B歌曲'), findsOneWidget);
+    expect(find.text('账号B其他'), findsOneWidget);
+
+    pendingDelete.complete(const YouthPlayHistoryUploadResult(accepted: true));
+    await tester.pumpAndSettle();
+    expect(find.text('账号B歌曲'), findsOneWidget);
+    expect(find.text('账号B其他'), findsOneWidget);
+    expect(find.text('已删除播放记录'), findsNothing);
+
+    // 新账号刷新后也不能被旧账号的删除水位污染。
+    final indicator = tester.widget<RefreshIndicator>(
+      find.byType(RefreshIndicator),
+    );
+    await indicator.onRefresh();
+    await tester.pumpAndSettle();
+    expect(find.text('账号B歌曲'), findsOneWidget);
+    expect(find.text('账号B其他'), findsOneWidget);
   });
 }

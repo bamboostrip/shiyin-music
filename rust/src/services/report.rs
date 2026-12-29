@@ -828,6 +828,9 @@ pub async fn upload_youth_play_history(
 
 /// 概念版云端播放历史单条上传（起播即报，对齐
 /// ReportClient.UploadYouthPlayHistoryAsync）。
+///
+/// 单条 upload_songs 实测只返回 status/error_code/bp，不带逐条确认列表；
+/// status=1 且 error_code=0 即视为操作成功（业务失败仍由两者判定）。
 pub async fn upload_youth_play_history_single(
     client: &reqwest::Client,
     session: &KgSession,
@@ -836,7 +839,6 @@ pub async fn upload_youth_play_history_single(
     play_count: i64,
     operation: i64,
     device_type: i64,
-    require_per_item_confirmation: bool,
 ) -> AppResult<Value> {
     if !session.is_logged_in() || mix_song_id <= 0 {
         let failed_ids: Vec<i64> = if mix_song_id > 0 {
@@ -865,7 +867,7 @@ pub async fn upload_youth_play_history_single(
         session,
         &[entry],
         device_type,
-        require_per_item_confirmation,
+        false,
     )
     .await
 }

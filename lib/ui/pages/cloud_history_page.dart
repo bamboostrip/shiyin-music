@@ -6,6 +6,7 @@ import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../models/music_models.dart';
 import '../../services/music_api.dart';
+import '../../services/cloud_history_replay.dart';
 import '../adaptive_layout.dart';
 import '../design_tokens.dart';
 import '../player/song_tap_handler.dart';
@@ -19,8 +20,11 @@ import 'login_page.dart';
 /// 云端播放记录 / 听歌时光机：
 /// 登录后按时间回顾酷狗账号云端播放历史（概念版 `/youth/playhistory`）。
 ///
-/// - 游标分页：以 `cursor`（bp）+ `hasMore` 驱动「加载更多」，失败可重试；
-/// - 墓碑过滤：`op=0`（[CloudPlayHistoryItem.isTombstone]）不展示；
+/// - 同步与日志重放：云端接口按 `ot` 从旧到新返回，且 `bp` 游标向“更新”方向
+///   翻页；因此首屏/刷新会顺序拉完所有分页，再经 [CloudHistoryReplay] 处理
+///   `op=0` 墓碑、跨页去重与旧快照防复活，并按播放时间（`ot`）倒序展示；
+/// - 单次同步最多连续拉取 [_maxSyncPagesPerRun] 页，超出时保留「继续同步更新
+///   记录」入口，避免异常游标导致死循环；
 /// - 支持下拉刷新与删除云端记录（删除前确认，成功后本地移除）；
 /// - 未登录展示登录引导；登录/切号后重新加载并丢弃旧响应。
 class CloudHistoryPage extends StatefulWidget {
@@ -45,11 +49,17 @@ class CloudHistoryPage extends StatefulWidget {
 
 class _CloudHistoryPageState extends State<CloudHistoryPage> {
   static const int _deviceType = 1;
+  static const int _maxSyncPagesPerRun = 200;
 
   final List<CloudPlayHistoryItem> _items = <CloudPlayHistoryItem>[];
   final Set<String> _deletingKeys = <String>{};
+  CloudHistoryReplay _replay = CloudHistoryReplay();
+
+  /// 跨刷新保留的本地删除水位（按账号隔离，切号时清空）。
+  Map<int, int> _deletedWatermarks = <int, int>{};
 
   bool _initialLoading = false;
+  bool _refreshing = false;
   Object? _initialError;
   String? _cursor;
   bool _hasMore = false;
@@ -58,6 +68,9 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
 
   /// 请求代次：刷新/登录态变化后递增，旧响应返回时直接丢弃。
   int _requestSerial = 0;
+
+  /// 账号身份代次：仅切号/登出时递增，用来丢弃旧账号迟到的删除结果。
+  int _identityEpoch = 0;
 
   bool _lastLoggedIn = false;
   String? _lastUserId;
@@ -120,13 +133,17 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
     _lastRevision = revision;
     // 身份变化：作废在途请求与旧账号列表。
     _requestSerial++;
+    _identityEpoch++;
     if (!mounted) return;
     setState(() {
       _items.clear();
       _deletingKeys.clear();
+      _replay = CloudHistoryReplay();
+      _deletedWatermarks = <int, int>{};
       _cursor = null;
       _hasMore = false;
       _initialLoading = false;
+      _refreshing = false;
       _initialError = null;
       _loadingMore = false;
       _loadMoreError = null;
@@ -159,13 +176,15 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
   }
 
   Future<void> _refresh() async {
-    if (!_authIsLoggedIn()) return;
+    if (!_authIsLoggedIn() || _refreshing) return;
     await _loadFirstPage(fromRefresh: true);
   }
 
   Future<void> _loadFirstPage({bool fromRefresh = false}) async {
     final serial = ++_requestSerial;
+    final initialWatermarks = Map<int, int>.of(_deletedWatermarks);
     setState(() {
+      _refreshing = true;
       _initialError = null;
       _loadMoreError = null;
       _loadingMore = false;
@@ -178,36 +197,97 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
       }
     });
     try {
-      final page = await widget.api.youthPlayHistory(deviceType: _deviceType);
-      if (!mounted || serial != _requestSerial) return;
-      final visible = _visibleItems(page.items);
+      final replay = CloudHistoryReplay(deletedWatermarks: _deletedWatermarks);
+      final outcome = await _syncPages(
+        replay,
+        serial: serial,
+        startCursor: null,
+      );
+      if (!mounted || serial != _requestSerial || outcome == null) return;
+      _mergeLocalDeletions(replay, initialWatermarks);
       setState(() {
+        _replay = replay;
+        _deletedWatermarks = replay.deletedWatermarks;
         _initialLoading = false;
+        _refreshing = false;
         _initialError = null;
         _items
           ..clear()
-          ..addAll(visible);
-        _deletingKeys.clear();
-        _cursor = page.cursor;
-        _hasMore = page.hasMore && (page.cursor?.isNotEmpty ?? false);
+          ..addAll(replay.buildSortedRecords());
+        _cursor = outcome.cursor;
+        _hasMore = outcome.hasMore;
       });
     } catch (error) {
       if (!mounted || serial != _requestSerial) return;
       if (fromRefresh && _items.isNotEmpty) {
-        setState(() => _initialLoading = false);
+        setState(() {
+          _initialLoading = false;
+          _refreshing = false;
+        });
         Toast.error(friendlyServiceErrorMessage(error));
       } else {
         setState(() {
           _initialLoading = false;
+          _refreshing = false;
           _initialError = error;
         });
       }
     }
   }
 
+  /// 从 [startCursor] 起沿 `bp` 向更新方向连续拉取分页并重放。
+  ///
+  /// 返回同步后的游标与是否还有剩余分页；请求代次变化或组件卸载时返回 null。
+  /// 游标不前进或成环时抛出错误（避免死循环，也避免把不完整历史当完整列表），
+  /// 由调用方展示失败态/重试。
+  Future<({String? cursor, bool hasMore})?> _syncPages(
+    CloudHistoryReplay replay, {
+    required int serial,
+    required String? startCursor,
+  }) async {
+    var cursor = startCursor;
+    final seenCursors = <String>{
+      if (startCursor != null && startCursor.isNotEmpty) startCursor,
+    };
+    var fetched = 0;
+    while (fetched < _maxSyncPagesPerRun) {
+      final page = await widget.api.youthPlayHistory(
+        bp: cursor,
+        deviceType: _deviceType,
+      );
+      if (!mounted || serial != _requestSerial) return null;
+      replay.applyPage(page.items);
+      fetched++;
+      final next = page.cursor;
+      final hasMore = page.hasMore && next != null && next.isNotEmpty;
+      if (!hasMore) return (cursor: next, hasMore: false);
+      if (!seenCursors.add(next)) {
+        // 游标不前进/成环时若静默当作“已到末尾”，会把不完整的历史伪装成完整
+        // 列表；抛出错误交给页面展示失败态与重试。
+        throw StateError('云端历史分页游标未前进');
+      }
+      cursor = next;
+    }
+    // 达到单次同步页数上限：保留游标，让用户可继续拉取剩余的（更新的）分页。
+    return (cursor: cursor, hasMore: true);
+  }
+
+  /// 同步期间用户仍可能对旧列表执行删除。把新增或变新的本地删除水位合并进
+  /// 本次重放结果，避免刚删除的记录被同步拉回的旧快照复活。
+  void _mergeLocalDeletions(
+    CloudHistoryReplay replay,
+    Map<int, int> initialWatermarks,
+  ) {
+    for (final entry in _deletedWatermarks.entries) {
+      if (initialWatermarks[entry.key] == entry.value) continue;
+      replay.applyLocalDeletion(entry.key, entry.value);
+    }
+  }
+
   Future<void> _loadMore() async {
     final cursor = _cursor;
     if (_initialLoading ||
+        _refreshing ||
         _loadingMore ||
         !_hasMore ||
         cursor == null ||
@@ -215,26 +295,31 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
       return;
     }
     final serial = _requestSerial;
+    final initialWatermarks = Map<int, int>.of(_deletedWatermarks);
     setState(() {
       _loadingMore = true;
       _loadMoreError = null;
     });
     try {
-      final page = await widget.api.youthPlayHistory(
-        bp: cursor,
-        deviceType: _deviceType,
+      // 增量同步基于副本执行，失败时丢弃，避免污染当前展示与重试状态。
+      final replay = _replay.fork();
+      final outcome = await _syncPages(
+        replay,
+        serial: serial,
+        startCursor: cursor,
       );
-      if (!mounted || serial != _requestSerial) return;
-      final existingKeys = _items.map(_itemKey).toSet();
-      final next = _visibleItems(
-        page.items,
-      ).where((item) => !existingKeys.contains(_itemKey(item)));
+      if (!mounted || serial != _requestSerial || outcome == null) return;
+      _mergeLocalDeletions(replay, initialWatermarks);
       setState(() {
+        _replay = replay;
+        _deletedWatermarks = replay.deletedWatermarks;
         _loadingMore = false;
         _loadMoreError = null;
-        _items.addAll(next);
-        _cursor = page.cursor;
-        _hasMore = page.hasMore && (page.cursor?.isNotEmpty ?? false);
+        _items
+          ..clear()
+          ..addAll(replay.buildSortedRecords());
+        _cursor = outcome.cursor;
+        _hasMore = outcome.hasMore;
       });
     } catch (error) {
       if (!mounted || serial != _requestSerial) return;
@@ -248,6 +333,7 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
   Future<void> _deleteItem(CloudPlayHistoryItem item) async {
     final mixSongId = item.mixSongId;
     if (mixSongId == null) return;
+    final identity = _identityEpoch;
     final key = _itemKey(item);
     if (_deletingKeys.contains(key)) return;
     final name = item.info?.name.trim();
@@ -259,17 +345,23 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
           : '确定要删除这条云端播放记录吗？删除后将不再出现在云端历史中。',
       confirmText: '删除',
     );
-    if (!confirmed || !mounted) return;
+    if (!confirmed || !mounted || identity != _identityEpoch) return;
     if (_deletingKeys.contains(key)) return;
     setState(() => _deletingKeys.add(key));
+    // `ot` 是操作时间：删除墓碑取当前秒，而不是原记录的播放时间。服务端会把
+    // 墓碑的 `ot` 原样存下，传旧时间会让墓碑排在此前已播放记录之前，也无法
+    // 拦截删除前产生的旧快照。若记录时间比本机时钟还晚（设备时钟偏慢），则
+    // 至少取记录时间，确保刚确认删除的本地行能立即移除。
+    final nowSeconds = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final operatedAt = item.playedAtUnixSeconds > nowSeconds
+        ? item.playedAtUnixSeconds
+        : nowSeconds;
     try {
       final result = await widget.api.removeYouthPlayHistory(
         '$mixSongId',
-        operatedAt: item.playedAtUnixSeconds > 0
-            ? item.playedAtUnixSeconds
-            : null,
+        operatedAt: operatedAt,
       );
-      if (!mounted) return;
+      if (!mounted || identity != _identityEpoch) return;
       if (!result.accepted) {
         setState(() => _deletingKeys.remove(key));
         final message = result.errorMessage?.trim();
@@ -280,27 +372,24 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
       }
       setState(() {
         _deletingKeys.remove(key);
-        _items.removeWhere((it) => _itemKey(it) == key);
+        _replay.applyLocalDeletion(mixSongId, operatedAt);
+        _deletedWatermarks = _replay.deletedWatermarks;
+        _items
+          ..clear()
+          ..addAll(_replay.buildSortedRecords());
       });
       Toast.success('已删除播放记录');
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || identity != _identityEpoch) return;
       setState(() => _deletingKeys.remove(key));
       Toast.error(friendlyServiceErrorMessage(error));
     }
   }
 
-  static List<CloudPlayHistoryItem> _visibleItems(
-    List<CloudPlayHistoryItem> raw,
-  ) {
-    return raw.where((item) => !item.isTombstone).toList();
-  }
-
   static String _itemKey(CloudPlayHistoryItem item) {
-    final historyId = item.historyId?.trim();
-    if (historyId != null && historyId.isNotEmpty) return 'h:$historyId';
-    return 'm:${item.mixSongId ?? ''}:${item.playedAtUnixSeconds}:'
-        '${item.info?.hash ?? ''}';
+    final key = CloudHistoryReplay.recordKey(item);
+    if (key.isNotEmpty) return key;
+    return 'raw:${item.playedAtUnixSeconds}:${item.info?.name ?? ''}';
   }
 
   static DateTime? _playedAt(int raw) {
@@ -408,7 +497,7 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
           if (loggedIn)
             IconButton(
               tooltip: '刷新',
-              onPressed: _initialLoading ? null : _refresh,
+              onPressed: _initialLoading || _refreshing ? null : _refresh,
               icon: const Icon(Icons.refresh_rounded),
             ),
         ],
@@ -470,9 +559,12 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
         ),
       );
     }
+    final entries = _buildListEntries();
     return RefreshIndicator(
       onRefresh: _refresh,
-      child: ListView(
+      // 全部分页同步完成后记录可能很多，用 builder 按需构建行，避免一次性
+      // 创建所有子 Widget。
+      child: ListView.builder(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: EdgeInsets.fromLTRB(
           AppSpacing.lg,
@@ -480,44 +572,45 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
           AppSpacing.lg,
           AppSpacing.xl * 2 + MediaQuery.paddingOf(context).bottom,
         ),
-        children: _buildListChildren(context),
+        itemCount: entries.length,
+        itemBuilder: (context, index) => entries[index](context),
       ),
     );
   }
 
-  List<Widget> _buildListChildren(BuildContext context) {
-    final children = <Widget>[];
+  List<Widget Function(BuildContext)> _buildListEntries() {
+    final entries = <Widget Function(BuildContext)>[];
     String? lastDay;
     for (final item in _items) {
       final day = _dayLabel(item.playedAtUnixSeconds);
       if (day != null && day != lastDay) {
-        if (children.isNotEmpty) {
-          children.add(const SizedBox(height: AppSpacing.lg));
+        if (entries.isNotEmpty) {
+          entries.add((_) => const SizedBox(height: AppSpacing.lg));
         }
-        children.add(
-          Padding(
+        entries.add(
+          (_) => Padding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
             child: AppSectionHeader(title: day),
           ),
         );
-        children.add(const SizedBox(height: AppSpacing.xs));
+        entries.add((_) => const SizedBox(height: AppSpacing.xs));
         lastDay = day;
       }
       final key = _itemKey(item);
-      final song = _songFor(item);
-      children.add(
-        _CloudHistoryRow(
+      entries.add((context) {
+        final song = _songFor(item);
+        return _CloudHistoryRow(
           item: item,
           subtitle: _subtitle(item),
           playable: song != null,
           deleting: _deletingKeys.contains(key),
           onTap: song == null ? null : () => _play(item, song),
           onDelete: item.mixSongId == null ? null : () => _deleteItem(item),
-        ),
-      );
+        );
+      });
     }
-    children.add(_buildFooter(context));
-    return children;
+    entries.add(_buildFooter);
+    return entries;
   }
 
   Widget _buildFooter(BuildContext context) {
@@ -541,7 +634,7 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              '加载更多失败',
+              '继续同步失败',
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                 color: colorScheme.onSurfaceVariant,
               ),
@@ -562,7 +655,7 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
         child: Center(
           child: OutlinedButton(
             onPressed: _loadMore,
-            child: const Text('加载更多'),
+            child: const Text('继续同步更新记录'),
           ),
         ),
       );
