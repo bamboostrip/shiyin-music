@@ -1109,7 +1109,11 @@ void main() {
 
       // 睡眠定时「播完这首再停」让本曲停在 completed 而不自动切歌/重播。
       controller.setSleepTimer(Duration.zero, finishCurrentSong: true);
-      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      // 睡眠定时是 1s 周期计时器：轮询等标记落地，避免固定等待受负载抖动。
+      for (var i = 0; i < 40 && !controller.isSleepFinishCurrentSong; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(controller.isSleepFinishCurrentSong, isTrue, reason: '前置：睡眠定时已生效');
       engine.setState(ProcessingState.completed);
       await settle();
       await service.waitForPendingReports();

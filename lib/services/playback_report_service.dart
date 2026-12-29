@@ -37,7 +37,8 @@ class PlaybackReportService extends ChangeNotifier {
   static const String _sessionTokenKey = 'shiyin_token';
   static const String _sessionIdKey = 'shiyin_session_id';
 
-  /// AuthController 持久化的稳定账号 ID：同账号刷新 token 时不变，用于识别切号。
+  /// AuthController `_userIdKey` 持久化的稳定账号 ID：同账号刷新 token 时不变，
+  /// 用于识别切号（键名必须与 AuthController 保持一致）。
   static const String _sessionUserIdKey = 'shiyin_user_id';
 
   MusicApi? _api;
