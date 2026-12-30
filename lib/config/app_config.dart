@@ -80,6 +80,11 @@ class AppConfig {
   /// 是冷启动/切歌卡顿的主因；现改为按 hash 独立文件 + 容量上限。
   static const lyricCacheDirName = 'lyric_cache';
 
+  /// 云端播放记录本地同步缓存目录（挂在应用支持目录下，见
+  /// services/cloud_history_cache.dart）。保存重放后的记录与断点游标，
+  /// 再次打开页面时先展示缓存、只向云端拉取游标之后的增量分页。
+  static const cloudHistoryCacheDirName = 'cloud_history_cache';
+
   /// 歌词缓存总容量上限（超出按最后访问时间淘汰到 80%）。
   static const lyricCacheMaxBytes = 32 * 1024 * 1024; // 32MB ≈ 1200 首
 

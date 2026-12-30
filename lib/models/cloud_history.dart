@@ -8,6 +8,21 @@ class CloudHistorySinger {
   final String name;
   final String? singerPic;
 
+  Map<String, dynamic> toCacheJson() => <String, dynamic>{
+    'id': id,
+    'name': name,
+    if (singerPic != null) 'pic': singerPic,
+  };
+
+  /// 从本地同步缓存还原（字段已是解析后的规范值，不再走接口容错解析）。
+  factory CloudHistorySinger.fromCacheJson(Map<String, dynamic> json) {
+    return CloudHistorySinger(
+      id: json['id'] is String ? json['id'] as String : '',
+      name: json['name'] is String ? json['name'] as String : '',
+      singerPic: json['pic'] is String ? json['pic'] as String : null,
+    );
+  }
+
   factory CloudHistorySinger.fromJson(Map<String, dynamic> json) {
     return CloudHistorySinger(
       id:
@@ -78,6 +93,51 @@ class CloudPlayHistorySongInfo {
   final int? mixSongId;
   final String? audioId;
   final String? fileId;
+
+  Map<String, dynamic> toCacheJson() => <String, dynamic>{
+    'name': name,
+    'singerText': singerText,
+    'singers': <Map<String, dynamic>>[
+      for (final singer in singers) singer.toCacheJson(),
+    ],
+    'hash': hash,
+    if (albumId != null) 'albumId': albumId,
+    if (albumName != null) 'albumName': albumName,
+    if (cover != null) 'cover': cover,
+    if (durationMs != null) 'durationMs': durationMs,
+    if (mixSongId != null) 'mixSongId': mixSongId,
+    if (audioId != null) 'audioId': audioId,
+    if (fileId != null) 'fileId': fileId,
+  };
+
+  /// 从本地同步缓存还原（跳过 `fromJson` 的歌名/歌手推断，保证原样往返）。
+  factory CloudPlayHistorySongInfo.fromCacheJson(Map<String, dynamic> json) {
+    final rawSingers = json['singers'];
+    return CloudPlayHistorySongInfo(
+      name: json['name'] is String ? json['name'] as String : '未知歌曲',
+      singerText: json['singerText'] is String
+          ? json['singerText'] as String
+          : '未知歌手',
+      singers: rawSingers is List
+          ? rawSingers
+                .whereType<Map>()
+                .map(
+                  (singer) => CloudHistorySinger.fromCacheJson(asMap(singer)),
+                )
+                .toList()
+          : const [],
+      hash: json['hash'] is String ? json['hash'] as String : '',
+      albumId: json['albumId'] is String ? json['albumId'] as String : null,
+      albumName: json['albumName'] is String
+          ? json['albumName'] as String
+          : null,
+      cover: json['cover'] is String ? json['cover'] as String : null,
+      durationMs: _cacheInt(json['durationMs']),
+      mixSongId: _cacheInt(json['mixSongId']),
+      audioId: json['audioId'] is String ? json['audioId'] as String : null,
+      fileId: json['fileId'] is String ? json['fileId'] as String : null,
+    );
+  }
 
   /// 复制并覆盖指定字段（用于根 mxid 回填 info.mixSongId）。
   CloudPlayHistorySongInfo copyWith({int? mixSongId}) {
@@ -294,6 +354,32 @@ class CloudPlayHistoryItem {
   final CloudPlayHistorySongInfo? info;
 
   bool get isTombstone => operation == 0;
+
+  Map<String, dynamic> toCacheJson() => <String, dynamic>{
+    if (mixSongId != null) 'mxid': mixSongId,
+    'ot': playedAtUnixSeconds,
+    'pc': playCount,
+    'op': operation,
+    if (historyId != null) 'historyId': historyId,
+    if (info != null) 'info': info!.toCacheJson(),
+  };
+
+  /// 从本地同步缓存还原（保留根/id 信息回填后的最终状态）。
+  factory CloudPlayHistoryItem.fromCacheJson(Map<String, dynamic> json) {
+    final rawInfo = json['info'];
+    return CloudPlayHistoryItem(
+      mixSongId: _cacheInt(json['mxid']),
+      playedAtUnixSeconds: _cacheInt(json['ot']) ?? 0,
+      playCount: _cacheInt(json['pc']) ?? 0,
+      operation: _cacheInt(json['op']) ?? 1,
+      historyId: json['historyId'] is String
+          ? json['historyId'] as String
+          : null,
+      info: rawInfo is Map
+          ? CloudPlayHistorySongInfo.fromCacheJson(asMap(rawInfo))
+          : null,
+    );
+  }
 
   factory CloudPlayHistoryItem.fromJson(Map<String, dynamic> json) {
     final nestedInfo = asMap(json['info']);
@@ -842,6 +928,14 @@ int? _parseCloudDurationMs(
   }
 
   return zero;
+}
+
+/// 缓存反序列化用的宽松整数读取（缓存由本应用写入，只容忍数字/数字字符串）。
+int? _cacheInt(Object? value) {
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value.trim());
+  return null;
 }
 
 String? _normalizeCloudImageUrl(String? raw) {

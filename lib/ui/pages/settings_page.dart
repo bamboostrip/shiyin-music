@@ -7,6 +7,7 @@ import '../../controllers/local_music_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
 import '../../services/cache_service.dart';
+import '../../services/cloud_history_cache.dart';
 import '../../services/music_api.dart';
 import '../../services/vip_background_task.dart';
 import '../form_factor.dart';
@@ -59,7 +60,12 @@ class SettingsPage extends StatelessWidget {
   void _openCloudHistory(BuildContext context) {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => CloudHistoryPage(api: api, auth: auth, player: player),
+        builder: (_) => CloudHistoryPage(
+          api: api,
+          auth: auth,
+          player: player,
+          cache: CloudHistoryCache.shared,
+        ),
       ),
     );
   }
@@ -299,4 +305,3 @@ class SettingsPage extends StatelessWidget {
     }
   }
 }
-

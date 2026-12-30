@@ -13,6 +13,8 @@ import 'package:shiyin_music/controllers/auth_controller.dart';
 import 'package:shiyin_music/controllers/player_controller.dart';
 import 'package:shiyin_music/core/api_client_interface.dart';
 import 'package:shiyin_music/models/music_models.dart';
+import 'package:shiyin_music/services/cloud_history_cache.dart';
+import 'package:shiyin_music/services/cloud_history_replay.dart';
 import 'package:shiyin_music/services/music_api.dart';
 import 'package:shiyin_music/ui/pages/cloud_history_page.dart';
 import 'package:shiyin_music/ui/widgets/toast.dart';
@@ -209,16 +211,38 @@ class _ScriptedEnvelopeClient implements ApiClientInterface {
 class _ManualPageApi extends Fake implements MusicApi {
   final List<Completer<CloudPlayHistoryPage>> pending =
       <Completer<CloudPlayHistoryPage>>[];
+  final List<String?> requestedBps = <String?>[];
 
   @override
   Future<CloudPlayHistoryPage> youthPlayHistory({
     String? bp,
     int deviceType = 1,
   }) {
+    requestedBps.add(bp);
     final completer = Completer<CloudPlayHistoryPage>();
     pending.add(completer);
     return completer.future;
   }
+}
+
+class _CountingCloudHistoryCache implements CloudHistoryCache {
+  _CountingCloudHistoryCache(this._inner);
+
+  final CloudHistoryCache _inner;
+  int saves = 0;
+
+  @override
+  Future<CloudHistorySnapshot?> load(String accountKey) =>
+      _inner.load(accountKey);
+
+  @override
+  Future<void> save(String accountKey, Map<String, dynamic> payload) {
+    saves++;
+    return _inner.save(accountKey, payload);
+  }
+
+  @override
+  Future<void> clear(String accountKey) => _inner.clear(accountKey);
 }
 
 CloudPlayHistoryItem _item({
@@ -392,7 +416,7 @@ void main() {
     expect(find.text('没有更多记录了'), findsOneWidget);
   });
 
-  testWidgets('同步后续分页失败展示错误态，重试后恢复完整倒序列表', (tester) async {
+  testWidgets('同步后续分页失败保留首屏预览，重试从已保存断点续传并恢复完整倒序列表', (tester) async {
     final api = _FakeCloudHistoryApi();
     api.pages[null] = CloudPlayHistoryPage(
       cursor: 'bp1',
@@ -429,7 +453,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('加载失败'), findsOneWidget);
+    // 第一页返回后先展示预览；后续分页失败不清空列表，只给出重试入口。
+    expect(find.text('加载失败'), findsNothing);
+    expect(find.text('歌曲A'), findsOneWidget);
+    expect(find.text('继续同步失败'), findsOneWidget);
     expect(find.text('重试'), findsOneWidget);
     expect(api.historyCalls.length, 2);
 
@@ -437,19 +464,21 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('加载失败'), findsNothing);
+    expect(find.text('继续同步失败'), findsNothing);
     expect(find.text('歌曲A'), findsOneWidget);
     expect(find.text('歌曲B'), findsOneWidget);
     expect(_visualOrder(tester, <String>['歌曲A', '歌曲B']), <String>[
       '歌曲B',
       '歌曲A',
     ]);
-    expect(api.historyCalls.length, 4);
+    // 首轮成功拉到的第 1 页已随断点落盘，重试从 bp1 继续，不再重拉首页。
+    expect(api.historyCalls.length, 3);
     expect(api.historyCalls.map((call) => call['bp']).toList(), <String?>[
       null,
       'bp1',
-      null,
       'bp1',
     ]);
+    await _flushToast(tester);
   });
 
   testWidgets('删除确认后以当前操作时间调用接口并从本地移除', (tester) async {
@@ -1034,7 +1063,7 @@ void main() {
     await _flushToast(tester);
   });
 
-  testWidgets('分页游标未前进时展示错误态而不是静默截断', (tester) async {
+  testWidgets('分页游标未前进时保留预览并报错，不静默截断为完整列表', (tester) async {
     final api = _FakeCloudHistoryApi();
     api.pages[null] = CloudPlayHistoryPage(
       cursor: 'stuck',
@@ -1071,11 +1100,13 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(api.historyCalls.length, 2);
-    expect(find.text('加载失败'), findsOneWidget);
-    expect(find.text('重试'), findsOneWidget);
-    expect(find.text('歌曲A'), findsNothing);
+    expect(find.text('加载失败'), findsNothing);
+    expect(find.text('歌曲A'), findsOneWidget);
     expect(find.text('歌曲B'), findsNothing);
+    expect(find.text('继续同步失败'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
     expect(find.text('没有更多记录了'), findsNothing);
+    await _flushToast(tester);
   });
 
   testWidgets('切号后旧账号迟到的删除结果不得影响新账号列表与水位', (tester) async {
@@ -1152,5 +1183,512 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('账号B歌曲'), findsOneWidget);
     expect(find.text('账号B其他'), findsOneWidget);
+  });
+
+  testWidgets('首次同步落盘后再次打开先展示缓存并只拉取断点后的增量', (tester) async {
+    final cache = MemoryCloudHistoryCache();
+    final api = _FakeCloudHistoryApi();
+    api.pages[null] = CloudPlayHistoryPage(
+      cursor: 'bp1',
+      hasMore: true,
+      items: <CloudPlayHistoryItem>[
+        _item(
+          mixSongId: 101,
+          name: '歌曲A',
+          hash: 'hashA',
+          playedAt: 1735123200,
+          historyId: 'h1',
+        ),
+      ],
+    );
+    api.pages['bp1'] = CloudPlayHistoryPage(
+      cursor: 'bp2',
+      hasMore: false,
+      items: <CloudPlayHistoryItem>[
+        _item(
+          mixSongId: 102,
+          name: '歌曲B',
+          hash: 'hashB',
+          playedAt: 1735200000,
+          historyId: 'h2',
+        ),
+      ],
+    );
+    final auth = _FakeAuth();
+
+    await tester.pumpWidget(
+      _wrap(
+        CloudHistoryPage(
+          api: api,
+          auth: auth,
+          player: _FakePlayer(),
+          cache: cache,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(api.historyCalls.map((call) => call['bp']).toList(), <String?>[
+      null,
+      'bp1',
+    ]);
+    expect(cache.length, 1);
+    expect(find.text('没有更多记录了'), findsOneWidget);
+
+    // 云端新增了歌曲 C：重新打开页面（新 State）应先显示缓存，再从 bp2 拉增量。
+    api.pages['bp2'] = CloudPlayHistoryPage(
+      cursor: 'bp3',
+      hasMore: false,
+      items: <CloudPlayHistoryItem>[
+        _item(
+          mixSongId: 103,
+          name: '歌曲C',
+          hash: 'hashC',
+          playedAt: 1735286400,
+          historyId: 'h3',
+        ),
+      ],
+    );
+    await tester.pumpWidget(
+      _wrap(
+        CloudHistoryPage(
+          key: const ValueKey<String>('cloud-history-reopened'),
+          api: api,
+          auth: auth,
+          player: _FakePlayer(),
+          cache: cache,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(api.historyCalls.map((call) => call['bp']).toList(), <String?>[
+      null,
+      'bp1',
+      'bp2',
+    ]);
+    expect(_visualOrder(tester, <String>['歌曲A', '歌曲B', '歌曲C']), <String>[
+      '歌曲C',
+      '歌曲B',
+      '歌曲A',
+    ]);
+  });
+
+  testWidgets('有缓存时增量请求未返回前即展示缓存列表，并带后台同步提示', (tester) async {
+    final cache = MemoryCloudHistoryCache();
+    final seed = CloudHistoryReplay();
+    seed.applyPage(<CloudPlayHistoryItem>[
+      _item(
+        mixSongId: 101,
+        name: '缓存歌曲A',
+        hash: 'hashA',
+        playedAt: 1735123200,
+        historyId: 'h1',
+      ),
+    ]);
+    await cache.save(
+      'u1',
+      CloudHistorySnapshot(cursor: 'bp1', replay: seed, complete: true).toJson(),
+    );
+
+    final api = _ManualPageApi();
+    await tester.pumpWidget(
+      _wrap(
+        CloudHistoryPage(
+          api: api,
+          auth: _FakeAuth(),
+          player: _FakePlayer(),
+          cache: cache,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    expect(api.requestedBps, <String?>['bp1']);
+    expect(find.text('缓存歌曲A'), findsOneWidget);
+    expect(find.text('正在同步最新记录…'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+
+    api.pending.single.complete(
+      CloudPlayHistoryPage(
+        cursor: 'bp2',
+        items: <CloudPlayHistoryItem>[
+          _item(
+            mixSongId: 102,
+            name: '增量歌曲B',
+            hash: 'hashB',
+            playedAt: 1735200000,
+            historyId: 'h2',
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(_visualOrder(tester, <String>['缓存歌曲A', '增量歌曲B']), <String>[
+      '增量歌曲B',
+      '缓存歌曲A',
+    ]);
+    expect(find.text('正在同步最新记录…'), findsNothing);
+  });
+
+  testWidgets('有缓存时增量同步失败保留列表，重试从断点续拉', (tester) async {
+    final cache = MemoryCloudHistoryCache();
+    final api = _FakeCloudHistoryApi();
+    api.pages[null] = CloudPlayHistoryPage(
+      cursor: 'bp1',
+      items: <CloudPlayHistoryItem>[
+        _item(
+          mixSongId: 101,
+          name: '歌曲A',
+          hash: 'hashA',
+          playedAt: 1735123200,
+          historyId: 'h1',
+        ),
+      ],
+    );
+    final auth = _FakeAuth();
+    await tester.pumpWidget(
+      _wrap(
+        CloudHistoryPage(
+          api: api,
+          auth: auth,
+          player: _FakePlayer(),
+          cache: cache,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('歌曲A'), findsOneWidget);
+
+    api.historyCalls.clear();
+    api.pages['bp1'] = CloudPlayHistoryPage(
+      cursor: 'bp2',
+      items: <CloudPlayHistoryItem>[
+        _item(
+          mixSongId: 102,
+          name: '歌曲B',
+          hash: 'hashB',
+          playedAt: 1735200000,
+          historyId: 'h2',
+        ),
+      ],
+    );
+    api.failOnceBps.add('bp1');
+    await tester.pumpWidget(
+      _wrap(
+        CloudHistoryPage(
+          key: const ValueKey<String>('cloud-history-cache-error'),
+          api: api,
+          auth: auth,
+          player: _FakePlayer(),
+          cache: cache,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(api.historyCalls.map((call) => call['bp']).toList(), <String?>[
+      'bp1',
+    ]);
+    expect(find.text('歌曲A'), findsOneWidget);
+    expect(find.text('继续同步失败'), findsOneWidget);
+
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+
+    expect(api.historyCalls.map((call) => call['bp']).toList(), <String?>[
+      'bp1',
+      'bp1',
+    ]);
+    expect(_visualOrder(tester, <String>['歌曲A', '歌曲B']), <String>[
+      '歌曲B',
+      '歌曲A',
+    ]);
+    expect(find.text('继续同步失败'), findsNothing);
+    await _flushToast(tester);
+  });
+
+  testWidgets('不同账号的本地缓存互相隔离', (tester) async {
+    final cache = MemoryCloudHistoryCache();
+    final seed = CloudHistoryReplay();
+    seed.applyPage(<CloudPlayHistoryItem>[
+      _item(
+        mixSongId: 101,
+        name: '账号A缓存歌曲',
+        hash: 'hashA',
+        playedAt: 1735200000,
+        historyId: 'ha1',
+      ),
+    ]);
+    await cache.save(
+      'u1',
+      CloudHistorySnapshot(cursor: 'bpA', replay: seed, complete: true).toJson(),
+    );
+
+    final api = _FakeCloudHistoryApi();
+    api.pages['bpA'] = const CloudPlayHistoryPage(cursor: 'bpA');
+    api.pages[null] = CloudPlayHistoryPage(
+      items: <CloudPlayHistoryItem>[
+        _item(
+          mixSongId: 201,
+          name: '账号B云端歌曲',
+          hash: 'hashB',
+          playedAt: 1735123200,
+          historyId: 'hb1',
+        ),
+      ],
+    );
+    final auth = _FakeAuth(userId: 'u1');
+    await tester.pumpWidget(
+      _wrap(
+        CloudHistoryPage(
+          api: api,
+          auth: auth,
+          player: _FakePlayer(),
+          cache: cache,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('账号A缓存歌曲'), findsOneWidget);
+    expect(api.historyCalls.map((call) => call['bp']).toList(), <String?>[
+      'bpA',
+    ]);
+
+    auth.update(loggedIn: true, userId: 'u2', revision: 1);
+    await tester.pumpAndSettle();
+
+    expect(find.text('账号A缓存歌曲'), findsNothing);
+    expect(find.text('账号B云端歌曲'), findsOneWidget);
+    expect(api.historyCalls.map((call) => call['bp']).toList(), <String?>[
+      'bpA',
+      null,
+    ]);
+  });
+
+  testWidgets('无缓存首屏第一页返回后先展示预览，全部同步完成再切到完整倒序列表', (tester) async {
+    final api = _ManualPageApi();
+    final auth = _FakeAuth();
+    await tester.pumpWidget(
+      _wrap(CloudHistoryPage(api: api, auth: auth, player: _FakePlayer())),
+    );
+    await tester.pump();
+    expect(api.pending.length, 1);
+
+    api.pending[0].complete(
+      CloudPlayHistoryPage(
+        cursor: 'bp1',
+        hasMore: true,
+        items: <CloudPlayHistoryItem>[
+          _item(
+            mixSongId: 101,
+            name: '最早歌曲A',
+            hash: 'hashA',
+            playedAt: 1735123200,
+            historyId: 'h1',
+          ),
+        ],
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    expect(api.requestedBps, <String?>[null, 'bp1']);
+    expect(api.pending.length, 2);
+    expect(find.text('最早歌曲A'), findsOneWidget);
+    expect(
+      find.text('正在加载完整播放记录，当前显示的是较早记录，完成后会显示最新记录'),
+      findsOneWidget,
+    );
+    expect(find.text('正在同步中…'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+
+    api.pending[1].complete(
+      CloudPlayHistoryPage(
+        cursor: 'bp2',
+        items: <CloudPlayHistoryItem>[
+          _item(
+            mixSongId: 102,
+            name: '最新歌曲B',
+            hash: 'hashB',
+            playedAt: 1735200000,
+            historyId: 'h2',
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(_visualOrder(tester, <String>['最新歌曲B', '最早歌曲A']), <String>[
+      '最新歌曲B',
+      '最早歌曲A',
+    ]);
+    expect(find.text('正在同步最新记录…'), findsNothing);
+    expect(
+      find.text('正在加载完整播放记录，当前显示的是较早记录，完成后会显示最新记录'),
+      findsNothing,
+    );
+    expect(find.text('没有更多记录了'), findsOneWidget);
+  });
+
+  testWidgets('同步中途退出页面后再次打开从断点续传，并提示当前为较早记录', (tester) async {
+    final cache = MemoryCloudHistoryCache();
+    final api = _ManualPageApi();
+    final auth = _FakeAuth();
+
+    await tester.pumpWidget(
+      _wrap(
+        CloudHistoryPage(
+          api: api,
+          auth: auth,
+          player: _FakePlayer(),
+          cache: cache,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(api.pending.length, 1);
+
+    api.pending[0].complete(
+      CloudPlayHistoryPage(
+        cursor: 'bp1',
+        hasMore: true,
+        items: <CloudPlayHistoryItem>[
+          _item(
+            mixSongId: 101,
+            name: '最早歌曲A',
+            hash: 'hashA',
+            playedAt: 1735123200,
+            historyId: 'h1',
+          ),
+        ],
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('最早歌曲A'), findsOneWidget);
+    expect(
+      find.text('正在加载完整播放记录，当前显示的是较早记录，完成后会显示最新记录'),
+      findsOneWidget,
+    );
+    expect(api.requestedBps, <String?>[null, 'bp1']);
+
+    // 第二页尚未返回时退出页面：已落盘的是“未完成”快照（游标 bp1）。
+    await tester.pumpWidget(_wrap(const SizedBox.shrink()));
+    api.pending[1].complete(const CloudPlayHistoryPage());
+    await tester.pump();
+
+    final restored = await cache.load('u1');
+    expect(restored, isNotNull);
+    expect(restored!.cursor, 'bp1');
+    expect(restored.complete, isFalse);
+
+    // 再次打开：先展示已缓存的第一页，并从 bp1 续拉而不是重头请求。
+    await tester.pumpWidget(
+      _wrap(
+        CloudHistoryPage(
+          key: const ValueKey<String>('cloud-history-resumed'),
+          api: api,
+          auth: auth,
+          player: _FakePlayer(),
+          cache: cache,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(api.requestedBps, <String?>[null, 'bp1', 'bp1']);
+    expect(find.text('最早歌曲A'), findsOneWidget);
+    expect(
+      find.text('正在加载完整播放记录，当前显示的是较早记录，完成后会显示最新记录'),
+      findsOneWidget,
+    );
+
+    api.pending[2].complete(
+      CloudPlayHistoryPage(
+        cursor: 'bp2',
+        items: <CloudPlayHistoryItem>[
+          _item(
+            mixSongId: 102,
+            name: '最新歌曲B',
+            hash: 'hashB',
+            playedAt: 1735200000,
+            historyId: 'h2',
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(_visualOrder(tester, <String>['最新歌曲B', '最早歌曲A']), <String>[
+      '最新歌曲B',
+      '最早歌曲A',
+    ]);
+    expect(
+      find.text('正在加载完整播放记录，当前显示的是较早记录，完成后会显示最新记录'),
+      findsNothing,
+    );
+    final completed = await cache.load('u1');
+    expect(completed!.complete, isTrue);
+    expect(completed.cursor, 'bp2');
+  });
+
+  testWidgets('完整缓存且无新增记录时不重写缓存，也不显示“较早记录”提示', (tester) async {
+    final inner = MemoryCloudHistoryCache();
+    final cache = _CountingCloudHistoryCache(inner);
+    final seed = CloudHistoryReplay();
+    seed.applyPage(<CloudPlayHistoryItem>[
+      _item(
+        mixSongId: 101,
+        name: '缓存歌曲A',
+        hash: 'hashA',
+        playedAt: 1735123200,
+        historyId: 'h1',
+      ),
+    ]);
+    await inner.save(
+      'u1',
+      CloudHistorySnapshot(
+        cursor: 'bp1',
+        replay: seed,
+        complete: true,
+      ).toJson(),
+    );
+    final savesBefore = cache.saves;
+    final api = _ManualPageApi();
+
+    await tester.pumpWidget(
+      _wrap(
+        CloudHistoryPage(
+          api: api,
+          auth: _FakeAuth(),
+          player: _FakePlayer(),
+          cache: cache,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    expect(api.requestedBps, <String?>['bp1']);
+    expect(find.text('缓存歌曲A'), findsOneWidget);
+    expect(find.text('正在同步最新记录…'), findsOneWidget);
+    expect(
+      find.text('正在加载完整播放记录，当前显示的是较早记录，完成后会显示最新记录'),
+      findsNothing,
+    );
+
+    api.pending.single.complete(const CloudPlayHistoryPage(cursor: 'bp1'));
+    await tester.pumpAndSettle();
+
+    expect(cache.saves, savesBefore);
+    expect(find.text('缓存歌曲A'), findsOneWidget);
+    expect(find.text('没有更多记录了'), findsOneWidget);
+    expect(find.text('正在同步最新记录…'), findsNothing);
+    final snap = await inner.load('u1');
+    expect(snap!.complete, isTrue);
+    expect(snap.cursor, 'bp1');
   });
 }

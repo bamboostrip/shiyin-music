@@ -5,8 +5,9 @@ import 'package:flutter/material.dart';
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../models/music_models.dart';
-import '../../services/music_api.dart';
+import '../../services/cloud_history_cache.dart';
 import '../../services/cloud_history_replay.dart';
+import '../../services/music_api.dart';
 import '../adaptive_layout.dart';
 import '../design_tokens.dart';
 import '../player/song_tap_handler.dart';
@@ -21,8 +22,12 @@ import 'login_page.dart';
 /// 登录后按时间回顾酷狗账号云端播放历史（概念版 `/youth/playhistory`）。
 ///
 /// - 同步与日志重放：云端接口按 `ot` 从旧到新返回，且 `bp` 游标向“更新”方向
-///   翻页；因此首屏/刷新会顺序拉完所有分页，再经 [CloudHistoryReplay] 处理
-///   `op=0` 墓碑、跨页去重与旧快照防复活，并按播放时间（`ot`）倒序展示；
+///   翻页；经 [CloudHistoryReplay] 处理 `op=0` 墓碑、跨页去重与旧快照防复活，
+///   并按播放时间（`ot`）倒序展示。接口没有反向游标，想看到最新记录必须走到
+///   日志末尾，因此页面把重放结果与断点游标按账号缓存到本地
+///   （[CloudHistoryCache]）：再次打开先立即展示缓存，只从保存的游标往后拉
+///   增量分页（通常一次请求以内）；首次/换端后的全量同步分页拉取并持续保存
+///   进度，中断后可从断点续传；
 /// - 单次同步最多连续拉取 [_maxSyncPagesPerRun] 页，超出时保留「继续同步更新
 ///   记录」入口，避免异常游标导致死循环；
 /// - 支持下拉刷新与删除云端记录（删除前确认，成功后本地移除）；
@@ -34,11 +39,16 @@ class CloudHistoryPage extends StatefulWidget {
     required this.auth,
     required this.player,
     this.loginPageBuilder,
+    this.cache,
   });
 
   final MusicApi api;
   final AuthController auth;
   final PlayerController player;
+
+  /// 本地同步缓存；不传时使用单实例内存缓存（测试/独立实例）。生产入口
+  /// 注入共享文件缓存 [CloudHistoryCache.shared]，跨页面/重启保留同步结果。
+  final CloudHistoryCache? cache;
 
   /// 自定义登录页构建（默认打开 [LoginPage]；测试可注入替身）。
   final WidgetBuilder? loginPageBuilder;
@@ -50,19 +60,26 @@ class CloudHistoryPage extends StatefulWidget {
 class _CloudHistoryPageState extends State<CloudHistoryPage> {
   static const int _deviceType = 1;
   static const int _maxSyncPagesPerRun = 200;
+  // 首次全量同步时整份快照会随记录数增大，节流过密会放大编码/写盘开销；
+  // 3 秒一次在“中途退出可续传”与“写放大”之间取平衡（最多重拉几页）。
+  static const Duration _persistInterval = Duration(seconds: 3);
 
   final List<CloudPlayHistoryItem> _items = <CloudPlayHistoryItem>[];
   final Set<String> _deletingKeys = <String>{};
   CloudHistoryReplay _replay = CloudHistoryReplay();
+  late final CloudHistoryCache _cache;
 
   /// 跨刷新保留的本地删除水位（按账号隔离，切号时清空）。
   Map<int, int> _deletedWatermarks = <int, int>{};
 
   bool _initialLoading = false;
   bool _refreshing = false;
+  bool _syncing = false;
   Object? _initialError;
   String? _cursor;
   bool _hasMore = false;
+  /// 当前列表是否已同步到云端日志末尾；false 表示只拿到了较早的部分记录。
+  bool _historyComplete = false;
   bool _loadingMore = false;
   Object? _loadMoreError;
 
@@ -75,10 +92,17 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
   bool _lastLoggedIn = false;
   String? _lastUserId;
   int? _lastRevision;
+  DateTime _lastPersistAt = DateTime.fromMillisecondsSinceEpoch(0);
+  // 最近一次已排入写盘的状态（重放变更计数 / 游标 / 是否到末尾），用于跳过
+  // 内容未变的整份快照编码与写盘。
+  int _persistedRevision = 0;
+  String? _persistedCursor;
+  bool _persistedComplete = false;
 
   @override
   void initState() {
     super.initState();
+    _cache = widget.cache ?? MemoryCloudHistoryCache();
     _lastLoggedIn = _authIsLoggedIn();
     _lastUserId = _authUserId();
     _lastRevision = _authIdentityRevision();
@@ -119,6 +143,63 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
     }
   }
 
+  /// 本地缓存按账号隔离；拿不到稳定账号 ID 时退回单槽（与登录态守卫一致，
+  /// 真实登录成功后 currentUserId 会立即可用）。
+  String get _accountKey {
+    final userId = _authUserId()?.trim();
+    return userId == null || userId.isEmpty ? 'default' : userId;
+  }
+
+  Future<void> _saveCacheQuietly(
+    String accountKey,
+    Map<String, dynamic> payload,
+  ) async {
+    try {
+      await _cache.save(accountKey, payload);
+    } catch (error) {
+      debugPrint('[时音][cloud-history] 保存同步缓存失败（忽略）: $error');
+    }
+  }
+
+  Future<void> _clearCacheQuietly(String accountKey) async {
+    try {
+      await _cache.clear(accountKey);
+    } catch (error) {
+      debugPrint('[时音][cloud-history] 清除同步缓存失败（忽略）: $error');
+    }
+  }
+
+  /// 把当前重放状态与断点游标写入本地缓存。
+  ///
+  /// 同步过程中节流写盘，完成/失败/删除等关键节点强制写，这样即使中途退出
+  /// 或应用被杀，下次也能从已保存的断点续传而不是重头拉。[complete] 表示
+  /// 这份快照是否已覆盖到日志末尾，缺省沿用当前状态。
+  void _persistSnapshot(
+    CloudHistoryReplay replay,
+    String? cursor, {
+    bool force = false,
+    bool? complete,
+  }) {
+    final isComplete = complete ?? _historyComplete;
+    if (replay.revision == _persistedRevision &&
+        cursor == _persistedCursor &&
+        isComplete == _persistedComplete) {
+      return;
+    }
+    final now = DateTime.now();
+    if (!force && now.difference(_lastPersistAt) < _persistInterval) return;
+    _lastPersistAt = now;
+    _persistedRevision = replay.revision;
+    _persistedCursor = cursor;
+    _persistedComplete = isComplete;
+    final payload = CloudHistorySnapshot(
+      cursor: cursor,
+      replay: replay,
+      complete: isComplete,
+    ).toJson();
+    unawaited(_saveCacheQuietly(_accountKey, payload));
+  }
+
   void _onAuthChanged() {
     final loggedIn = _authIsLoggedIn();
     final userId = _authUserId();
@@ -142,12 +223,18 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
       _deletedWatermarks = <int, int>{};
       _cursor = null;
       _hasMore = false;
+      _historyComplete = false;
       _initialLoading = false;
       _refreshing = false;
+      _syncing = false;
       _initialError = null;
       _loadingMore = false;
       _loadMoreError = null;
     });
+    _lastPersistAt = DateTime.fromMillisecondsSinceEpoch(0);
+    _persistedRevision = 0;
+    _persistedCursor = null;
+    _persistedComplete = false;
     if (loggedIn) {
       unawaited(_loadFirstPage());
     }
@@ -176,15 +263,21 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
   }
 
   Future<void> _refresh() async {
-    if (!_authIsLoggedIn() || _refreshing) return;
+    if (!_authIsLoggedIn() || _refreshing || _syncing) return;
     await _loadFirstPage(fromRefresh: true);
   }
 
+  /// 打开页面/切换账号/重试时的同步入口。
+  ///
+  /// 无缓存时做一次全量同步（逐页拉取并重放）；有缓存时先立即展示缓存，
+  /// 再从保存的断点游标继续拉取增量分页。全量同步过程中也会周期性保存
+  /// 已拉取的分页与断点，失败/退出后下次可从断点恢复。
   Future<void> _loadFirstPage({bool fromRefresh = false}) async {
     final serial = ++_requestSerial;
-    final initialWatermarks = Map<int, int>.of(_deletedWatermarks);
+    final accountKey = _accountKey;
     setState(() {
-      _refreshing = true;
+      _refreshing = fromRefresh;
+      _syncing = true;
       _initialError = null;
       _loadMoreError = null;
       _loadingMore = false;
@@ -192,43 +285,171 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
         _initialLoading = true;
         _items.clear();
         _deletingKeys.clear();
+        _replay = CloudHistoryReplay();
+        _deletedWatermarks = <int, int>{};
         _cursor = null;
         _hasMore = false;
+        _historyComplete = false;
+        _persistedRevision = 0;
+        _persistedCursor = null;
+        _persistedComplete = false;
       }
     });
+    final resumeCursor = fromRefresh && (_cursor?.isNotEmpty ?? false)
+        ? _cursor
+        : null;
+    var syncReplay = resumeCursor != null
+        ? _replay.fork()
+        : CloudHistoryReplay(deletedWatermarks: _deletedWatermarks);
+    var startCursor = resumeCursor;
+    var hasDisplayedData = fromRefresh && _items.isNotEmpty;
+    var previewShown = false;
+    String? lastProgressCursor;
     try {
-      final replay = CloudHistoryReplay(deletedWatermarks: _deletedWatermarks);
+      if (!fromRefresh) {
+        CloudHistorySnapshot? snapshot;
+        try {
+          snapshot = await _cache.load(accountKey);
+        } catch (error) {
+          debugPrint('[时音][cloud-history] 读取同步缓存失败（按无缓存处理）: $error');
+          snapshot = null;
+        }
+        if (!mounted || serial != _requestSerial) return;
+        if (snapshot != null) {
+          final restored = snapshot.replay;
+          final cachedItems = restored.buildSortedRecords();
+          final cachedCursor = snapshot.cursor;
+          final cachedComplete =
+              snapshot.complete &&
+              cachedCursor != null &&
+              cachedCursor.isNotEmpty;
+          setState(() {
+            _replay = restored;
+            _deletedWatermarks = restored.deletedWatermarks;
+            _items
+              ..clear()
+              ..addAll(cachedItems);
+            _cursor = cachedCursor;
+            _historyComplete = cachedComplete;
+            _initialLoading = false;
+          });
+          hasDisplayedData = cachedItems.isNotEmpty;
+          if (cachedCursor != null && cachedCursor.isNotEmpty) {
+            // 有断点：只拉游标之后的增量分页，通常一页以内就能结束。
+            syncReplay = restored.fork();
+            startCursor = cachedCursor;
+          } else {
+            // 缓存没有可用断点（例如末页未返回 bp）：重新全量同步。
+            // 基于已缓存的重放结果继续重放完整日志（重放按 ot/墓碑幂等），
+            // 保留已有删除水位与墓碑信息，避免丢掉本地状态。
+            syncReplay = restored.fork();
+            startCursor = null;
+          }
+        }
+      }
+      // 非刷新路径下让 _replay 直接跟踪本次同步中的重放状态：同步中途失败后
+      // 重试可从最后保存的游标续拉，而不会丢掉已拉取的分页（刷新路径仍基于
+      // 已提交的 _replay 副本执行，失败时丢弃副本）。
+      final syncTracksReplay = !fromRefresh;
+      if (syncTracksReplay) _replay = syncReplay;
+      final initialWatermarks = Map<int, int>.of(_deletedWatermarks);
+      // 以本次同步的起点作为“已落盘基准”：无变化时跳过整份编码/写盘；
+      // 若磁盘上残留上次失败尝试的更新进度，本次任何变化都会与基准不同而重写。
+      _persistedRevision = syncReplay.revision;
+      _persistedCursor = startCursor;
+      _persistedComplete = _historyComplete;
       final outcome = await _syncPages(
-        replay,
+        syncReplay,
         serial: serial,
-        startCursor: null,
+        startCursor: startCursor,
+        onProgress: (cursor, hasMore) {
+          lastProgressCursor = cursor;
+          if (syncTracksReplay) _cursor = cursor;
+          // 同步期间发生的本地删除先并入再落盘，避免中途被杀后缓存回退到
+          // 删除前的旧快照。
+          _mergeLocalDeletions(syncReplay, initialWatermarks);
+          _persistSnapshot(syncReplay, cursor, complete: !hasMore);
+          // 无缓存首屏：第一页返回后先展示已同步部分，避免长历史整段同步
+          // 期间页面一直空白（对齐上游 .NET 的冷启动第一页预览）。
+          if (!previewShown &&
+              !fromRefresh &&
+              !hasDisplayedData &&
+              mounted &&
+              serial == _requestSerial) {
+            final preview = syncReplay.buildSortedRecords();
+            if (preview.isNotEmpty) {
+              previewShown = true;
+              hasDisplayedData = true;
+              setState(() {
+                _replay = syncReplay;
+                _deletedWatermarks = syncReplay.deletedWatermarks;
+                _items
+                  ..clear()
+                  ..addAll(preview);
+                _cursor = cursor;
+                _historyComplete = false;
+                _initialLoading = false;
+              });
+            }
+          }
+        },
       );
       if (!mounted || serial != _requestSerial || outcome == null) return;
-      _mergeLocalDeletions(replay, initialWatermarks);
+      _mergeLocalDeletions(syncReplay, initialWatermarks);
       setState(() {
-        _replay = replay;
-        _deletedWatermarks = replay.deletedWatermarks;
+        _replay = syncReplay;
+        _deletedWatermarks = syncReplay.deletedWatermarks;
         _initialLoading = false;
         _refreshing = false;
+        _syncing = false;
         _initialError = null;
+        _loadMoreError = null;
         _items
           ..clear()
-          ..addAll(replay.buildSortedRecords());
+          ..addAll(syncReplay.buildSortedRecords());
         _cursor = outcome.cursor;
         _hasMore = outcome.hasMore;
+        _historyComplete = !outcome.hasMore;
       });
+      _persistSnapshot(
+        syncReplay,
+        outcome.cursor,
+        force: true,
+        complete: !outcome.hasMore,
+      );
     } catch (error) {
       if (!mounted || serial != _requestSerial) return;
-      if (fromRefresh && _items.isNotEmpty) {
+      if (error is StateError) {
+        // 游标卡死/成环：本地断点不可再信，清掉缓存并把重试退化为全量同步。
+        _cursor = null;
+        _historyComplete = false;
+        _persistedRevision = 0;
+        _persistedCursor = null;
+        _persistedComplete = false;
+        unawaited(_clearCacheQuietly(accountKey));
+      } else if (lastProgressCursor != null) {
+        // 失败前已拉到的分页也强制落盘，避免这次失败把进度退回上一个节流点。
+        _persistSnapshot(
+          syncReplay,
+          lastProgressCursor,
+          force: true,
+          complete: false,
+        );
+      }
+      if (_items.isNotEmpty || hasDisplayedData) {
         setState(() {
           _initialLoading = false;
           _refreshing = false;
+          _syncing = false;
+          _loadMoreError = error;
         });
+        // 已有缓存/列表时不清空内容，只提示本次同步失败并保留底部重试入口。
         Toast.error(friendlyServiceErrorMessage(error));
       } else {
         setState(() {
           _initialLoading = false;
           _refreshing = false;
+          _syncing = false;
           _initialError = error;
         });
       }
@@ -244,8 +465,12 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
     CloudHistoryReplay replay, {
     required int serial,
     required String? startCursor,
+    void Function(String? cursor, bool hasMore)? onProgress,
   }) async {
     var cursor = startCursor;
+    var lastNonNullCursor = startCursor != null && startCursor.isNotEmpty
+        ? startCursor
+        : null;
     final seenCursors = <String>{
       if (startCursor != null && startCursor.isNotEmpty) startCursor,
     };
@@ -260,16 +485,24 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
       fetched++;
       final next = page.cursor;
       final hasMore = page.hasMore && next != null && next.isNotEmpty;
-      if (!hasMore) return (cursor: next, hasMore: false);
-      if (!seenCursors.add(next)) {
-        // 游标不前进/成环时若静默当作“已到末尾”，会把不完整的历史伪装成完整
-        // 列表；抛出错误交给页面展示失败态与重试。
-        throw StateError('云端历史分页游标未前进');
+      if (hasMore) {
+        if (!seenCursors.add(next)) {
+          // 游标不前进/成环时若静默当作“已到末尾”，会把不完整的历史伪装成
+          // 完整列表；抛出错误交给页面展示失败态与重试。
+          throw StateError('云端历史分页游标未前进');
+        }
+        lastNonNullCursor = next;
+        cursor = next;
+      } else if (next != null && next.isNotEmpty) {
+        lastNonNullCursor = next;
       }
-      cursor = next;
+      // 保存可续传的断点：始终用最近一次非空游标，末页未返回 bp 时保留上一个
+      // 游标（下次重拉末页，重放去重，不会漏数据也不会触发全量重拉）。
+      onProgress?.call(lastNonNullCursor, hasMore);
+      if (!hasMore) return (cursor: lastNonNullCursor, hasMore: false);
     }
     // 达到单次同步页数上限：保留游标，让用户可继续拉取剩余的（更新的）分页。
-    return (cursor: cursor, hasMore: true);
+    return (cursor: lastNonNullCursor, hasMore: true);
   }
 
   /// 同步期间用户仍可能对旧列表执行删除。把新增或变新的本地删除水位合并进
@@ -288,6 +521,7 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
     final cursor = _cursor;
     if (_initialLoading ||
         _refreshing ||
+        _syncing ||
         _loadingMore ||
         !_hasMore ||
         cursor == null ||
@@ -300,13 +534,22 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
       _loadingMore = true;
       _loadMoreError = null;
     });
+    // 增量同步基于副本执行，失败时丢弃，避免污染当前展示与重试状态。
+    final replay = _replay.fork();
+    _persistedRevision = replay.revision;
+    _persistedCursor = cursor;
+    _persistedComplete = _historyComplete;
+    String? lastProgressCursor;
     try {
-      // 增量同步基于副本执行，失败时丢弃，避免污染当前展示与重试状态。
-      final replay = _replay.fork();
       final outcome = await _syncPages(
         replay,
         serial: serial,
         startCursor: cursor,
+        onProgress: (nextCursor, hasMore) {
+          lastProgressCursor = nextCursor;
+          _mergeLocalDeletions(replay, initialWatermarks);
+          _persistSnapshot(replay, nextCursor, complete: !hasMore);
+        },
       );
       if (!mounted || serial != _requestSerial || outcome == null) return;
       _mergeLocalDeletions(replay, initialWatermarks);
@@ -320,14 +563,50 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
           ..addAll(replay.buildSortedRecords());
         _cursor = outcome.cursor;
         _hasMore = outcome.hasMore;
+        _historyComplete = !outcome.hasMore;
       });
+      _persistSnapshot(
+        replay,
+        outcome.cursor,
+        force: true,
+        complete: !outcome.hasMore,
+      );
     } catch (error) {
       if (!mounted || serial != _requestSerial) return;
+      if (error is StateError) {
+        _cursor = null;
+        _hasMore = false;
+        _historyComplete = false;
+        _persistedRevision = 0;
+        _persistedCursor = null;
+        _persistedComplete = false;
+        unawaited(_clearCacheQuietly(_accountKey));
+      } else if (lastProgressCursor != null &&
+          lastProgressCursor != cursor) {
+        // 失败前已拉到的分页也落盘，避免进度退回上一个节流点。
+        _mergeLocalDeletions(replay, initialWatermarks);
+        _persistSnapshot(
+          replay,
+          lastProgressCursor,
+          force: true,
+          complete: false,
+        );
+      }
       setState(() {
         _loadingMore = false;
         _loadMoreError = error;
       });
     }
+  }
+
+  /// 底部「重试」统一入口：还能按游标继续就续拉分页，否则重新同步（有缓存
+  /// 时仍会从断点增量开始，不会无故重拉全量）。
+  Future<void> _retrySync() async {
+    if (_hasMore && (_cursor?.isNotEmpty ?? false)) {
+      await _loadMore();
+      return;
+    }
+    await _loadFirstPage(fromRefresh: _items.isNotEmpty);
   }
 
   Future<void> _deleteItem(CloudPlayHistoryItem item) async {
@@ -378,6 +657,7 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
           ..clear()
           ..addAll(_replay.buildSortedRecords());
       });
+      _persistSnapshot(_replay, _cursor, force: true);
       Toast.success('已删除播放记录');
     } catch (error) {
       if (!mounted || identity != _identityEpoch) return;
@@ -497,7 +777,9 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
           if (loggedIn)
             IconButton(
               tooltip: '刷新',
-              onPressed: _initialLoading || _refreshing ? null : _refresh,
+              onPressed: _initialLoading || _refreshing || _syncing
+                  ? null
+                  : _refresh,
               icon: const Icon(Icons.refresh_rounded),
             ),
         ],
@@ -524,7 +806,8 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
   }
 
   Widget _buildLoggedInBody(BuildContext context) {
-    if (_initialLoading) {
+    if (_initialLoading ||
+        (_syncing && _items.isEmpty && _initialError == null)) {
       return const Center(child: CircularProgressIndicator());
     }
     final error = _initialError;
@@ -560,7 +843,7 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
       );
     }
     final entries = _buildListEntries();
-    return RefreshIndicator(
+    final list = RefreshIndicator(
       onRefresh: _refresh,
       // 全部分页同步完成后记录可能很多，用 builder 按需构建行，避免一次性
       // 创建所有子 Widget。
@@ -575,6 +858,33 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
         itemCount: entries.length,
         itemBuilder: (context, index) => entries[index](context),
       ),
+    );
+    if (!_syncing) return list;
+    // 先展示缓存/已有列表，同步在后台进行时在顶部给出进度与语义提示：
+    // 完整缓存只差最新记录时提示“正在同步最新记录”；首次全量同步或中断续传
+    // 只显示到较早部分时必须明确告知，避免把最旧一页误当成全部历史。
+    final colorScheme = Theme.of(context).colorScheme;
+    return Column(
+      children: [
+        const LinearProgressIndicator(minHeight: 2),
+        Container(
+          width: double.infinity,
+          color: colorScheme.surfaceContainerHighest,
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.lg,
+            vertical: AppSpacing.sm,
+          ),
+          child: Text(
+            _historyComplete
+                ? '正在同步最新记录…'
+                : '正在加载完整播放记录，当前显示的是较早记录，完成后会显示最新记录',
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant),
+          ),
+        ),
+        Expanded(child: list),
+      ],
     );
   }
 
@@ -641,11 +951,24 @@ class _CloudHistoryPageState extends State<CloudHistoryPage> {
             ),
             const SizedBox(height: AppSpacing.sm),
             OutlinedButton.icon(
-              onPressed: _loadMore,
+              onPressed: () => unawaited(_retrySync()),
               icon: const Icon(Icons.refresh_rounded),
               label: const Text('重试'),
             ),
           ],
+        ),
+      );
+    }
+    if (_syncing) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: AppSpacing.lg),
+        child: Center(
+          child: Text(
+            '正在同步中…',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: colorScheme.onSurfaceVariant,
+            ),
+          ),
         ),
       );
     }

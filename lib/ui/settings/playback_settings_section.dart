@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
+import '../../services/cloud_history_cache.dart';
 import '../../services/music_api.dart';
 import '../../services/playback_report_service.dart';
 import '../form_factor.dart';
@@ -356,8 +357,12 @@ class PlaybackSettingsSection extends StatelessWidget {
         subtitle: '按时间回顾账号云端听歌足迹',
         onTap: () => Navigator.of(context).push(
           MaterialPageRoute(
-            builder: (_) =>
-                CloudHistoryPage(api: api, auth: auth, player: player),
+            builder: (_) => CloudHistoryPage(
+              api: api,
+              auth: auth,
+              player: player,
+              cache: CloudHistoryCache.shared,
+            ),
           ),
         ),
       ),
