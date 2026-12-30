@@ -68,4 +68,18 @@ void main() {
     await service.removeHashes(<String>['missing']);
     expect((await service.getEntries()).length, 1);
   });
+
+  test('clear 与 record 走同一写锁：先发起 record 再 clear，最终仍是空历史', () async {
+    final service = PlaybackHistoryService();
+    // 不 await record，立即排队 clear：两条写操作必须串行，否则清空后可能被
+    // record 的整份写回覆盖。
+    final recordFuture = service.record(
+      _song('A', hash: 'ha'),
+      playedAt: DateTime(2026, 12, 30, 10),
+    );
+    final clearFuture = service.clear();
+    await Future.wait(<Future<void>>[recordFuture, clearFuture]);
+
+    expect(await service.getEntries(), isEmpty);
+  });
 }

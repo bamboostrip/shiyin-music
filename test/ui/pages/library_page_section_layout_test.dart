@@ -16,6 +16,7 @@ import 'package:shiyin_music/controllers/theme_controller.dart';
 import 'package:shiyin_music/models/library_layout.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/services/music_api.dart';
+import 'package:shiyin_music/ui/form_factor.dart';
 import 'package:shiyin_music/ui/pages/library_page.dart';
 import 'package:shiyin_music/ui/pages/library_section_controller.dart';
 
@@ -29,6 +30,13 @@ class _FakeMusicApi implements MusicApi {
 }
 
 class _FakePlayerController extends ChangeNotifier implements PlayerController {
+  // 移动端形态下新打开的子页面会挂 MiniPlayer，需给出"无当前歌曲"的最小实现。
+  @override
+  Song? get currentSong => null;
+
+  @override
+  bool get isPlaying => false;
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -204,11 +212,16 @@ void _usePhoneSize(WidgetTester tester) {
 
 void main() {
   setUp(() {
+    // 本文件默认覆盖移动端布局断言；PC 端行为在末尾单独分组覆盖。
+    debugDesktopFormFactorOverride = false;
     SharedPreferences.setMockInitialValues(<String, Object>{});
     LibrarySectionController.resetCacheForTest();
   });
 
-  tearDown(LibrarySectionController.resetCacheForTest);
+  tearDown(() {
+    debugDesktopFormFactorOverride = null;
+    LibrarySectionController.resetCacheForTest();
+  });
 
   testWidgets('持久化为折叠时，首帧就是折叠布局（不再展开一次再收起）', (tester) async {
     _usePhoneSize(tester);
@@ -691,6 +704,65 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('云盘音乐'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('PC 端快捷区', () {
+    testWidgets('概念版布局：快捷区只留收藏与本地，最近和已下载不再出现', (tester) async {
+      debugDesktopFormFactorOverride = true;
+      tester.view.physicalSize = const Size(1000, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await _pumpLibrary(tester);
+      await tester.pumpAndSettle();
+
+      _expectUniformQuickTiles(tester, count: 2);
+      final tiles = _presentQuickTiles(tester);
+      expect(tiles.keys, [
+        'library-quick-tile-favorite',
+        'library-quick-tile-local',
+      ]);
+      expect(find.text('最近'), findsNothing);
+      expect(find.text('播放历史'), findsNothing);
+      expect(find.text('已下载'), findsNothing);
+      // 云盘与听歌时光机仍按概念版布局留在下方分组。
+      expect(
+        find.byKey(const ValueKey('library-section-time-machine')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('library-section-cloud')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('卡片布局：快捷区为收藏、本地、云盘、听歌时光机四张', (tester) async {
+      debugDesktopFormFactorOverride = true;
+      tester.view.physicalSize = const Size(1000, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final theme = ThemeController();
+      await theme.load();
+      await theme.setLibraryLayout(LibraryLayout.cards);
+      await _pumpLibrary(tester, theme: theme);
+      await tester.pumpAndSettle();
+
+      _expectUniformQuickTiles(tester, count: 4);
+      final tiles = _presentQuickTiles(tester);
+      expect(tiles.keys, [
+        'library-quick-tile-favorite',
+        'library-quick-tile-local',
+        'library-quick-tile-cloud',
+        'library-quick-tile-time-machine',
+      ]);
+      expect(find.text('最近'), findsNothing);
+      expect(find.text('已下载'), findsNothing);
       expect(tester.takeException(), isNull);
     });
   });

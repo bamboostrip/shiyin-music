@@ -69,6 +69,7 @@ Map<E, List<KeyBinding>>? decodeBindingsJson<E extends Enum>(
   String raw, {
   required Iterable<E> actions,
   required List<KeyBinding> Function(E action) defaults,
+  bool Function(KeyBinding binding)? isReserved,
 }) {
   try {
     final json = jsonDecode(raw);
@@ -85,7 +86,11 @@ Map<E, List<KeyBinding>>? decodeBindingsJson<E extends Enum>(
       for (final item in encoded) {
         if (item is! String) continue;
         final binding = KeyBinding.tryDecode(item);
-        if (binding != null && claimed.add(binding)) parsed.add(binding);
+        if (binding == null) continue;
+        // 旧版本允许改绑的组合（如本次新增保留的 Ctrl+7）读盘时直接剔除，
+        // 否则会与新的固定快捷键冲突、设置页显示已绑定但实际被骨架截走。
+        if (isReserved?.call(binding) ?? false) continue;
+        if (claimed.add(binding)) parsed.add(binding);
       }
       result[action] = parsed;
     }
@@ -108,12 +113,11 @@ Map<E, List<KeyBinding>> assignBindings<E extends Enum>(
 ) {
   return {
     for (final entry in current.entries)
-      entry.key:
-          entry.key == action
-              ? List<KeyBinding>.of(bindings)
-              : entry.value
-                    .where((item) => !bindings.contains(item))
-                    .toList(growable: false),
+      entry.key: entry.key == action
+          ? List<KeyBinding>.of(bindings)
+          : entry.value
+                .where((item) => !bindings.contains(item))
+                .toList(growable: false),
   };
 }
 
@@ -203,7 +207,8 @@ class KeyBinding {
 String describeShortcutKey(LogicalKeyboardKey key) {
   if (key == LogicalKeyboardKey.space) return '空格';
   if (key == LogicalKeyboardKey.escape) return 'Esc';
-  if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
+  if (key == LogicalKeyboardKey.enter ||
+      key == LogicalKeyboardKey.numpadEnter) {
     return '回车';
   }
   if (key == LogicalKeyboardKey.tab) return 'Tab';
@@ -225,7 +230,7 @@ String describeShortcutKey(LogicalKeyboardKey key) {
 /// 已被框架或固定快捷键占用的组合：不允许改绑，返回给用户看的原因。
 ///
 /// 被占用的都是**精确组合**：焦点系统的裸 Esc/Tab 与 Shift+Tab（反向
-/// 遍历），桌面骨架固定表的裸回车、Ctrl+F、Ctrl+1~6。允许改绑会让
+/// 遍历），桌面骨架固定表的裸回车、Ctrl+F、Ctrl+1~7。允许改绑会让
 /// 「关弹层 / 切焦点 / 打开播放页 / 搜索 / 切分区」失灵，且两个
 /// `Shortcuts` 表谁生效取决于层级，排查成本远高于收益。
 ///
@@ -238,11 +243,14 @@ String? reservedBindingReason(KeyBinding binding) {
   if (!hasModifier) {
     if (key == LogicalKeyboardKey.escape) return 'Esc 用于关闭弹层与取消搜索';
     if (key == LogicalKeyboardKey.tab) return 'Tab 用于切换键盘焦点';
-    if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
       return '回车用于打开播放页（固定快捷键）';
     }
-  } else if (
-      binding.shift && !binding.control && !binding.alt && !binding.meta) {
+  } else if (binding.shift &&
+      !binding.control &&
+      !binding.alt &&
+      !binding.meta) {
     if (key == LogicalKeyboardKey.tab) return 'Shift + Tab 用于反向切换键盘焦点';
   }
   if (binding.control && !binding.shift && !binding.alt && !binding.meta) {
@@ -254,9 +262,10 @@ String? reservedBindingReason(KeyBinding binding) {
       LogicalKeyboardKey.digit4,
       LogicalKeyboardKey.digit5,
       LogicalKeyboardKey.digit6,
+      LogicalKeyboardKey.digit7,
     ];
     if (sidebarDigits.contains(key)) {
-      return 'Ctrl + 1~6 用于切换侧栏分区（固定快捷键）';
+      return 'Ctrl + 1~7 用于切换侧栏分区（固定快捷键）';
     }
   }
   return null;
@@ -296,7 +305,9 @@ List<KeyBinding> defaultBindingsFor(AppShortcutAction action) {
     AppShortcutAction.seekForward => const [
       KeyBinding(LogicalKeyboardKey.arrowRight),
     ],
-    AppShortcutAction.volumeUp => const [KeyBinding(LogicalKeyboardKey.arrowUp)],
+    AppShortcutAction.volumeUp => const [
+      KeyBinding(LogicalKeyboardKey.arrowUp),
+    ],
     AppShortcutAction.volumeDown => const [
       KeyBinding(LogicalKeyboardKey.arrowDown),
     ],
@@ -339,7 +350,9 @@ List<SingleActivator> appShortcutActivators(
     ],
     AppShortcutAction.seekBackward => const [],
     AppShortcutAction.seekForward => const [],
-    AppShortcutAction.volumeUp => const [SingleActivator(LogicalKeyboardKey.arrowUp)],
+    AppShortcutAction.volumeUp => const [
+      SingleActivator(LogicalKeyboardKey.arrowUp),
+    ],
     AppShortcutAction.volumeDown => const [
       SingleActivator(LogicalKeyboardKey.arrowDown),
     ],
@@ -407,6 +420,7 @@ class ShortcutController extends ChangeNotifier {
               raw,
               actions: AppShortcutAction.values,
               defaults: defaultBindingsFor,
+              isReserved: (binding) => reservedBindingReason(binding) != null,
             );
       // 读盘是异步的：这段窗口里用户若已经在设置页改过键（冷启动首帧后
       // 就进设置页虽极端，但成本为零），不能拿磁盘旧值把它盖掉。
@@ -430,10 +444,7 @@ class ShortcutController extends ChangeNotifier {
   ///
   /// 返回 false 表示该组合是系统级保留键（见 [reservedBindingReason]），
   /// 调用方据此提示用户。
-  Future<bool> setBinding(
-    AppShortcutAction action,
-    KeyBinding binding,
-  ) async {
+  Future<bool> setBinding(AppShortcutAction action, KeyBinding binding) async {
     if (reservedBindingReason(binding) != null) return false;
     _assign(action, [binding]);
     notifyListeners();
@@ -508,7 +519,9 @@ class ShortcutController extends ChangeNotifier {
         prefsKey,
         jsonEncode({
           for (final entry in _bindings.entries)
-            entry.key.name: [for (final binding in entry.value) binding.encode()],
+            entry.key.name: [
+              for (final binding in entry.value) binding.encode(),
+            ],
         }),
       );
     } catch (error) {
@@ -529,6 +542,9 @@ Duration? computeSeekTarget({
 }) {
   if (duration <= Duration.zero) return null;
   final delta = forward ? step.inMilliseconds : -step.inMilliseconds;
-  final target = (position.inMilliseconds + delta).clamp(0, duration.inMilliseconds);
+  final target = (position.inMilliseconds + delta).clamp(
+    0,
+    duration.inMilliseconds,
+  );
   return Duration(milliseconds: target);
 }

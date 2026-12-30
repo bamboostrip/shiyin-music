@@ -156,7 +156,16 @@ class PlaybackHistoryService {
   }
 
   /// 清空播放历史。
-  Future<void> clear() async {
+  ///
+  /// 与 record/removeHashes 共用同一条写锁：否则并发起播写入与清空交错时，
+  /// 写入方可能在清空后把旧列表整份写回，出现「已清空又冒出来」。
+  Future<void> clear() {
+    final result = _mutationLock.then((_) => _clearNow());
+    _mutationLock = result.catchError((Object _) {});
+    return result;
+  }
+
+  Future<void> _clearNow() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_key);
   }

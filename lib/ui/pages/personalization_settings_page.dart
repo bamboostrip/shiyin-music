@@ -640,7 +640,7 @@ class _PersonalizationSettingsPageState
       // 必须推到根 Navigator：桌面端设置页在内层内容导航里，内层导航在
       // AppShortcutScope / DesktopShell.Shortcuts 子树内，会把空格（播放）、
       // ←/→（seek）、↑/↓（音量）、Enter（整屏播放页）带进裁剪页；点侧栏
-      // 或 Ctrl+4/5/6 还会 _popToContentRoot 把正在编辑的页面一起弹掉。
+      // 或 Ctrl+4/5/6/7 还会 _popToContentRoot 把正在编辑的页面一起弹掉。
       final crop = await Navigator.of(context, rootNavigator: true)
           .push<BackgroundCrop>(
             MaterialPageRoute(

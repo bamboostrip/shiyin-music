@@ -65,6 +65,16 @@ Widget _host({required int index, required List<Map<String, int>> counters}) {
 
 int _of(Map<String, int> counters, String key) => counters[key] ?? 0;
 
+class _TickerProbe extends StatelessWidget {
+  const _TickerProbe(this.label);
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) =>
+      Text('$label:${TickerMode.valuesOf(context).enabled}');
+}
+
 void main() {
   testWidgets('4 children 依次访问 0,1,2,3：最旧的 0 被淘汰', (tester) async {
     final counters = List.generate(4, (_) => <String, int>{});
@@ -112,9 +122,7 @@ void main() {
     await tester.pumpWidget(_host(index: 0, counters: counters));
     const visits = [1, 2, 3, 0, 1, 2, 3, 0, 2];
     for (final next in visits) {
-      final disposeBefore = [
-        for (final c in counters) _of(c, 'dispose'),
-      ];
+      final disposeBefore = [for (final c in counters) _of(c, 'dispose')];
       await tester.pumpWidget(_host(index: next, counters: counters));
       // 当前显示的 tab 必须在树中且可见。
       expect(_visible('tab$next'), findsOneWidget);
@@ -123,8 +131,11 @@ void main() {
       for (var i = 0; i < counters.length; i++) {
         final evictedThisFrame = _of(counters[i], 'dispose') > disposeBefore[i];
         if (evictedThisFrame) {
-          expect(i, isNot(next),
-              reason: '当前显示 index 永不淘汰被违反：tab$i 在切到它的同一帧被淘汰');
+          expect(
+            i,
+            isNot(next),
+            reason: '当前显示 index 永不淘汰被违反：tab$i 在切到它的同一帧被淘汰',
+          );
         }
       }
     }
@@ -161,8 +172,11 @@ void main() {
     // 已建记录不丢：不重跑 initState（页面不重新发请求/不重挂监听），
     // 保活内容仍在树里。
     for (var i = 0; i < 3; i++) {
-      expect(_of(counters[i], 'init'), initBefore[i],
-          reason: 'tab$i 已建且未超上限，父级重建不应重建其 State');
+      expect(
+        _of(counters[i], 'init'),
+        initBefore[i],
+        reason: 'tab$i 已建且未超上限，父级重建不应重建其 State',
+      );
       expect(_built('tab$i'), findsOneWidget);
     }
     // Element 树还在（widget 配置换新触发 rebuild，State 原样复用）。
@@ -174,5 +188,27 @@ void main() {
     expect(_of(counters[0], 'dispose'), 1);
     expect(_built('tab1'), findsOneWidget);
     expect(_built('tab2'), findsOneWidget);
+  });
+
+  testWidgets('非当前分区停用 TickerMode，切回后恢复（隐藏动画不空转）', (tester) async {
+    Widget host(int index) => MaterialApp(
+      home: LazyIndexedStack(
+        index: index,
+        children: const [_TickerProbe('tab0'), _TickerProbe('tab1')],
+      ),
+    );
+
+    await tester.pumpWidget(host(0));
+    expect(find.text('tab0:true', skipOffstage: false), findsOneWidget);
+
+    // 切到 tab1：tab1 首次构建并启用；tab0 保活但 Ticker 停用。
+    await tester.pumpWidget(host(1));
+    expect(find.text('tab0:false', skipOffstage: false), findsOneWidget);
+    expect(find.text('tab1:true', skipOffstage: false), findsOneWidget);
+
+    // 切回 tab0：tab0 恢复，tab1 停用。
+    await tester.pumpWidget(host(0));
+    expect(find.text('tab0:true', skipOffstage: false), findsOneWidget);
+    expect(find.text('tab1:false', skipOffstage: false), findsOneWidget);
   });
 }

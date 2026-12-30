@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shiyin_music/controllers/auth_controller.dart';
 import 'package:shiyin_music/controllers/download_controller.dart';
@@ -10,7 +11,10 @@ import 'package:shiyin_music/controllers/theme_controller.dart';
 import 'package:shiyin_music/models/music_models.dart';
 import 'package:shiyin_music/services/cache_service.dart';
 import 'package:shiyin_music/services/music_api.dart';
+import 'package:shiyin_music/services/playback_history_service.dart';
+import 'package:shiyin_music/services/playback_stats_service.dart';
 import 'package:shiyin_music/ui/desktop/desktop_shell.dart';
+import 'package:shiyin_music/ui/desktop/desktop_sidebar.dart';
 import 'package:shiyin_music/ui/form_factor.dart';
 import 'package:shiyin_music/ui/widgets/refresh_equalizer.dart';
 
@@ -46,19 +50,23 @@ class _GateMusicApi implements MusicApi {
     int page = 1,
     int pageSize = 30,
     bool fetchAll = false,
-  }) async =>
-      const [];
+  }) async => const [];
 
   @override
   Future<List<PlaylistSummary>> recommendedPlaylists({
     int categoryId = 0,
     int page = 1,
-  }) async =>
-      const [];
+  }) async => const [];
 
   @override
   Future<List<Song>> topSongs({int type = 21608, int page = 1}) async =>
       const [];
+
+  @override
+  Future<CloudPlayHistoryPage> youthPlayHistory({
+    String? bp,
+    int deviceType = 1,
+  }) async => const CloudPlayHistoryPage();
 
   @override
   Future<List<RecommendedSongCard>> recommendedSongCards() async => const [];
@@ -67,8 +75,7 @@ class _GateMusicApi implements MusicApi {
   Future<List<RankCategory>> rankList({int withSong = 0}) async => const [];
 
   @override
-  Future<List<Song>> newSongs({int rankId = 0, int page = 1}) async =>
-      const [];
+  Future<List<Song>> newSongs({int rankId = 0, int page = 1}) async => const [];
 
   @override
   Future<List<FmClassGroup>> fmClassGroups() async => const [];
@@ -80,8 +87,7 @@ class _GateMusicApi implements MusicApi {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class _FakePlayerController extends ChangeNotifier
-    implements PlayerController {
+class _FakePlayerController extends ChangeNotifier implements PlayerController {
   @override
   bool isPersonalFmActive = false;
 
@@ -128,6 +134,14 @@ class _FakePlayerController extends ChangeNotifier
   AudioQuality audioQuality = AudioQuality.standard;
 
   @override
+  Future<List<PlaybackHistoryEntry>> getPlaybackHistoryEntries({
+    int limit = 100,
+  }) async => const [];
+
+  @override
+  Future<PlaybackStats> getPlaybackStats() async => const PlaybackStats();
+
+  @override
   double get volume => 1.0;
 
   @override
@@ -146,8 +160,9 @@ class _FakePlayerController extends ChangeNotifier
   Duration? sleepTimerRemaining;
 
   @override
-  final ValueNotifier<Duration> positionListenable =
-      ValueNotifier(Duration.zero);
+  final ValueNotifier<Duration> positionListenable = ValueNotifier(
+    Duration.zero,
+  );
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -203,16 +218,11 @@ class _FakeLocalMusicController extends ChangeNotifier
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-Song _song(int i) => Song(
-      id: 'id_$i',
-      title: '歌$i',
-      artist: '歌手$i',
-      hash: 'hash_$i',
-    );
+Song _song(int i) =>
+    Song(id: 'id_$i', title: '歌$i', artist: '歌手$i', hash: 'hash_$i');
 
-Finder _visibleEqualizer() => find.byWidgetPredicate(
-      (w) => w is RefreshEqualizer && w.visible,
-    );
+Finder _visibleEqualizer() =>
+    find.byWidgetPredicate((w) => w is RefreshEqualizer && w.visible);
 
 void main() {
   // HomePage / DesktopShell 读取车机开关，默认 false。
@@ -272,11 +282,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 120));
 
     expect(api.dailyRecommendCalls, greaterThan(before), reason: '双击触发刷新');
-    expect(
-      _visibleEqualizer(),
-      findsWidgets,
-      reason: '刷新在途时顶部出现均衡器动画',
-    );
+    expect(_visibleEqualizer(), findsWidgets, reason: '刷新在途时顶部出现均衡器动画');
 
     api.gate!.complete(
       DailyRecommend(title: '每日推荐', songs: [_song(1), _song(2)]),
@@ -285,6 +291,45 @@ void main() {
     // 最短展示保持期（600ms）过后才真正收起。
     await tester.pump(const Duration(milliseconds: 700));
     expect(_visibleEqualizer(), findsNothing, reason: '刷新完成后均衡器收起');
+  });
+
+  testWidgets('桌面端：侧栏「播放历史」位于我的音乐与已下载之间，点击进入 PC 专属页', (tester) async {
+    await pumpShell(tester);
+
+    final sidebar = tester.widget<DesktopSidebar>(find.byType(DesktopSidebar));
+    final labels = sidebar.items.map((item) => item.label).toList();
+    expect(labels, ['推荐', '排行榜', '电台', '我的音乐', '播放历史', '已下载', '设置']);
+    expect(sidebar.items[4].icon, Icons.history_rounded);
+
+    await tester.tap(find.text('播放历史'));
+    // 新页的云端同步/统计加载是异步的，状态里可能带转圈动画；这里用有界
+    // pump 等页面完成首帧构建，不依赖 pumpAndSettle 等所有动画停稳。
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    // PC 专属页：标题、统计胶囊、来源/时间筛选与操作按钮。
+    expect(find.text('播放记录'), findsOneWidget);
+    expect(find.text('播放全部'), findsOneWidget);
+    expect(find.text('同步本地到云端'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('desktop-history-filter-range-近7天')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('桌面端：Ctrl+5 直达播放历史（Ctrl+1~7 与侧栏顺序一致）', (tester) async {
+    await pumpShell(tester);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit5);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('播放记录'), findsOneWidget);
+    expect(find.text('同步本地到云端'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('桌面端：切到电台后双击侧栏「电台」，电台刷新且顶部均衡器出现后收起', (tester) async {
@@ -306,11 +351,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 120));
 
     expect(api.fmRecommendedCalls, greaterThan(before), reason: '双击触发电台刷新');
-    expect(
-      _visibleEqualizer(),
-      findsWidgets,
-      reason: '刷新在途时顶部出现均衡器动画',
-    );
+    expect(_visibleEqualizer(), findsWidgets, reason: '刷新在途时顶部出现均衡器动画');
 
     api.fmGate!.complete(const [FmStation(id: 'fm_1', name: '电台一', type: 2)]);
     await tester.pumpAndSettle();
@@ -333,7 +374,11 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
 
-    expect(api.dailyRecommendCalls, greaterThan(before), reason: '400ms 间隔仍视为双击');
+    expect(
+      api.dailyRecommendCalls,
+      greaterThan(before),
+      reason: '400ms 间隔仍视为双击',
+    );
     expect(_visibleEqualizer(), findsWidgets);
 
     api.gate!.complete(DailyRecommend(title: '每日推荐', songs: const []));

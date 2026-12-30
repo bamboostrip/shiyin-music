@@ -99,8 +99,10 @@ void main() {
       final controller = ShortcutController.instance;
       // 把「快进」改成空格——空格原本属于「播放/暂停」。
       const binding = KeyBinding(LogicalKeyboardKey.space);
-      expect(await controller.setBinding(AppShortcutAction.seekForward, binding),
-          isTrue);
+      expect(
+        await controller.setBinding(AppShortcutAction.seekForward, binding),
+        isTrue,
+      );
 
       expect(controller.bindingsOf(AppShortcutAction.seekForward), [binding]);
       // 关键：播放/暂停不能「回落默认空格」，否则两条记录共用一键，
@@ -134,10 +136,9 @@ void main() {
       controller.debugReset();
       await controller.load();
       expect(controller.bindingsOf(AppShortcutAction.playPause), isEmpty);
-      expect(
-        controller.bindingsOf(AppShortcutAction.volumeUp),
-        [const KeyBinding(LogicalKeyboardKey.space)],
-      );
+      expect(controller.bindingsOf(AppShortcutAction.volumeUp), [
+        const KeyBinding(LogicalKeyboardKey.space),
+      ]);
     });
 
     test('保留键（回车/ Ctrl+F / Esc / Tab）不允许改绑', () async {
@@ -148,9 +149,13 @@ void main() {
         KeyBinding(LogicalKeyboardKey.escape),
         KeyBinding(LogicalKeyboardKey.tab),
         KeyBinding(LogicalKeyboardKey.digit3, control: true),
+        KeyBinding(LogicalKeyboardKey.digit7, control: true),
       ]) {
-        expect(reservedBindingReason(binding), isNotNull,
-            reason: binding.label);
+        expect(
+          reservedBindingReason(binding),
+          isNotNull,
+          reason: binding.label,
+        );
         expect(
           await controller.setBinding(AppShortcutAction.playPause, binding),
           isFalse,
@@ -175,7 +180,11 @@ void main() {
         KeyBinding(LogicalKeyboardKey.tab, shift: true),
         KeyBinding(LogicalKeyboardKey.enter),
       ]) {
-        expect(reservedBindingReason(binding), isNotNull, reason: binding.label);
+        expect(
+          reservedBindingReason(binding),
+          isNotNull,
+          reason: binding.label,
+        );
       }
 
       // 其余修饰组合（Ctrl/Alt/Shift 搭配回车、Esc、Tab）并未被任何
@@ -196,6 +205,22 @@ void main() {
       }
     });
 
+    test('旧配置里绑给动作的 Ctrl+7 读盘时被剔除（新增固定快捷键不再冲突）', () async {
+      SharedPreferences.setMockInitialValues({
+        ShortcutController.prefsKey: jsonEncode({
+          'playPause': [
+            const KeyBinding(LogicalKeyboardKey.digit7, control: true).encode(),
+          ],
+        }),
+      });
+      final controller = ShortcutController.instance;
+      controller.debugReset();
+      await controller.load();
+
+      // 显式列表保留“未设置”语义，不回落默认键；保留键不再出现在生效绑定里。
+      expect(controller.bindingsOf(AppShortcutAction.playPause), isEmpty);
+    });
+
     test('手改配置里同一键位重复出现：先到先得，不产生两个动作共用', () async {
       SharedPreferences.setMockInitialValues({
         ShortcutController.prefsKey: jsonEncode({
@@ -207,10 +232,9 @@ void main() {
       controller.debugReset();
       await controller.load();
 
-      expect(
-        controller.bindingsOf(AppShortcutAction.playPause),
-        [const KeyBinding(LogicalKeyboardKey.space)],
-      );
+      expect(controller.bindingsOf(AppShortcutAction.playPause), [
+        const KeyBinding(LogicalKeyboardKey.space),
+      ]);
       expect(controller.bindingsOf(AppShortcutAction.seekForward), isEmpty);
     });
 
@@ -271,9 +295,7 @@ void main() {
       tester.view.physicalSize = const Size(1200, 1400);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      await tester.pumpWidget(
-        const MaterialApp(home: KeyboardShortcutsPage()),
-      );
+      await tester.pumpWidget(const MaterialApp(home: KeyboardShortcutsPage()));
       await tester.pumpAndSettle();
     }
 
@@ -291,7 +313,7 @@ void main() {
       expect(find.text('空格'), findsOneWidget);
       // 固定快捷键也在清单里（此前只写在更新日志里）。
       expect(find.text('Ctrl + F'), findsOneWidget);
-      expect(find.text('Ctrl + 1 ~ 6'), findsOneWidget);
+      expect(find.text('Ctrl + 1 ~ 7'), findsOneWidget);
     });
 
     testWidgets('「恢复默认」需二次确认，取消不丢配置', (tester) async {
@@ -339,9 +361,7 @@ void main() {
       tester.view.physicalSize = const Size(360, 900);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      await tester.pumpWidget(
-        const MaterialApp(home: KeyboardShortcutsPage()),
-      );
+      await tester.pumpWidget(const MaterialApp(home: KeyboardShortcutsPage()));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(find.text('未设置'), findsOneWidget);
@@ -420,9 +440,7 @@ void main() {
     testWidgets('录制新键位并保存后立即生效', (tester) async {
       await pumpPage(tester);
 
-      await tester.tap(
-        find.byKey(const ValueKey('shortcut_edit_playPause')),
-      );
+      await tester.tap(find.byKey(const ValueKey('shortcut_edit_playPause')));
       await tester.pumpAndSettle();
       expect(find.text('修改「播放 / 暂停」'), findsOneWidget);
 
@@ -449,9 +467,7 @@ void main() {
 
     testWidgets('Esc 取消录制，键位保持不变', (tester) async {
       await pumpPage(tester);
-      await tester.tap(
-        find.byKey(const ValueKey('shortcut_edit_seekForward')),
-      );
+      await tester.tap(find.byKey(const ValueKey('shortcut_edit_seekForward')));
       await tester.pumpAndSettle();
 
       await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);

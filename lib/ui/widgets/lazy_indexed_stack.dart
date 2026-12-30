@@ -25,7 +25,8 @@ class LazyIndexedStack extends StatefulWidget {
     this.maxKeepAlive = defaultMaxKeepAlive,
   });
 
-  /// 默认保活上限：desktop_shell 4 个分区最多保 3 个已建子树。
+  /// 默认保活上限：最多保 3 个已建子树（desktop_shell 的 5 个分区会显式
+  /// 传 5 全部保活，避免轮换访问时丢筛选/滚动状态并反复重跑同步）。
   static const int defaultMaxKeepAlive = 3;
 
   /// 当前显示的 child 下标。
@@ -89,7 +90,15 @@ class _LazyIndexedStackState extends State<LazyIndexedStack> {
       index: widget.index,
       children: [
         for (var i = 0; i < widget.children.length; i++)
-          _built.contains(i) ? widget.children[i] : const SizedBox.shrink(),
+          _built.contains(i)
+              // IndexedStack 的隐藏子树默认 maintainAnimation=true：不在这里
+              // 关掉 TickerMode 的话，保活但不可见的分区（例如正在播放的
+              // 当前歌曲行里的跳动指示器）会继续 60fps 空转。
+              ? TickerMode(
+                  enabled: i == widget.index,
+                  child: widget.children[i],
+                )
+              : const SizedBox.shrink(),
       ],
     );
   }

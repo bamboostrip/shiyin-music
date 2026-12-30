@@ -14,6 +14,7 @@ import '../pages/comment_page.dart';
 import '../pages/artist_detail_page.dart';
 import '../pages/song_detail_page.dart';
 import '../pages/desktop_lyrics_settings_page.dart';
+import '../pages/desktop_playback_history_page.dart';
 import '../pages/downloaded_songs_page.dart';
 import '../pages/home_page.dart';
 import '../pages/identify_page.dart';
@@ -24,7 +25,8 @@ import '../keyboard_focus_guard.dart';
 import '../player/player_route.dart';
 import '../widgets/lazy_indexed_stack.dart';
 import 'desktop_player_bar.dart';
-import 'desktop_window.dart';import 'desktop_search_suggest_panel.dart';
+import 'desktop_window.dart';
+import 'desktop_search_suggest_panel.dart';
 import 'desktop_sidebar.dart';
 import 'desktop_title_bar.dart';
 
@@ -34,7 +36,7 @@ DateTime Function() desktopShellNow = DateTime.now;
 
 /// 桌面骨架的内容分区。home 分区对应 HomePage 的三个子 tab
 /// （推荐/排行榜/电台），由侧栏直接切换。
-enum _DesktopSection { home, library, downloads, settings }
+enum _DesktopSection { home, library, history, downloads, settings }
 
 /// 桌面 Shell：左侧导航栏 + 内容区 + 底部播放栏（QQ 音乐 PC 式三段布局）。
 ///
@@ -124,8 +126,9 @@ class _DesktopShellState extends State<DesktopShell> {
         : _DesktopSection.home;
     _homeTab = widget.initialPage.desktopHomeTab;
     try {
-      widget.player.openLyricsSettingsRequest
-          .addListener(_onOpenLyricsSettingsRequested);
+      widget.player.openLyricsSettingsRequest.addListener(
+        _onOpenLyricsSettingsRequested,
+      );
     } catch (_) {}
     try {
       widget.player.openSongDetailRequest.addListener(
@@ -139,12 +142,14 @@ class _DesktopShellState extends State<DesktopShell> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.player != widget.player) {
       try {
-        oldWidget.player.openLyricsSettingsRequest
-            .removeListener(_onOpenLyricsSettingsRequested);
+        oldWidget.player.openLyricsSettingsRequest.removeListener(
+          _onOpenLyricsSettingsRequested,
+        );
       } catch (_) {}
       try {
-        widget.player.openLyricsSettingsRequest
-            .addListener(_onOpenLyricsSettingsRequested);
+        widget.player.openLyricsSettingsRequest.addListener(
+          _onOpenLyricsSettingsRequested,
+        );
       } catch (_) {}
       try {
         oldWidget.player.openSongDetailRequest.removeListener(
@@ -176,12 +181,13 @@ class _DesktopShellState extends State<DesktopShell> {
         now.difference(_lastSidebarTapTime!) < _sidebarDoubleClickInterval) {
       _lastSidebarTapIndex = null;
       _lastSidebarTapTime = null;
-      // 只有首页三分区有刷新语义；我的音乐/已下载/设置双击只保留单击
+      // 只有首页三分区有刷新语义；我的音乐/播放历史/已下载/设置双击只保留单击
       // 的回根行为（与移动端「我的」无刷新内容一致）。
       // 并行刷新：立即起刷新让均衡器当帧出现，回顶动画并行进行。
       if (index <= 2) {
-        _homePageKey.currentState
-            ?.scrollToTopAndRefresh(refreshInParallel: true);
+        _homePageKey.currentState?.scrollToTopAndRefresh(
+          refreshInParallel: true,
+        );
       }
       return;
     }
@@ -192,8 +198,9 @@ class _DesktopShellState extends State<DesktopShell> {
   @override
   void dispose() {
     try {
-      widget.player.openLyricsSettingsRequest
-          .removeListener(_onOpenLyricsSettingsRequested);
+      widget.player.openLyricsSettingsRequest.removeListener(
+        _onOpenLyricsSettingsRequested,
+      );
     } catch (_) {}
     try {
       widget.player.openSongDetailRequest.removeListener(
@@ -299,7 +306,7 @@ class _DesktopShellState extends State<DesktopShell> {
     // ValueListenableBuilder 把 LazyIndexedStack 里所有已访问分区整树
     // 重建一遍，恰与双击触发的分区刷新叠进同一帧，把顶部均衡器该出现
     // 的首帧挤掉（动画直到刷新结束才可见）。非首页分区保留原行为：
-    // 「已下载」靠修订号变化在重复点按时重新对账下载索引。
+    // 「已下载」靠修订号变化在重复点按时重新对账下载索引（现位于下标 3）。
     if (targetSection == _DesktopSection.home &&
         _section == _DesktopSection.home &&
         _homeTab == targetHomeTab) {
@@ -406,8 +413,9 @@ class _DesktopShellState extends State<DesktopShell> {
     return switch (_section) {
       _DesktopSection.home => _homeTab,
       _DesktopSection.library => 3,
-      _DesktopSection.downloads => 4,
-      _DesktopSection.settings => 5,
+      _DesktopSection.history => 4,
+      _DesktopSection.downloads => 5,
+      _DesktopSection.settings => 6,
     };
   }
 
@@ -415,8 +423,9 @@ class _DesktopShellState extends State<DesktopShell> {
     return switch (_section) {
       _DesktopSection.home => 0,
       _DesktopSection.library => 1,
-      _DesktopSection.downloads => 2,
-      _DesktopSection.settings => 3,
+      _DesktopSection.history => 2,
+      _DesktopSection.downloads => 3,
+      _DesktopSection.settings => 4,
     };
   }
 
@@ -437,8 +446,8 @@ class _DesktopShellState extends State<DesktopShell> {
       shortcuts: const <ShortcutActivator, Intent>{
         SingleActivator(LogicalKeyboardKey.keyF, control: true):
             _OpenSearchIntent(),
-        // Ctrl+1-6 直达侧栏分区：1-3 = 推荐/排行榜/电台，
-        // 4-6 = 我的音乐/已下载/设置（与侧栏自上而下顺序一致）。
+        // Ctrl+1-7 直达侧栏分区：1-3 = 推荐/排行榜/电台，
+        // 4-7 = 我的音乐/播放历史/已下载/设置（与侧栏自上而下顺序一致）。
         SingleActivator(LogicalKeyboardKey.digit1, control: true):
             _SelectSidebarSectionIntent(0),
         SingleActivator(LogicalKeyboardKey.digit2, control: true):
@@ -451,10 +460,10 @@ class _DesktopShellState extends State<DesktopShell> {
             _SelectSidebarSectionIntent(4),
         SingleActivator(LogicalKeyboardKey.digit6, control: true):
             _SelectSidebarSectionIntent(5),
-        SingleActivator(LogicalKeyboardKey.enter):
-            _OpenPlayerIntent(),
-        SingleActivator(LogicalKeyboardKey.numpadEnter):
-            _OpenPlayerIntent(),
+        SingleActivator(LogicalKeyboardKey.digit7, control: true):
+            _SelectSidebarSectionIntent(6),
+        SingleActivator(LogicalKeyboardKey.enter): _OpenPlayerIntent(),
+        SingleActivator(LogicalKeyboardKey.numpadEnter): _OpenPlayerIntent(),
       },
       child: Actions(
         actions: <Type, Action<Intent>>{
@@ -468,13 +477,13 @@ class _DesktopShellState extends State<DesktopShell> {
           ),
           _SelectSidebarSectionIntent:
               GuardedCallbackAction<_SelectSidebarSectionIntent>(
-            desktop: true,
-            guard: (_) => isFocusInsideInteractiveControl(),
-            onInvoke: (intent) {
-              _selectSection(intent.index);
-              return null;
-            },
-          ),
+                desktop: true,
+                guard: (_) => isFocusInsideInteractiveControl(),
+                onInvoke: (intent) {
+                  _selectSection(intent.index);
+                  return null;
+                },
+              ),
           _OpenPlayerIntent: GuardedCallbackAction<_OpenPlayerIntent>(
             desktop: true,
             guard: (_) => isFocusInsideInteractiveControl(),
@@ -529,6 +538,11 @@ class _DesktopShellState extends State<DesktopShell> {
                               icon: Icons.library_music_outlined,
                               activeIcon: Icons.library_music_rounded,
                               label: '我的音乐',
+                            ),
+                            DesktopNavItem(
+                              icon: Icons.history_rounded,
+                              activeIcon: Icons.history_rounded,
+                              label: '播放历史',
                             ),
                             DesktopNavItem(
                               icon: Icons.download_outlined,
@@ -667,7 +681,7 @@ class _OpenSearchIntent extends Intent {
   const _OpenSearchIntent();
 }
 
-/// Ctrl+1-6：选择侧栏分区（0-2 = 首页三个子 tab，3-5 = 我的音乐/已下载/设置）。
+/// Ctrl+1-7：选择侧栏分区（0-2 = 首页三个子 tab，3-6 = 我的音乐/播放历史/已下载/设置）。
 class _SelectSidebarSectionIntent extends Intent {
   const _SelectSidebarSectionIntent(this.index);
   final int index;
@@ -699,10 +713,14 @@ class _DesktopContent extends StatelessWidget {
     required this.onHomeTabSwitch,
   });
 
+  /// 「播放历史」页在 LazyIndexedStack.children 中的下标（与下方 children
+  /// 列表顺序绑定）：保活栈里该页切回时靠它判断是否重新读取本机历史。
+  static const int historyContentIndex = 2;
+
   /// 「已下载」页在 LazyIndexedStack.children 中的下标（与下方 children
   /// 列表顺序绑定，插拔分区时需同步）。保活栈里该页靠本下标 + revision
   /// 感知"重新成为当前分区"，触发下载索引对账（外部删除同步）。
-  static const int downloadsContentIndex = 2;
+  static const int downloadsContentIndex = 3;
 
   final ValueNotifier<int> revision;
   final _DesktopSection Function() sectionProvider;
@@ -728,6 +746,9 @@ class _DesktopContent extends StatelessWidget {
       builder: (_, _, _) {
         return LazyIndexedStack(
           index: contentIndexProvider(),
+          // 桌面 5 个顶级分区全部保活：每页都有各自的筛选/滚动/加载状态，
+          // 默认上限 3 会让轮换访问超过 3 个分区后反复丢弃状态与重跑同步。
+          maxKeepAlive: 5,
           children: [
             HomePage(
               key: homePageKey,
@@ -749,6 +770,15 @@ class _DesktopContent extends StatelessWidget {
               theme: theme,
               localMusic: localMusic,
             ),
+            // PC 专属播放历史：不进入移动端（移动端仍走「我的 → 最近」的
+            // PlaybackHistoryPage）。
+            DesktopPlaybackHistoryPage(
+              api: api,
+              auth: auth,
+              player: player,
+              activationRevision: revision,
+              isActive: () => contentIndexProvider() == historyContentIndex,
+            ),
             DownloadedSongsPage(
               api: api,
               auth: auth,
@@ -756,8 +786,7 @@ class _DesktopContent extends StatelessWidget {
               downloads: downloads,
               // 保活栈不重建页面：切回本分区时靠 revision 重新对账下载索引
               activationRevision: revision,
-              isActive: () =>
-                  contentIndexProvider() == downloadsContentIndex,
+              isActive: () => contentIndexProvider() == downloadsContentIndex,
             ),
             SettingsPage(
               api: api,

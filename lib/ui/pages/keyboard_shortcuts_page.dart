@@ -85,7 +85,8 @@ class _KeyboardShortcutsPageState extends State<KeyboardShortcutsPage> {
       builder: (_) => _KeyCaptureDialog(
         title: action.label,
         reservedReason: globalReservedBindingReason,
-        neutralHint: '全局快捷键需含 Ctrl 或 Alt；若被其它软件占用，'
+        neutralHint:
+            '全局快捷键需含 Ctrl 或 Alt；若被其它软件占用，'
             '保存后会标注注册失败。Esc 取消。',
         conflictMessage: (binding) {
           final conflict = controller.conflictOf(binding, ignore: action);
@@ -246,8 +247,9 @@ class _KeyboardShortcutsPageState extends State<KeyboardShortcutsPage> {
                             global.bindingsOf(action),
                             defaultGlobalBindingsFor(action),
                           ),
-                          errorText:
-                              GlobalHotkeyService.instance?.errorOf(action),
+                          errorText: GlobalHotkeyService.instance?.errorOf(
+                            action,
+                          ),
                           onEdit: () => _editGlobal(action),
                           onReset: () => global.resetAction(action),
                         ),
@@ -284,8 +286,8 @@ class _KeyboardShortcutsPageState extends State<KeyboardShortcutsPage> {
                     Divider(height: 1),
                     _FixedShortcutRow(
                       label: '切换侧栏分区',
-                      hint: '首页 / 排行榜 / 电台 / 我的音乐 / 已下载 / 设置',
-                      keys: 'Ctrl + 1 ~ 6',
+                      hint: '首页 / 排行榜 / 电台 / 我的音乐 / 播放历史 / 已下载 / 设置',
+                      keys: 'Ctrl + 1 ~ 7',
                     ),
                     Divider(height: 1),
                     _FixedShortcutRow(
@@ -335,10 +337,7 @@ class _Card extends StatelessWidget {
       color: Theme.of(context).colorScheme.surfaceContainer,
       borderRadius: BorderRadius.circular(14),
       clipBehavior: Clip.antiAlias,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: children,
-      ),
+      child: Column(mainAxisSize: MainAxisSize.min, children: children),
     );
   }
 }
@@ -741,8 +740,7 @@ class _KeyCaptureDialogState extends State<_KeyCaptureDialog> {
             ),
             const SizedBox(height: 12),
             Text(
-              _reservedReason ??
-                  (conflictMessage ?? widget.neutralHint),
+              _reservedReason ?? (conflictMessage ?? widget.neutralHint),
               style: theme.textTheme.bodySmall?.copyWith(
                 fontSize: 12,
                 color: _reservedReason == null && conflictMessage == null

@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../widgets/liquid_glass_ui.dart';
 import '../design_tokens.dart';
+import '../form_factor.dart';
 
 import '../../controllers/auth_controller.dart';
 import '../../controllers/download_controller.dart';
@@ -508,8 +509,10 @@ class LibraryPageState extends State<LibraryPage> {
                     ),
                   ),
 
-                  // 3. 统一两列快捷卡片网格：固定四张（收藏、最近、本地、已下载）；
-                  //    卡片布局下再追加云盘与听歌时光机（后者仅登录后显示）。
+                  // 3. 统一两列快捷卡片网格：移动端固定四张（收藏、最近、本地、
+                  //    已下载）；PC 端「最近」与「已下载」已并入侧栏（播放历史 /
+                  //    已下载），快捷区只保留收藏与本地。卡片布局下再追加云盘与
+                  //    听歌时光机（后者仅登录后显示）。
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(18, 16, 18, 0),
@@ -517,6 +520,9 @@ class LibraryPageState extends State<LibraryPage> {
                         auth: widget.auth,
                         downloads: widget.downloads,
                         localMusic: widget.localMusic,
+                        // PC 端在侧栏提供「播放历史」与「已下载」入口，
+                        // 快捷区不再重复展示这两张卡片。
+                        showRecentAndDownloads: !isDesktopFormFactor,
                         onOpenTimeMachine: loggedIn && !conceptLayout
                             ? _openTimeMachine
                             : null,
@@ -962,6 +968,7 @@ class _LibraryQuickGrid extends StatelessWidget {
     required this.auth,
     required this.downloads,
     required this.localMusic,
+    this.showRecentAndDownloads = true,
     required this.onOpenTimeMachine,
     required this.onOpenLiked,
     required this.onOpenRecent,
@@ -973,6 +980,12 @@ class _LibraryQuickGrid extends StatelessWidget {
   final AuthController auth;
   final DownloadController downloads;
   final LocalMusicController localMusic;
+
+  /// 是否展示「最近」与「已下载」两张快捷卡片。
+  ///
+  /// 移动端保留；PC 端这两个入口已分别在侧栏的「播放历史」「已下载」，
+  /// 快捷区只保留收藏与本地，避免入口重复。
+  final bool showRecentAndDownloads;
 
   /// null = 不显示「听歌时光机」入口（未登录，或概念版分组布局）。
   final VoidCallback? onOpenTimeMachine;
@@ -999,14 +1012,15 @@ class _LibraryQuickGrid extends StatelessWidget {
         gradientColors: const [Color(0xFFFF85A1), Color(0xFFFF3366)],
         onTap: onOpenLiked,
       ),
-      _QuickHubTile(
-        key: const ValueKey('library-quick-tile-recent'),
-        icon: Icons.access_time_filled_rounded,
-        title: '最近',
-        subtitle: '播放历史',
-        gradientColors: const [Color(0xFF70B9FE), Color(0xFF2C7BF6)],
-        onTap: onOpenRecent,
-      ),
+      if (showRecentAndDownloads)
+        _QuickHubTile(
+          key: const ValueKey('library-quick-tile-recent'),
+          icon: Icons.access_time_filled_rounded,
+          title: '最近',
+          subtitle: '播放历史',
+          gradientColors: const [Color(0xFF70B9FE), Color(0xFF2C7BF6)],
+          onTap: onOpenRecent,
+        ),
       AnimatedBuilder(
         animation: localMusic,
         builder: (context, _) => _QuickHubTile(
@@ -1018,17 +1032,18 @@ class _LibraryQuickGrid extends StatelessWidget {
           onTap: onOpenLocal,
         ),
       ),
-      AnimatedBuilder(
-        animation: downloads,
-        builder: (context, _) => _QuickHubTile(
-          key: const ValueKey('library-quick-tile-downloads'),
-          icon: Icons.download_done_rounded,
-          title: '已下载',
-          subtitle: '${downloads.downloadedSongs.length} 首',
-          gradientColors: const [Color(0xFF81D4FA), Color(0xFF0288D1)],
-          onTap: onOpenDownloads,
+      if (showRecentAndDownloads)
+        AnimatedBuilder(
+          animation: downloads,
+          builder: (context, _) => _QuickHubTile(
+            key: const ValueKey('library-quick-tile-downloads'),
+            icon: Icons.download_done_rounded,
+            title: '已下载',
+            subtitle: '${downloads.downloadedSongs.length} 首',
+            gradientColors: const [Color(0xFF81D4FA), Color(0xFF0288D1)],
+            onTap: onOpenDownloads,
+          ),
         ),
-      ),
       // 顶部卡片布局：云盘与听歌时光机作为普通卡片追加到快捷区，与其他
       // 入口同宽同高；两者在末行成对（未登录时只有云盘，末行右半格留空）。
       if (onOpenCloud != null)
