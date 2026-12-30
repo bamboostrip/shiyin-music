@@ -33,7 +33,10 @@ env:
 jobs:
   build-ipa:
     name: Build unsigned IPA (arm64)
-    runs-on: macos-latest
+    # 显式使用 Intel macOS runner：macos-latest（arm64）在 2026-12-30 发布时
+    # 连续三次 15 分钟内未分配到 runner 被取消（hosted runner 容量不足）。
+    # iOS 产物本身是交叉编译 aarch64-apple-ios，Intel runner 可正常构建。
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - name: Checkout
