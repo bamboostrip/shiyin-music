@@ -37,6 +37,7 @@ import 'services/notification_button_slots.dart';
 import 'services/search_ui_settings.dart';
 import 'services/system_ui_mode_controller.dart';
 import 'services/voice_search_service.dart';
+import 'services/windows_notifier_shortcut.dart';
 import 'services/widget_sync_service.dart';
 import 'models/music_models.dart';
 import 'ui/adaptive_layout.dart';
@@ -752,6 +753,10 @@ class _ShiyinAppState extends State<ShiyinApp> with WidgetsBindingObserver {
   /// 并注入下载控制器；移动端/车机不进入本路径。
   Future<void> _initDesktopNotifications() async {
     try {
+      // Windows：WinToast 会复用 AUMID（= appName）对应的开始菜单快捷方式，
+      // 但只校验 AUMID、不校验目标路径。旧快捷方式若还指向已不存在的 exe，
+      // 任务栏会取到它的空白图标；先清掉失效快捷方式再由 WinToast 重建。
+      await repairStaleNotifierShortcut(appName: AppConfig.appName);
       await localNotifier.setup(appName: AppConfig.appName);
       _downloads.desktopNotifier = const LocalNotifierDownloadNotifier();
     } catch (error) {
