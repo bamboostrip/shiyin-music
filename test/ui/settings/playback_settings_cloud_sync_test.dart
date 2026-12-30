@@ -1,8 +1,8 @@
-// 设置页「播放」分节：云端播放记录入口 + 「同步播放记录」开关。
-//   1. 默认关闭，文案说明默认关闭/需登录；
+// 播放设置「内容与数据」分节：「同步播放记录」开关。
+//   1. 默认关闭，文案说明默认不上传云端/需登录；
 //   2. 点击开关后持久化到 SharedPreferences，并可被新实例恢复；
 //   3. 已持久化为开启时展示为开；
-//   4. 点击「云端播放记录」进入云端记录页（未登录展示登录引导，不崩溃）。
+//   4. 播放历史 / 云端播放记录入口已迁出设置页（统一到「我的 → 最近」）。
 //
 // 用 Fake PlayerController 隔离播放器依赖（与 unavailable_songs_display_setting_test.dart
 // 同口径：本节只消费只读 getter 与回调，不创建 AudioPlayer）。
@@ -143,15 +143,16 @@ void main() {
     await PlaybackReportService.instance.loadEnabled();
   });
 
-  testWidgets('同步播放记录默认关闭并展示说明', (tester) async {
+  testWidgets('同步播放记录默认关闭并展示说明，历史入口已迁出设置', (tester) async {
     await _pumpSection(tester, _FakePlayerController());
     await tester.pumpAndSettle();
 
-    expect(find.text('云端播放记录'), findsOneWidget);
     expect(find.text('同步播放记录'), findsOneWidget);
-    expect(find.text('默认关闭；开启后播放会上报云端（需登录）'), findsOneWidget);
+    expect(find.text('默认关闭：播放只记录在本机；开启后自动上传到云端（需登录）'), findsOneWidget);
     expect(tester.widget<Switch>(_syncSwitchFinder()).value, isFalse);
     expect(PlaybackReportService.instance.enabled, isFalse);
+    expect(find.text('云端播放记录'), findsNothing);
+    expect(find.text('播放历史'), findsNothing);
   });
 
   testWidgets('切换同步播放记录开关后持久化，可被新实例恢复', (tester) async {
@@ -166,7 +167,7 @@ void main() {
 
     expect(PlaybackReportService.instance.enabled, isTrue);
     expect(tester.widget<Switch>(_syncSwitchFinder()).value, isTrue);
-    expect(find.text('播放时会向酷狗云端同步记录（需登录）'), findsOneWidget);
+    expect(find.text('已开启：播放时会自动上传到酷狗云端（需登录）'), findsOneWidget);
 
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getBool(PlaybackReportService.syncSettingKey), isTrue);
@@ -192,20 +193,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(tester.widget<Switch>(_syncSwitchFinder()).value, isTrue);
-    expect(find.text('播放时会向酷狗云端同步记录（需登录）'), findsOneWidget);
-  });
-
-  testWidgets('点击云端播放记录入口进入页面（未登录展示引导）', (tester) async {
-    await _pumpSection(tester, _FakePlayerController());
-    await tester.pumpAndSettle();
-
-    final entryFinder = find.text('云端播放记录');
-    await tester.ensureVisible(entryFinder);
-    await tester.pumpAndSettle();
-    await tester.tap(entryFinder);
-    await tester.pumpAndSettle();
-
-    expect(find.text('登录后查看云端播放记录'), findsOneWidget);
-    expect(find.text('去登录'), findsOneWidget);
+    expect(find.text('已开启：播放时会自动上传到酷狗云端（需登录）'), findsOneWidget);
   });
 }

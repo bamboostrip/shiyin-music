@@ -217,6 +217,15 @@ mixin _PlayerSettings on _PlayerControllerBase {
   Future<List<Song>> getPlaybackHistory({int limit = 100}) =>
       _historyService.getHistory(limit: limit);
 
+  /// 读取播放历史（含播放时间），供「全部 / 本机 / 云端」统一页合并排序。
+  Future<List<PlaybackHistoryEntry>> getPlaybackHistoryEntries({
+    int limit = 100,
+  }) => _historyService.getEntries(limit: limit);
+
+  /// 从本机播放历史中删除指定歌曲（按 hash 批量删除）。
+  Future<void> removePlaybackHistorySongs(Iterable<String> hashes) =>
+      _historyService.removeHashes(hashes);
+
   /// 读取播放历史总数（轻量计数，不反序列化 Song 对象）。
   Future<int> getPlaybackHistoryCount() => _historyService.count();
 

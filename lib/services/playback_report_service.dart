@@ -29,6 +29,10 @@ class PlaybackReportService extends ChangeNotifier {
   /// 「同步播放记录」开关持久化键（默认 false）。
   static const String syncSettingKey = 'shiyin_cloud_history_sync_enabled';
 
+  /// 「上传本机记录到云端」确认弹窗的「下次不再提示」持久化键（默认 false）。
+  static const String uploadPromptDisabledKey =
+      'shiyin_cloud_history_upload_prompt_disabled';
+
   /// CSCC `end` 事件默认 state。
   static const String defaultEndState = '完整播放';
 
@@ -109,6 +113,27 @@ class PlaybackReportService extends ChangeNotifier {
       await prefs.setBool(syncSettingKey, value);
     } catch (error) {
       _log('保存同步播放记录开关失败: $error');
+    }
+  }
+
+  /// 是否已选择「上传本机记录到云端」时不再弹出确认框。
+  Future<bool> isUploadPromptDisabled() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(uploadPromptDisabledKey) ?? false;
+    } catch (error) {
+      _log('读取上传确认提示设置失败: $error');
+      return false;
+    }
+  }
+
+  /// 持久化「上传本机记录到云端」确认框的「下次不再提示」选择。
+  Future<void> setUploadPromptDisabled(bool value) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(uploadPromptDisabledKey, value);
+    } catch (error) {
+      _log('保存上传确认提示设置失败: $error');
     }
   }
 

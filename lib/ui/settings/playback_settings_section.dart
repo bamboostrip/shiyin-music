@@ -7,13 +7,10 @@ import 'package:flutter/material.dart';
 import '../../controllers/auth_controller.dart';
 import '../../controllers/player_controller.dart';
 import '../../controllers/theme_controller.dart';
-import '../../services/cloud_history_cache.dart';
 import '../../services/music_api.dart';
 import '../../services/playback_report_service.dart';
 import '../form_factor.dart';
 import '../pages/audio_interruption_settings_page.dart';
-import '../pages/cloud_history_page.dart';
-import '../pages/playback_history_page.dart';
 import '../pages/playback_stats_page.dart';
 import '../widgets/audio_effects_sheet.dart';
 import 'notification_buttons_settings.dart';
@@ -338,35 +335,6 @@ class PlaybackSettingsSection extends StatelessWidget {
         ),
       ),
       const SettingsDivider(),
-      SettingsTile(
-        icon: Icons.history_rounded,
-        iconColor: const Color(0xFF0288D1),
-        title: '播放历史',
-        subtitle: '最近播放的歌曲',
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute(
-            builder: (_) =>
-                PlaybackHistoryPage(api: api, auth: auth, player: player),
-          ),
-        ),
-      ),
-      const SettingsDivider(),
-      SettingsTile(
-        icon: Icons.cloud_outlined,
-        title: '云端播放记录',
-        subtitle: '按时间回顾账号云端听歌足迹',
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute(
-            builder: (_) => CloudHistoryPage(
-              api: api,
-              auth: auth,
-              player: player,
-              cache: CloudHistoryCache.shared,
-            ),
-          ),
-        ),
-      ),
-      const SettingsDivider(),
       ListenableBuilder(
         listenable: PlaybackReportService.instance,
         builder: (context, _) {
@@ -375,8 +343,8 @@ class PlaybackSettingsSection extends StatelessWidget {
             icon: Icons.cloud_sync_outlined,
             title: '同步播放记录',
             subtitle: enabled
-                ? '播放时会向酷狗云端同步记录（需登录）'
-                : '默认关闭；开启后播放会上报云端（需登录）',
+                ? '已开启：播放时会自动上传到酷狗云端（需登录）'
+                : '默认关闭：播放只记录在本机；开启后自动上传到云端（需登录）',
             value: enabled,
             onChanged: (value) {
               unawaited(PlaybackReportService.instance.setEnabled(value));

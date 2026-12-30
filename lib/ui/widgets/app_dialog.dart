@@ -276,3 +276,110 @@ Future<bool> showAppConfirmDialog(
   );
   return result ?? false;
 }
+
+/// 带「不再提示」选项的确认弹窗结果。
+class AppConfirmWithOptionResult {
+  const AppConfirmWithOptionResult({
+    required this.confirmed,
+    required this.optionChecked,
+  });
+
+  final bool confirmed;
+  final bool optionChecked;
+}
+
+/// 统一确认类弹窗 + 可选「不再提示」勾选项（与 [showAppConfirmDialog] 同版式）。
+Future<AppConfirmWithOptionResult> showAppConfirmWithOptionDialog(
+  BuildContext context, {
+  required String title,
+  required String message,
+  required String optionLabel,
+  String confirmText = '确定',
+  String cancelText = '取消',
+  bool barrierDismissible = false,
+}) async {
+  // 与 showAppConfirmDialog 相同的连点守卫：首次点击取消/确认后消费整个弹窗。
+  var resolved = false;
+  var optionChecked = false;
+  final result = await showDialog<AppConfirmWithOptionResult>(
+    context: context,
+    barrierDismissible: barrierDismissible,
+    barrierColor: AppDialogStyle.barrierColor(),
+    builder: (ctx) {
+      void close(bool confirmed) {
+        if (resolved) return;
+        resolved = true;
+        Navigator.of(ctx).pop(
+          AppConfirmWithOptionResult(
+            confirmed: confirmed,
+            optionChecked: optionChecked,
+          ),
+        );
+      }
+
+      return StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final colorScheme = Theme.of(ctx).colorScheme;
+          return AppDialogShell(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AppDialogTitle(title),
+                const SizedBox(height: 12),
+                AppDialogMessage(message),
+                const SizedBox(height: 12),
+                InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => setDialogState(
+                    () => optionChecked = !optionChecked,
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: Checkbox(
+                            value: optionChecked,
+                            onChanged: (value) => setDialogState(
+                              () => optionChecked = value ?? false,
+                            ),
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          optionLabel,
+                          style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                            fontSize: 13,
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                AppDialogPillActions(
+                  confirmText: confirmText,
+                  cancelText: cancelText,
+                  onCancel: () => close(false),
+                  onConfirm: () => close(true),
+                ),
+              ],
+            ),
+          );
+        },
+      );
+    },
+  );
+  return result ??
+      const AppConfirmWithOptionResult(
+        confirmed: false,
+        optionChecked: false,
+      );
+}

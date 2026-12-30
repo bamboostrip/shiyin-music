@@ -25,7 +25,7 @@ import 'login_page.dart';
 /// - 累计听歌次数取 `listen_total`（缺省回退 `total_history`），数据日期取
 ///   `data_date`（展示为「数据更新于 …」）。
 ///
-/// 云端播放记录是另一套服务，仍在「设置 → 播放设置 → 云端播放记录」查看。
+/// 云端播放记录是另一套服务，在「我的 → 最近 → 云端」查看；本页只看排行。
 class TimeMachinePage extends StatefulWidget {
   /// 两个榜的分页标识：供测试与 PageStorage 精准定位，不影响视觉。
   static const Key weekRankPageKey = ValueKey<String>(
