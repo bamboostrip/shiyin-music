@@ -345,6 +345,35 @@ class MusicAudioHandler extends BaseAudioHandler
   void Function()? _onPause;
   int _queueIndex = 0;
 
+  /// 上报给系统的队列下标：蓝牙 AVRCP 标题歌词开启时不报（null）。
+  ///
+  /// AOSP 蓝牙栈 `MediaPlayerWrapper.isMetadataSynced()` 在
+  /// `activeQueueItemId != -1` 时要求「队列当前项的 title/artist」与「会话
+  /// metadata 的 title/artist」一致。标题歌词把 metadata.title 换成逐句歌词，
+  /// 而队列项 title 始终是歌名，检查永远失败，只能等 2000ms 兜底超时
+  /// （CALLBACK_TIMEOUT_MS），车机歌词因此固定慢约 2 秒。
+  /// 不上报 queueIndex 即 activeQueueItemId=-1，蓝牙栈直接放行；队列本身
+  /// 继续发布，Android Auto 浏览/点播不受影响，只是该模式下不再高亮
+  /// 「当前队列项」——这是车载标题歌词模式可接受的取舍。
+  int? get _reportedQueueIndex =>
+      _bluetoothLyricsTitleSync ? null : _queueIndex;
+
+  /// 媒体已投递后，把 PlaybackState 的 queueIndex 对齐到
+  /// [_reportedQueueIndex]（切换标题歌词开关 / 换队列时立即生效，
+  /// 不等下一次播放事件）。未投递过媒体时不广播，避免凭空贴通知。
+  void _syncReportedQueueIndex() {
+    if (!_hasLoadedMedia) return;
+    final desired = _reportedQueueIndex;
+    final state = playbackState.value;
+    if (state.queueIndex == desired) return;
+    playbackState.add(
+      state.copyWith(
+        queueIndex: desired,
+        updatePosition: audioPlayer.position,
+      ),
+    );
+  }
+
   /// 当前投递给系统媒体会话的歌曲：歌词元数据（LyricInfo/extras）重建
   /// MediaItem 时以它为基准，由 [loadSong]/[setSongQueue] 更新。
   Song? _currentSong;
@@ -371,6 +400,7 @@ class MusicAudioHandler extends BaseAudioHandler
     if (_bluetoothLyricsTitleSync == enabled) return;
     _bluetoothLyricsTitleSync = enabled;
     _pushCurrentMediaItem();
+    _syncReportedQueueIndex();
     debugPrint('[AudioHandler] 手环/AVRCP 歌词标题同步: $enabled');
   }
 
@@ -1161,15 +1191,7 @@ class MusicAudioHandler extends BaseAudioHandler
     _queueIndex = queueIndex < 0 ? 0 : queueIndex;
     queue.add(_buildSystemQueue(queueSongs, _queueIndex));
     // 暂停时编辑队列不会触发引擎事件，须同步更新系统当前项。
-    final state = playbackState.value;
-    if (state.queueIndex != _queueIndex) {
-      playbackState.add(
-        state.copyWith(
-          queueIndex: _queueIndex,
-          updatePosition: audioPlayer.position,
-        ),
-      );
-    }
+    _syncReportedQueueIndex();
     if (currentSong != null) {
       // 换队列但当前曲没变（歌单分页补全、插入下一首）时复用歌词快照重建，
       // 别把锁屏歌词/手环标题冲掉；真正换歌则清空快照按新歌重建。
@@ -1758,7 +1780,7 @@ class MusicAudioHandler extends BaseAudioHandler
       updatePosition: audioPlayer.position,
       bufferedPosition: audioPlayer.bufferedPosition,
       speed: audioPlayer.speed,
-      queueIndex: _queueIndex,
+      queueIndex: _reportedQueueIndex,
     );
   }
 }
